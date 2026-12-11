@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^(startup|resume|fork)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/.agents/skills/discpress-env-setup/scripts/check-env.sh\" --brief",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

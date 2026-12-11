@@ -1,0 +1,26 @@
+version = 1
+name = "Discpress"
+
+[setup]
+# New worktrees can preview the app offline without copying another checkout's build.
+script = "npm --prefix tests run dev-page"
+
+[[actions]]
+name = "Check environment"
+icon = "tool"
+command = "./.agents/skills/discpress-env-setup/scripts/check-env.sh"
+
+[[actions]]
+name = "Preview"
+icon = "run"
+command = "npm --prefix tests run preview"
+
+[[actions]]
+name = "Smoke test"
+icon = "test"
+command = "npm --prefix tests run smoke"
+
+[[actions]]
+name = "Verify dist"
+icon = "test"
+command = "npm --prefix tests run verify"

@@ -1,76 +1,82 @@
 ---
 name: discpress-env-setup
 description: >-
-  Audits and bootstraps the local Discpress development environment on macOS or Linux for Antigravity sessions
-  (extracting wasm build outputs, setting up Python venv with numpy, generating synthetic fixtures, building native
-  and upstream chdman binaries, installing Emscripten 6.0.10, and configuring browser testing). Use when starting
-  on a fresh clone, diagnosing missing build/test prerequisites, or verifying local toolchain readiness.
+  Check or set up a Discpress clone or worktree on macOS or Linux. Use for missing build outputs,
+  stale fixtures, browser launch errors, native chdman references, or the pinned Emscripten toolchain.
 ---
 
-# Discpress Environment Setup & Diagnostics
+# Discpress environment setup
 
-Replaces the legacy cloud-container startup script with an explicit, local-first setup workflow. See root `AGENTS.md` for macOS environment caveats (paths with spaces, Apple `libm`, GNU `diffutils`, Apple Silicon sanitizers, sandbox boundary).
-
-## Step 1: Audit current readiness
-
-Run the bundled read-only diagnostic script from the repository root:
+Run commands from the repository root. Start with the read-only diagnostic.
 
 ```sh
 ./.agents/skills/discpress-env-setup/scripts/check-env.sh
 ```
 
-It checks:
-- Extracted WebAssembly outputs and freshness (`build/chdman.js`, `build/chdman.wasm`, `build/chdman-nosimd.wasm`, and `build/engine-sources.sha256` matching `scripts/engine-sources.py`)
-- Native engine binary (`build/chdman-native`, including staleness against `engine/` and `wasm/`)
-- Upstream MAME 0.289 reference (`third_party/mame`, `build/chdman-0.289`)
-- GNU `diffutils` (`diff` / `gdiff`, required by `scripts/engine-diff.sh`)
-- Python `numpy` (`.venv/bin/python3` or system `python3`) and synthetic fixtures (`tests/.cache/fixtures/manifest.json` + `generator.sha256` freshness)
-- Emscripten `6.0.10` (`em++` pinned commit on `PATH`, or `~/emsdk`)
-- Optional Playwright Test installation (`tests/node_modules`)
+The diagnostic reports individual prerequisites. A missing optional tool does not block unrelated work.
+The Codex SessionStart hook uses `--brief` and only lists absent files. It stays quiet when they exist.
+Codex requires [hook review](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks) before automatic execution. The diagnostic also works directly without the hook.
+The full command checks source stamps, versions and the headless browser installation. Use a smoke
+test to confirm that the browser launches.
 
-## Step 2: Bootstrap missing components
+## Choose the setup needed for this task
 
-Run only what is missing. Network commands require running outside the terminal sandbox; keep local build and assembly commands inside the sandbox.
+### App preview
 
-1. **Recover WebAssembly outputs from `dist/discpress.html`** (no Emscripten needed):
-   ```sh
-   python3 scripts/extract-build.py --if-stale
-   ```
-2. **Python virtual environment + `numpy` + synthetic fixtures:**
-   ```sh
-   python3 -m venv .venv
-   .venv/bin/pip install numpy
-   .venv/bin/python3 tests/fixtures/make_fixtures.py
-   ```
-3. **Native engine build (`build/chdman-native`):**
-   ```sh
-   ./scripts/build-native.sh
-   ```
-4. **Upstream MAME 0.289 checkout, GNU `diffutils` (macOS) & oracle (`build/chdman-0.289`):**
-   ```sh
-   brew install diffutils   # macOS only: provides GNU diff / gdiff so engine-diff.sh matches CI's GNU diff
-   ./scripts/fetch-mame.sh
-   ./scripts/build-upstream.sh
-   ./scripts/engine-diff.sh --check
-   ```
-5. **Emscripten `6.0.10`** (required only when editing `engine/`, `wasm/`, or `build.sh`; see `engine/AGENTS.md` for pin details):
-   ```sh
-   git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
-   ~/emsdk/emsdk install 6.0.10
-   ~/emsdk/emsdk activate 6.0.10
-   ```
-   Verify exact pinned version (`6.0.10` / `d6c521a7f05449857c76bd99e396895583cf2083`):
-   ```sh
-   source ~/emsdk/emsdk_env.sh && em++ --version | head -1
-   ```
-6. **Browser testing choice:**
-   - **Interactive Antigravity preview (default, no Playwright Chromium needed):** start `node tests/support/server.js 4173` and delegate opening `http://127.0.0.1:4173` to the `browser` subagent.
-   - **Automated Playwright suite (optional, matches CI):** in `tests/`, run `npm ci --no-audit --no-fund` (sufficient on its own for non-browser `ui/engine.spec.js` and `ui/facts.spec.js`) and `npx playwright install chromium` if running the full 25-spec suite locally.
+With Python 3, Node.js and npm, run `npm --prefix tests run preview`. This recovers wasm
+from dist, assembles an ignored dev page and serves it on loopback port 4174. It needs no
+packages, compiler or native builds. See `discpress-app-dev` for interactive testing.
+The Codex worktree setup runs just `npm --prefix tests run dev-page`.
 
-## Step 3: Validate setup
+### Playwright tests
+
+Use Node.js 22.12 or later. For a new checkout, run the missing steps below. Use a local
+virtual environment on Homebrew Python. The fixture generator prefers `.venv/bin/python3`
+when present. CI uses Python 3.12 and numpy 2.4.6.
 
 ```sh
-./scripts/check-dist.sh
-./scripts/check-licenses.sh
-./.agents/skills/discpress-env-setup/scripts/check-env.sh
+python3 -m venv .venv
+.venv/bin/python3 -m pip install numpy
+npm --prefix tests ci --no-audit --no-fund
+tests/node_modules/.bin/playwright install chromium
+npm --prefix tests run smoke
 ```
+
+Playwright generates synthetic fixtures automatically. Use `npm --prefix tests run fixtures`
+before a manual preview with `?testdb=1` or test discovery with `--list` on a fresh checkout.
+The engine and facts specs can run without a browser download. Python Playwright is a separate
+optional dependency for `discpress-db-and-brand`.
+
+### Full local verification
+
+Use a C++20 compiler and GNU Make. On macOS, install GNU diffutils with
+`brew install diffutils` if missing. The upstream build fetches pinned MAME 0.289 when needed.
+
+```sh
+./scripts/build-upstream.sh
+./scripts/build-native.sh
+npm --prefix tests run verify
+```
+
+If only the upstream sources are needed, run `./scripts/fetch-mame.sh` and
+`./scripts/engine-diff.sh --check`. See root `AGENTS.md` for macOS math, sanitizer and path caveats.
+
+### Engine edits only
+
+Use `discpress-engine-build` for changes inside the source hash boundary. For a new SDK
+installation, use the same emsdk revision as `.github/workflows/rebuild.yml`. Skip the
+checkout steps if an existing SDK already provides the pinned compiler.
+
+```sh
+git init ~/emsdk
+git -C ~/emsdk remote add origin https://github.com/emscripten-core/emsdk.git
+git -C ~/emsdk fetch --depth 1 origin 708dcbcc9ee23bc7d2dad44fc90db377e38b771c
+git -C ~/emsdk checkout --detach FETCH_HEAD
+~/emsdk/emsdk install 6.0.10
+~/emsdk/emsdk activate 6.0.10
+source ~/emsdk/emsdk_env.sh
+em++ --version
+```
+
+Check the first line against both compiler pins in `build.sh`. Source the environment
+in the same shell invocation as the build. A later Codex terminal command may start a fresh shell.

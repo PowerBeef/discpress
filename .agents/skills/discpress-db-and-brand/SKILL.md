@@ -10,7 +10,7 @@ description: >-
 
 ## Part A: Refreshing the Redump Database (`db/db.json.gz`)
 
-1. Fetch latest `libretro-database` Redump DATs and rebuild `db/db.json.gz` (network step — run outside the sandbox):
+1. Fetch latest `libretro-database` Redump DATs and rebuild `db/db.json.gz` in a separate network step.
    ```sh
    ./scripts/update-db.sh
    ```
@@ -22,6 +22,7 @@ description: >-
    python3 scripts/extract-build.py --if-stale
    python3 scripts/assemble.py
    ./scripts/check-dist.sh
+   npm --prefix tests test -- ui/facts.spec.js ui/identify.spec.js ui/quirks.spec.js --project=desktop
    ```
    If any serial listed in `db/facts/*.tsv` left the database, `scripts/assemble.py` fails immediately—fix or remove that line before committing.
 
@@ -42,6 +43,10 @@ Validation rules enforced by `scripts/assemble.py`:
 ## Part C: Regenerating README Screenshots & Brand Graphics
 
 Both scripts in `scripts/brand/` use **Python Playwright** (`playwright.sync_api`) with Chromium (separate from `tests/package.json`), and `render.py` fetches Nunito / JetBrains Mono web fonts from Google Fonts (requires network access). Use whichever Python environment has `playwright` installed (`.venv/bin/python3` on macOS where Homebrew Python is externally managed, or system `python3`).
+
+If Python Playwright is missing, run `.venv/bin/python3 -m pip install playwright` and
+`.venv/bin/python3 -m playwright install chromium`. Node Playwright alone covers UI tests.
+For routine layout review use `ui/layout.spec.js` and inspect the ignored screenshots instead of regenerating tracked brand assets.
 
 1. Ensure `dist/discpress.html` is freshly assembled and synthetic fixtures exist:
    ```sh

@@ -33,7 +33,7 @@ After editing files in `engine/mame/`:
 2. Spot-check CLI output directly against `build/chdman-0.289` on synthetic fixtures in `tests/.cache/fixtures/` (see root `AGENTS.md` for macOS Apple `libm` notes on `music-cd`).
 3. If `tests/node_modules` is installed, run the engine spec:
    ```sh
-   (cd tests && REQUIRE_NATIVE=1 npx playwright test ui/engine.spec.js --project=desktop)
+   REQUIRE_NATIVE=1 npm --prefix tests test -- ui/engine.spec.js --project=desktop
    ```
 4. Build and test with sanitizers (`ASan` + `UBSan`), which produces both `build/chdman-san` and `build/cdprobe-san`:
    ```sh
@@ -59,8 +59,7 @@ After editing files in `engine/mame/`:
 Any edit inside the `scripts/engine-sources.py` hash boundary (see `engine/AGENTS.md`) requires rebuilding with pinned Emscripten `6.0.10` and committing `dist/discpress.html`:
 
 ```sh
-source ~/emsdk/emsdk_env.sh
-./build.sh
+source ~/emsdk/emsdk_env.sh && ./build.sh
 ```
 
 > Never ship a build made with `EMSCRIPTEN_ANY=1`: it omits `engine-sources.sha256` and fails `scripts/check-dist.sh`.
@@ -68,9 +67,9 @@ source ~/emsdk/emsdk_env.sh
 ## Step 5: Final verification
 
 ```sh
-./scripts/check-dist.sh
-./scripts/check-licenses.sh
-./scripts/engine-diff.sh --check
+npm --prefix tests run verify
 ```
 
-When pushed in a PR or to `main`, `.github/workflows/rebuild.yml` independently rebuilds with Emscripten `6.0.10` on Ubuntu and requires byte-identical `dist/discpress.html`.
+This runs `check-dist.sh` (including the MAME diff with upstream sources present), `check-licenses.sh` and the full suite against dist with both native binaries required. A dev-page assembly alone reuses existing wasm. Check the output for the engine diff and correct page path.
+
+For applicable changes in a PR or on `main`, `.github/workflows/rebuild.yml` independently rebuilds with Emscripten `6.0.10` on Ubuntu and requires byte-identical `dist/discpress.html`.

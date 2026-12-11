@@ -4,13 +4,36 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 cd "$ROOT"
 
-EMSCRIPTEN_VERSION=6.0.10
-EMSCRIPTEN_COMMIT=d6c521a7f05449857c76bd99e396895583cf2083
+# SessionStart only checks file presence. Do not run builds, binaries, or installers here.
+if [ "${1:-}" = --brief ]; then
+  missing=""
+  for f in build/chdman.js build/chdman.wasm build/chdman-nosimd.wasm build/engine-sources.sha256 \
+           tests/node_modules/.bin/playwright tests/.cache/fixtures/manifest.json \
+           build/chdman-native build/chdman-0.289; do
+    [ -f "$f" ] || missing="$missing $f"
+  done
+  if [ -n "$missing" ]; then
+    printf 'Discpress local files absent:%s. Use discpress-env-setup for the prerequisites of this task.\n' "$missing"
+  fi
+  exit 0
+fi
+
+# Keep the compiler pin in build.sh.
+EMSCRIPTEN_VERSION=$(sed -n 's/^EMSCRIPTEN_VERSION=//p' build.sh)
+EMSCRIPTEN_COMMIT=$(sed -n 's/^EMSCRIPTEN_COMMIT=//p' build.sh)
 
 ok()   { printf '  [ok]   %s\n' "$1"; }
 miss() { printf '  [miss] %s\n' "$1"; }
 
 echo "Discpress environment check ($ROOT)"
+
+for tool in python3 node npm; do
+  if version=$("$tool" --version 2>/dev/null); then
+    ok "$tool ($version)"
+  else
+    miss "$tool"
+  fi
+done
 
 if [ -f build/chdman.wasm ] && [ -f build/chdman-nosimd.wasm ] && [ -f build/chdman.js ] && [ -f build/engine-sources.sha256 ]; then
   want_sha="$(python3 scripts/engine-sources.py 2>/dev/null || true)"
@@ -50,22 +73,23 @@ else
   miss "build/chdman-0.289 (run: ./scripts/build-upstream.sh)"
 fi
 
-if [ -f third_party/mame/src/tools/chdman.cpp ]; then
-  ok "third_party/mame (MAME 0.289 upstream checkout)"
+up="${MAME_DIR:-third_party/mame}"
+if [ -f "$up/src/tools/chdman.cpp" ]; then
+  ok "upstream source present in $up"
 else
-  miss "third_party/mame (run: ./scripts/fetch-mame.sh)"
+  miss "upstream source (run: ./scripts/fetch-mame.sh)"
 fi
 
-PY=""
-if [ -x .venv/bin/python3 ] && .venv/bin/python3 -c 'import numpy' 2>/dev/null; then
-  PY=".venv/bin/python3"
-elif python3 -c 'import numpy' 2>/dev/null; then
-  PY="python3"
-fi
-if [ -n "$PY" ]; then
-  ok "numpy available via $PY"
+# Match tests/support/paths.js even if only the system Python has numpy.
+PY=python3
+[ ! -x .venv/bin/python3 ] || PY=.venv/bin/python3
+if numpy=$("$PY" -B -c 'import numpy; print(numpy.__version__)' 2>/dev/null); then
+  ok "numpy $numpy via $PY"
 else
-  miss "numpy (create .venv and install numpy for make_fixtures.py)"
+  miss "numpy for $PY (see discpress-env-setup)"
+fi
+if ! "$PY" -B -c 'import playwright.sync_api' 2>/dev/null; then
+  echo "  [info] Python Playwright unavailable via $PY (optional, README graphics only)"
 fi
 
 if [ -f tests/.cache/fixtures/manifest.json ] && [ -f tests/.cache/fixtures/generator.sha256 ]; then
@@ -81,23 +105,27 @@ sys.exit(0 if have == h.hexdigest() else 1)
 ' 2>/dev/null; then
     ok "synthetic fixtures in tests/.cache/fixtures/ (up to date)"
   else
-    miss "synthetic fixtures are stale vs generator.sha256 (run: ${PY:-.venv/bin/python3} tests/fixtures/make_fixtures.py)"
+    miss "synthetic fixtures are stale vs generator.sha256 (run: $PY tests/fixtures/make_fixtures.py)"
   fi
 elif [ -f tests/.cache/fixtures/manifest.json ]; then
-  miss "synthetic fixtures missing generator.sha256 (run: ${PY:-.venv/bin/python3} tests/fixtures/make_fixtures.py)"
+  miss "synthetic fixtures missing generator.sha256 (run: $PY tests/fixtures/make_fixtures.py)"
 else
-  miss "synthetic fixtures (run: ${PY:-.venv/bin/python3} tests/fixtures/make_fixtures.py)"
+  miss "synthetic fixtures (run: $PY tests/fixtures/make_fixtures.py)"
 fi
 
-if command -v em++ >/dev/null 2>&1; then
-  em_ver="$(em++ --version 2>/dev/null | head -1 || true)"
-  if [ "$em_ver" != "${em_ver%" $EMSCRIPTEN_VERSION ($EMSCRIPTEN_COMMIT)"}" ]; then
-    ok "em++ on PATH ($em_ver)"
+compiler=$(command -v em++ || true)
+if [ -z "$compiler" ] && [ -x "$HOME/emsdk/upstream/emscripten/em++" ]; then
+  compiler="$HOME/emsdk/upstream/emscripten/em++"
+  echo "  [info] Run source ~/emsdk/emsdk_env.sh before ./build.sh"
+fi
+if [ -n "$compiler" ]; then
+  em_ver=$("$compiler" --version 2>/dev/null || true)
+  em_ver=${em_ver%%$'\n'*}
+  if [[ "$em_ver" == *" $EMSCRIPTEN_VERSION ($EMSCRIPTEN_COMMIT)" ]]; then
+    ok "em++ ($em_ver)"
   else
-    miss "em++ on PATH is wrong version ($em_ver; build.sh requires $EMSCRIPTEN_VERSION ($EMSCRIPTEN_COMMIT))"
+    miss "$compiler reported '$em_ver' (build.sh requires $EMSCRIPTEN_VERSION ($EMSCRIPTEN_COMMIT))"
   fi
-elif [ -f "$HOME/emsdk/emsdk_env.sh" ]; then
-  ok "emsdk installed at ~/emsdk (source ~/emsdk/emsdk_env.sh; build.sh requires $EMSCRIPTEN_VERSION)"
 else
   miss "Emscripten $EMSCRIPTEN_VERSION (needed only for engine/, wasm/, or build.sh changes)"
 fi
@@ -110,8 +138,25 @@ else
   miss "GNU diffutils (on macOS run: brew install diffutils for GNU diff/gdiff, needed by scripts/engine-diff.sh)"
 fi
 
-if [ -d tests/node_modules/@playwright/test ]; then
-  ok "tests/node_modules (@playwright/test installed)"
+cd tests
+if [ ! -x node_modules/.bin/playwright ]; then
+  miss "Playwright Test (run in tests/: npm ci --no-audit --no-fund)"
+elif ! node -e '
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major < 22 || (major === 22 && minor < 12)) process.exit(1);
+  for (const [name, version] of Object.entries(require("./package.json").devDependencies)) {
+    if (require("./node_modules/" + name + "/package.json").version !== version) process.exit(1);
+  }
+' 2>/dev/null; then
+  miss "check Node >=22.12 and pinned Playwright/axe versions (run npm ci in tests/)"
 else
-  miss "tests/node_modules (optional: interactive previews use Antigravity browser; npm ci needed only for Playwright specs)"
+  ok "Playwright Test and axe match tests/package.json"
+  # Ask the local CLI for its exact headless build, respecting PLAYWRIGHT_BROWSERS_PATH.
+  shell_dir=$(node_modules/.bin/playwright install --dry-run --only-shell chromium |
+    sed -n '/^Chrome Headless Shell/{n;s/.*Install location: *//p;}' || true)
+  if [ -n "$shell_dir" ] && [ -f "$shell_dir/INSTALLATION_COMPLETE" ]; then
+    ok "Chromium headless shell ($shell_dir)"
+  else
+    miss "Chromium headless shell (run in tests/: npx playwright install chromium)"
+  fi
 fi

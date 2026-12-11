@@ -8,7 +8,7 @@ Each release ships that one file twice, byte for byte: as the GitHub Release dow
 
 ## Architecture & Context Map
 
-- **Directory-scoped rules** (loaded automatically when working in each area):
+- **Directory-scoped rules.** Read the relevant file before editing, including when starting from the repository root. For `wasm/` and `build.sh`, use the engine rules.
   - `app/AGENTS.md`: single-file assembly placeholders & syntax rules, `ui.js` / `ident.js` / `quirks.js` / `worker.js` runtime architecture, iOS/WebKit workarounds, warm worker pool, OPFS checkpoints, and all 15 `chdman-web-debug` flags.
   - `engine/AGENTS.md`: MAME 0.289 fork rules, permissive licensing, Tier R/C/X contract, C++20 coroutines & browser hooks, `engine/libm`, compiler flag bans, and Emscripten `6.0.10` reproducibility.
   - `tests/AGENTS.md`: dev-page loop, test server routes, interactive preview vs. Playwright suite, native chdman oracles, synthetic fixtures, and CI workflows.
@@ -29,7 +29,7 @@ Each release ships that one file twice, byte for byte: as the GitHub Release dow
 2. **Single-file assembly safety.** App JS is plain ES5-style browser script (`var`/functions, no ES modules/imports). No inlined script may contain `</script`, `<!--`, or `<script`, and `app/style.css` may not contain `</style` (`scripts/assemble.py` asserts this).
 3. **Byte-identical default output (Tier R).** For default settings, the app's CHDs must match unmodified MAME 0.289 `chdman` (as built on Linux with MAME's bundled codecs and glibc `libm`) byte for byte, across all thread counts and SIMD/non-SIMD builds. Never pull engine code from MAME `master` (post-0.289 lowered LZMA level 8 → 6 and broke Dreamcast GD-ROM layout).
 4. **Reproducible committed artifact (`dist/discpress.html`).** Always regenerate and commit `dist/discpress.html` whenever `app/`, `db/`, `VERSION`, `engine/`, `wasm/`, or `build.sh` change:
-   - After `app/`, `db/`, or `VERSION` changes only: `python3 scripts/assemble.py` (after `python3 scripts/extract-build.py --if-stale` if `build/` has no wasm yet).
+   - After `app/`, `db/`, or `VERSION` changes only: `python3 scripts/assemble.py` (run `python3 scripts/extract-build.py --if-stale` first).
    - After `engine/`, `wasm/`, or `build.sh` changes: **only `./build.sh` with pinned Emscripten `6.0.10`** (`d6c521a7f...`, see `engine/AGENTS.md`) updates `build/engine-sources.sha256` so `scripts/check-dist.sh` and CI pass.
    - **Watch the hash boundary:** `scripts/engine-sources.py` hashes `build.sh`, `engine/`, and `wasm/` (excluding `*.md`, `engine/FILES`, and `engine/mame-0.289.diff`). Do not edit `build.sh` or `wasm/*` casually without doing a full Emscripten `6.0.10` rebuild.
 5. **Permissive licensing only in `engine/` and `wasm/`.** Every file under `engine/mame/src` must be BSD-3-Clause (`md5.h` public domain); no GPL, LGPL, AGPL, or CC-BY-NC code or text may enter `engine/` or `wasm/`. Keep `engine/mame-0.289.diff` synced via `./scripts/engine-diff.sh` and verify with `./scripts/check-licenses.sh`.
@@ -37,44 +37,32 @@ Each release ships that one file twice, byte for byte: as the GitHub Release dow
 7. **Atomic dual-build releases & explicit approval.** Never update the GitHub Release asset or GitHub Pages independently; only `.github/workflows/release.yml` publishes them together. **Merging to `main`, tagging, and triggering releases always require explicit user confirmation.**
 8. **Bisectable, self-contained commits with rationale.** Every commit must include a non-empty multi-line body explaining *why* and *what* changed (never subject-only commits), keep one logical feature, format, or bugfix per commit (no omnibus commits bundling unrelated format families), and leave `dist/discpress.html` freshly assembled so `./scripts/check-dist.sh` passes on *every* commit that touches `app/`, `db/`, `VERSION`, `engine/`, `wasm/`, or `build.sh`.
 
-## Quick Commands
+## Working in Codex
 
-```sh
-# 1. App/DB/VERSION-only iteration (no Emscripten needed)
-python3 scripts/extract-build.py --if-stale                      # recover build/chdman.{js,wasm} + hash from dist/
-python3 scripts/assemble.py build/discpress-dev.html             # fast dev build (<1 s)
-python3 scripts/assemble.py                                      # update committed dist/discpress.html
-./scripts/check-dist.sh                                          # verify dist/ matches app/, db/, VERSION & engine sources
+Start with `git status -sb`. Keep existing work intact. Inspect source files and targeted diffs instead of reading generated HTML, base64 data or the entire MAME patch into context. Use `git diff --stat` and the artifact checks for generated files.
 
-# 2. Native engine, diff & license checks (C++20 + make)
-./scripts/build-native.sh                                        # -> build/chdman-native (engine/)
-./scripts/build-upstream.sh                                      # -> build/chdman-0.289 (fetches MAME 0.289)
-./scripts/engine-diff.sh --check                                 # verify engine/mame-0.289.diff (omit --check to refresh)
-./scripts/check-licenses.sh                                      # verify permissive licenses
-./scripts/build-sanitized.sh                                     # -> build/chdman-san + build/cdprobe-san (ASan + UBSan)
+Run these commands from the repository root. The first four correspond to the actions in `.codex/environments/environment.toml`. Worktree setup only assembles an ignored dev page from the committed wasm. The optional `.codex/hooks.json` startup check reports missing local files. Both work without installing packages or fetching anything.
 
-# 3. Full WebAssembly rebuild (after changing engine/, wasm/, or build.sh)
-source ~/emsdk/emsdk_env.sh && ./build.sh                        # requires Emscripten 6.0.10
+| Task | Command |
+|---|---|
+| Check environment and diagnose missing tools | `./.agents/skills/discpress-env-setup/scripts/check-env.sh` |
+| Preview the current UI at `http://127.0.0.1:4174/` | `npm --prefix tests run preview` |
+| Smoke test the dev page across desktop, file URL and emulated phones | `npm --prefix tests run smoke` |
+| Verify dist, licenses and the full Playwright suite with both native references | `npm --prefix tests run verify` |
+| Reassemble the dev page after edits, then reload | `npm --prefix tests run dev-page` |
+| Target a dev test | `npm --prefix tests run test:dev -- ui/convert.spec.js -g ps2 --project=desktop` |
+| Benchmark a dev change | `npm --prefix tests run bench:dev -- --quick --compare latest` |
+| Refresh dist for app, DB or VERSION changes | `python3 scripts/extract-build.py --if-stale && python3 scripts/assemble.py && ./scripts/check-dist.sh` |
+| Build native references | `./scripts/build-native.sh` and `./scripts/build-upstream.sh` (fetches MAME if missing) |
+| Rebuild wasm after engine changes | `source ~/emsdk/emsdk_env.sh && ./build.sh`, then `./scripts/check-dist.sh` |
 
-# 4. Synthetic test fixtures & local preview
-.venv/bin/python3 tests/fixtures/make_fixtures.py                # or python3 if numpy is installed globally
-node tests/support/server.js 4173                                # serves dist/discpress.html (or DISCPRESS_HTML=build/discpress-dev.html)
+- **Browser.** Use the in-app browser for interactive checks. Keep Playwright on its own port (4173 by default) for conversions, offline assertions, screenshots and traces. See `tests/AGENTS.md` for test selection. Report the page and projects exercised, skips, and any missing references.
+- **GitHub.** Use the GitHub plugin for PRs, checks, job logs and artifacts. Match runs to the exact commit and trigger event. Keep release operations in `discpress-release`. No separate hosting service is needed.
+- **Fresh checkout.** Use `discpress-env-setup` for missing prerequisites. Keep build products, virtual environments and test caches local to each checkout. A dev page reuses existing wasm and cannot validate C++ changes until rebuilt.
 
-# 5. Automated Playwright suite & benchmarks (in tests/)
-npm run test:dev                                                 # full UI suite on build/discpress-dev.html
-REQUIRE_NATIVE=1 npm test                                        # CI-parity run on dist/discpress.html
-npx playwright test ui/convert.spec.js -g ps2 --project=desktop  # single test
-npm run bench:dev -- --compare latest                            # benchmark comparison
-```
-
-For database refreshes, README screenshots/brand graphics, and releases, use the `discpress-db-and-brand` and `discpress-release` skills.
-
-## Local macOS & Antigravity Environment Notes
-
-*(Single source of truth for local environment caveats; subdir `AGENTS.md` files and skills defer here.)*
+## Local macOS and Linux notes
 
 - **Workspace path with spaces (`build.sh`):** GNU Make splits paths containing spaces, so `build.sh`, `wasm/sources.mk`, and `scripts/build-{native,upstream,sanitized}.sh` all pass relative paths to GNU Make (`M=../engine/mame`, `O=../build/...`). Do not reintroduce `$(abspath ...)` or absolute paths into Make variables so checkouts with spaces (e.g., `Coding projects/Discpress`) continue to build natively.
 - **Python venv (`.venv/`):** macOS Homebrew Python is externally managed; `numpy` for `tests/fixtures/make_fixtures.py` (and Python Playwright for `scripts/brand/*.py`, if installed) lives in `.venv/` (gitignored).
-- **Antigravity embedded browser vs. Playwright:** For interactive UI previews, visual inspection, and manual verification of `dist/discpress.html` or `build/discpress-dev.html`, start `node tests/support/server.js 4173` and delegate opening `http://127.0.0.1:4173` to Antigravity's `browser` subagent. The 25 automated `.spec.js` suites in `tests/ui/` and `tests/bench/bench.js` (and GitHub Actions CI) still use `@playwright/test`.
 - **macOS `libm`, GNU `diffutils` & sanitizer nuances:** On macOS, `build/chdman-0.289` links Apple's `libm` (which can differ from Linux glibc / `engine/libm` on `music-cd`), whereas `build/chdman-native` uses `engine/libm` and matches WASM byte for byte. `scripts/engine-diff.sh` (and `check-dist.sh` once `third_party/mame` exists) requires GNU `diffutils` (`diff` or `gdiff`, via `brew install diffutils` on macOS) because Apple's BSD `diff` emits different hunk alignment than CI's Ubuntu `diff`. On Apple Silicon, Apple Clang supports ASan and UBSan (`ASAN_OPTIONS=detect_leaks=0`), while LeakSanitizer runs in CI (`.github/workflows/sanitizers.yml`).
-- **Sandbox boundary:** Local builds, assembly, fixtures, and checks run inside the sandbox. Network operations (`fetch-mame.sh`, `update-db.sh`, `check-release.sh`, `gh`, `git push/fetch`, `emsdk`, `pip`/`npm` installs, `brand/render.py` Google Fonts) require running outside the sandbox as isolated single commands.
+- **Network use.** Local checks and previews work offline once dependencies are present. Run developer network operations separately under the active environment’s permissions. These include dependency installs, upstream fetches, database refreshes, brand font downloads and release checks.

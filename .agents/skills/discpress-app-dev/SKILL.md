@@ -10,55 +10,41 @@ description: >-
 
 Use this workflow whenever changes are confined to `app/`, `db/`, or `VERSION` (no `engine/`, `wasm/`, or `build.sh` edits).
 
-## Step 1: Check constraints before editing
+## Step 1. Check constraints before editing
 
 Review `app/AGENTS.md` (single-file placeholders, ES5/`</script`/`</style` syntax rules, `worker.js` header comment, iOS 26 `mode-shell` header) and root `AGENTS.md` (zero-network CSP and commit discipline).
 
-## Step 2: Assemble a fast dev page (< 1 s)
+## Step 2. Iterate against the dev page
 
-Recover the committed WebAssembly outputs if needed and assemble `build/discpress-dev.html`:
+Run these commands from the repository root. `npm --prefix tests run dev-page` recovers the wasm from dist if stale and assembles `build/discpress-dev.html`. `preview`, `smoke` and `test:dev` already do this. After engine changes, follow `discpress-engine-build` first.
+
+### Interactive review
+
+1. Run `npm --prefix tests run preview` in a terminal you can stop with Ctrl-C. Use `PORT=4184` or another free port if 4174 is occupied. Leave 4173 for Playwright.
+2. Open the printed loopback URL in the Codex in-app browser when available. Confirm **Engine ready**. For synthetic checksum matches run `npm --prefix tests run fixtures` and open `/discpress.html?testdb=1`.
+3. After editing, run `npm --prefix tests run dev-page` and reload the tab. Check the affected interaction and console. Use `app/AGENTS.md` for `chdman-web-debug` flags. Prefer the Playwright fixture's `app.open({ debug: … })` for reproducible fault injection.
+4. Stop only the server you started when finished. If interactive inspection is unavailable, run the corresponding Playwright specs and inspect local screenshots.
+
+## Step 3. Test the edited sources
+
+Follow `tests/AGENTS.md` to select additional specs. The `app` fixture checks for unexpected requests and console errors. Use the dev commands below so targeted tests run against the latest app and database edits.
+
+```sh
+npm --prefix tests run smoke
+npm --prefix tests run test:dev -- ui/convert.spec.js -g ps2 --project=desktop
+npm --prefix tests run test:dev -- ui/layout.spec.js --project=layout
+npm --prefix tests run test:dev -- ui/a11y.spec.js --project=desktop
+npm --prefix tests run bench:dev -- --quick --compare latest
+```
+
+Inspect relevant light and dark screenshots with the local image viewer in `tests/.cache/screens/<size>/<theme>-<screen>.png`. Compare benchmark runs using the same fixtures and options.
+
+## Step 4. Regenerate and verify dist
 
 ```sh
 python3 scripts/extract-build.py --if-stale
-python3 scripts/assemble.py build/discpress-dev.html
-```
-
-(`npm run dev-page` inside `tests/` runs the exact same two commands.)
-
-## Step 3: Verify interactively or via Playwright
-
-See `tests/AGENTS.md` for full server routes, oracle rules, and Playwright options.
-
-### Option A: Interactive preview with Antigravity's embedded browser
-
-1. Start the local test server as a background daemon pointing at the dev page:
-   ```sh
-   DISCPRESS_HTML=build/discpress-dev.html node tests/support/server.js 4173
-   ```
-2. Delegate opening `http://127.0.0.1:4173` (or `http://127.0.0.1:4173/discpress.html?testdb=1` to merge `testdb.json` synthetic CRC rows) to the `browser` subagent.
-3. Verify no console errors, no network requests, both light and dark themes, and mobile/desktop layouts. For fault-injection or threshold overrides, see all 15 `localStorage['chdman-web-debug']` flags in `app/AGENTS.md` (e.g., `stage`, `ckptStride`, `poolIdleMs`, `poolMemCap`, `failHelpers`, `failStorage`, `hosted`).
-4. Stop the background server when done (`manage_task` `kill`).
-
-### Option B: Automated Playwright suite & benchmarks (when installed in `tests/`)
-
-Run from `tests/`:
-```sh
-npm run test:dev                                                    # full suite on build/discpress-dev.html
-npx playwright test ui/convert.spec.js -g ps2 --project=desktop     # targeted spec
-npx playwright test ui/layout.spec.js --project=layout              # writes screenshots to tests/.cache/screens/
-npx playwright test ui/a11y.spec.js --project=desktop               # axe-core audit
-npm run bench:dev -- --quick --compare latest                       # performance check
-```
-
-If reviewing visual changes from `layout.spec.js`, inspect `tests/.cache/screens/<size>/<theme>-<screen>.png`.
-
-## Step 4: Regenerate and verify `dist/discpress.html`
-
-Once satisfied, update the committed release artifact and verify round-trip integrity:
-
-```sh
 python3 scripts/assemble.py
 ./scripts/check-dist.sh
 ```
 
-`dist/discpress.html` must always be committed alongside any `app/`, `db/`, or `VERSION` changes.
+Use `npm --prefix tests run verify` for full local verification with both native references. Commit `dist/discpress.html` alongside the corresponding `app/`, `db/` or `VERSION` changes.

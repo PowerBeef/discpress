@@ -4,17 +4,27 @@ Applies to `tests/` (Playwright UI suite, native engine tests, synthetic disc ge
 
 ## Fast Iteration Loop
 
-- **Assemble a dev page (< 1 s, no Emscripten):** `npm run dev-page` inside `tests/` (runs `extract-build.py --if-stale` + `assemble.py build/discpress-dev.html`).
-- **Interactive UI testing in Antigravity (embedded browser):**
-  - Serve the dev or dist page locally with `DISCPRESS_HTML=build/discpress-dev.html node tests/support/server.js 4173` (or omit `DISCPRESS_HTML` for `dist/discpress.html`) and delegate opening `http://127.0.0.1:4173` to the `browser` subagent.
-  - The server re-reads the HTML file on every request, supports `/discpress.html?testdb=1` (merges `tests/.cache/fixtures/testdb.json`), and exposes `/healthz`, `/blank.html`, `/alt/<id>/...` (and `/alt/nosw-<id>/...`), and `/__slow/<id>`, `/__fail/<id>`, `/__reset/<id>` service-worker test routes.
-- **Automated Playwright suite & benchmarks (when `tests/node_modules` + Chromium are installed):**
-  - `npm run test:dev` tests `build/discpress-dev.html`; `npm test` tests committed `dist/discpress.html`.
-  - Target single files or tests: `npx playwright test ui/convert.spec.js -g ps2 --project=desktop`.
-  - Benchmarks: `npm run bench -- --quick` or `npm run bench:dev -- --compare latest`.
-  - Review visual changes via screenshots written by `ui/layout.spec.js` to `tests/.cache/screens/<size>/<theme>-<screen>.png`.
-  - Real WebKit and Firefox (when installed locally on macOS/Linux): `EXTRA_BROWSERS=1 npx playwright test --project=webkit`.
-- **Before committing:** run `python3 scripts/assemble.py` (for `app/`, `db/`, or `VERSION` changes) or `./build.sh` (for `engine/`, `wasm/`, or `build.sh` changes), then `./scripts/check-dist.sh`.
+Run npm commands from `tests/`, or use `npm --prefix tests` from the root. See `tests/README.md` for setup.
+
+- `npm run preview` assembles the dev page and serves it at `http://127.0.0.1:4174/`. Use the in-app browser for interaction. Run `npm run dev-page` after edits and reload. For the committed page use `node support/server.js 4174`.
+- The server reads the HTML on every request. Check `/healthz` for its absolute path. Use `/discpress.html?testdb=1` with the synthetic CRC rows from `npm run fixtures`. Hosted tests use `/blank.html`, `/alt/<id>/...`, `/alt/nosw-<id>/...` and `/__slow/<id>`, `/__fail/<id>`, `/__reset/<id>`.
+- `npm run smoke` checks the dev page on desktop, file URL and emulated phones. `npm run test:dev -- ui/convert.spec.js -g ps2 --project=desktop` rebuilds and targets a spec. `npm test -- ui/convert.spec.js` targets dist by default.
+- Run one Playwright invocation at a time per checkout. Runs share `.cache/` and remove earlier results. Use `PORT` to avoid another server on 4173. Inspect failures with `npm run report` and retained traces in `.cache/test-results/`.
+- After updating the release artifact, `npm run verify` checks dist and licenses and runs the suite on dist with `REQUIRE_NATIVE=1`. Check the output for a skipped MAME diff if upstream sources are absent. CI also runs independent rebuild and sanitizer workflows under their path filters.
+
+### Choose tests by change
+
+| Change | Specs in `ui/` |
+|---|---|
+| Styling, controls and mobile | `smoke`, `layout` (project `layout`), `a11y`, `mobile` (projects `iphone`, `android`) |
+| Recognition, game facts and targets | `identify`, `facts`, `profiles`, `quirks`, `dat` |
+| Storage, helpers and cancellation | `recovery`, `folder`, `fallbacks`, `edge-cases`, `tuning` |
+| CHD output and formats | `engine`, `convert`, `chd`, `verify`, `gdrom` and relevant format specs (see the README matrix) |
+| Service worker or installability | `hosted`, plus `smoke` on `file-url` for offline startup |
+
+Inspect layout images in `.cache/screens/<size>/<theme>-<screen>.png`. Phone projects emulate devices using Chromium. With WebKit installed, run `EXTRA_BROWSERS=1 npm run test:dev -- ui/smoke.spec.js --project=webkit --project=iphone-webkit` for a second engine. Hardware-specific iOS behavior still needs a real device.
+
+Use `npm run bench:dev -- --quick --compare latest` when there is a comparable baseline. Keep timing runs separate from other CPU-heavy tests.
 
 ## Correctness & Oracle Rules
 

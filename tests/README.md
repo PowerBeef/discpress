@@ -6,29 +6,49 @@ with [Playwright](https://playwright.dev). Nothing here is part of the app.
 
 ## Setup
 
+From the repository root, run `npm --prefix tests run preview` to assemble and serve the current
+app at [127.0.0.1:4174](http://127.0.0.1:4174/). This only needs Python 3, Node.js and npm.
+After edits run `npm --prefix tests run dev-page` in another terminal and reload. Stop the server
+with Ctrl-C. Set `PORT` on the preview command to choose another port.
+
+For automated tests, use Node.js 22.12 or newer (required by the pinned axe integration).
+Run these setup commands from the repo root on a fresh checkout.
+
 ```sh
-cd tests
-npm install                      # Playwright Test + axe-core
-pip install numpy                # for the synthetic disc generator (a repo-local .venv/ is auto-detected)
-../scripts/build-upstream.sh     # optional but recommended: unmodified chdman 0.289, the reference
+python3 -m venv .venv
+.venv/bin/python3 -m pip install numpy
+npm --prefix tests ci --no-audit --no-fund
+tests/node_modules/.bin/playwright install chromium
+npm --prefix tests run smoke
 ```
 
-Chromium must be available to Playwright, in the build its version wants (`npx playwright install chromium`
-on a new machine). `package.json` pins `@playwright/test` 1.65.1 so CI and local runs
-share the same browser build (`browsers.json` in `playwright-core` names each release's build).
-For local Antigravity sessions, see `.agents/skills/discpress-env-setup/SKILL.md` (and note that interactive
-UI previews can also run directly against `node support/server.js 4173` in Antigravity's embedded browser).
+The lockfile pins Playwright, which selects its browser revision. Reinstall Chromium after a Playwright
+upgrade. For the full verification run, build both native references with
+`./scripts/build-upstream.sh` (fetches unmodified MAME 0.289) and `./scripts/build-native.sh`.
+See the [environment setup guide](../.agents/skills/discpress-env-setup/SKILL.md) for GNU diff,
+Emscripten, and setup diagnostics.
+
+In Codex, the [local environment](../.codex/environments/environment.toml) provides
+**Check environment**, **Preview**, **Smoke test** and **Verify dist**. New worktree setup assembles
+the dev page offline. Test dependencies and native builds are separate steps.
 
 ## Running
 
+Run these commands from `tests/` or use `npm --prefix tests` from the root. Avoid simultaneous
+Playwright runs in the same checkout because they share reports and temporary files.
+
 | Command | What it does |
 |---|---|
+| `npm run preview` | assemble and serve the dev page on port 4174 |
+| `npm run smoke` | run `smoke.spec.js` on the freshly assembled dev page, including file URL and emulated phones |
+| `npm run verify` | check dist, engine diff (if upstream sources exist), licenses and the full suite on dist with both native builds required and focused tests forbidden |
 | `npm run fixtures` | generate synthetic test discs into `.cache/fixtures/` (uses repo-local `.venv/` when present; pass `-- --bench` or `-- --force` as needed) |
 | `npm run native` | build the engine's native `chdman` reference (`build/chdman-native`) |
 | `npm run dev-page` | extract wasm from `dist/discpress.html` if stale and assemble `build/discpress-dev.html` |
 | `npm test` | all UI tests against `dist/discpress.html` (about 10 minutes on 4 cores) |
 | `npm run test:dev` | the same against a page assembled from the current `app/` and `db/` (with `build/`'s wasm, taken first from `dist/discpress.html` when that is newer and differs) |
-| `npx playwright test ui/convert.spec.js` | one file; add `-g "ps2"` to filter by test name |
+| `npm run test:dev -- ui/convert.spec.js -g ps2 --project=desktop` | run matching conversions on the dev page |
+| `npm test -- ui/convert.spec.js` | run one file on dist by default |
 | `npx playwright test --project=iphone` | one project: `desktop`, `file-url`, `iphone`, `android`, `layout` |
 | `EXTRA_BROWSERS=1 npx playwright test --project=webkit` | real WebKit and Firefox too (`webkit`, `iphone-webkit`, `firefox`), once installed: `PLAYWRIGHT_BROWSERS_PATH=<dir> npx playwright install webkit firefox` and `npx playwright install-deps webkit firefox`, with Chromium linked into `<dir>`. Playwright's Linux WebKit has no `navigator.storage` and fails navigations while offline, so the private-storage tests and the offline reload skip there; `engine.spec` and `facts.spec` run in the Chromium projects only |
 | `npm run report` | open the HTML report of the last run (traces and screenshots of failures) |
@@ -60,6 +80,10 @@ current `build/chdman-native`). It runs when `engine/`, `wasm/`, the build/sanit
 chdman 0.289 has too are suppressed (`support/lsan.supp`, each with how that was checked). Locally on Linux (matching `.github/workflows/sanitizers.yml`):
 `CHDMAN_ENGINE=../build/chdman-san CDPROBE_ENGINE=../build/cdprobe-san ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1:detect_stack_use_after_return=1 LSAN_OPTIONS=suppressions=$PWD/support/lsan.supp UBSAN_OPTIONS=print_stacktrace=1 npx playwright test ui/engine.spec.js --project=desktop`
 (on macOS Apple Silicon, Apple Clang does not support LeakSanitizer, so use `ASAN_OPTIONS=detect_leaks=0`).
+
+On Apple Silicon, unmodified 0.289 can spin on the zero-sector-size NRG and GDI fixtures.
+Only those two upstream calls have a two-second timeout on this platform. The Discpress
+engine must still exit with code 1 and report the expected error for each input.
 
 ## How correctness is checked
 
