@@ -1272,18 +1272,25 @@ async function makeBacking(msg) {
           if (keep && !st.deleted) outputs.push({ name: st.name, size: st.sizeV, kind: 'crc', crc: st.inOrder ? ('00000000' + st.crc.toString(16).toUpperCase()).slice(-8) : null });
           return;
         }
+        // Capture the v5 geometry and both SHA-1 fields before closing the
+        // writer. A folder handle may point to different bytes on a later read.
+        var header = null;
+        if (keep && !st.deleted && /\.chd$/i.test(st.name) && st.sizeV >= 124) {
+          var bytes = new Uint8Array(124);
+          try { if (st.read(bytes, 0, 124) === 124) header = bytes; } catch (e) { /* unavailable */ }
+        }
         if (st instanceof StreamStore) {
           st.finish(keep);
-          if (keep && !st.deleted) outputs.push({ name: st.name, size: st.sizeV, kind: 'disk', id: st.id });
+          if (keep && !st.deleted) outputs.push({ name: st.name, size: st.sizeV, header: header, kind: 'disk', id: st.id });
           return;
         }
         if (st.deleted || !keep) return;
         if (st instanceof OpfsStore) {
           // (the backing's flush, run before, reported a failed write; this one only makes it durable)
           try { st.flush(); st.h.flush(); } catch (e) { postMessage({ type: 'notice', level: 'info', message: 'Storage: ' + st.name + ' could not be flushed (' + (e && e.name || e) + ').' }); }
-          outputs.push({ name: st.name, size: st.sizeV, kind: 'opfs', slot: st.slot.name });
+          outputs.push({ name: st.name, size: st.sizeV, header: header, kind: 'opfs', slot: st.slot.name });
         } else {
-          outputs.push({ name: st.name, size: st.sizeV, kind: 'blob', blob: st.toBlob() });
+          outputs.push({ name: st.name, size: st.sizeV, header: header, kind: 'blob', blob: st.toBlob() });
           st.chunks = [];
         }
       });

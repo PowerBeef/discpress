@@ -360,3 +360,38 @@ test('canceling a queued job expires its approval before retargeting', async ({ 
   expect(asked.join()).toContain('unrelated.chd');
   expect(new Map(await tree(page)).get('unrelated.chd')).toBe('CUSTOM');
 });
+test('uncompressed creation and import never claim SHA-1 verification', async ({ app, page }) => {
+  await app.open({ settings: { rename: false, verifyAfter: true, threads: 1 } });
+  await app.add(['homebrew.iso']);
+  const c = app.jobs().first();
+  await app.settled(c);
+  await c.locator('details.opts summary').click();
+  await c
+    .locator('label.field', { hasText: 'Compression' })
+    .locator('select')
+    .selectOption({ label: 'No compression' });
+  await app.run(c);
+  await expect(c.locator('.verify-note')).toContainText('Verification unavailable');
+  const [d] = await app.downloads(c);
+  await app.open();
+  await app.add([rel(d.path)]);
+  await app.settled(c);
+  await c.locator('button').filter({ hasText: /^Verify$/ }).first().click();
+  await app.run(c);
+  await expect(c.locator('.result')).toContainText('Verification unavailable');
+  await expect(c.locator('.result')).not.toContainText('Verified.');
+});
+test('verification refuses a different valid CHD under the same name', async ({ app, page }) => {
+  await folder(app, page);
+  await app.add(['homebrew.iso', ...fixture('ps1-single').add]);
+  const c = app.job('homebrew'),
+    t = app.job('twine');
+  await app.settled(c);
+  await app.settled(t);
+  await app.run(c);
+  await app.run(t);
+  await page.evaluate(() => window.__tree.set('homebrew.chd', window.__tree.get('twine.chd')));
+  await c.locator('.verify-row button').click();
+  await expect(c.locator('.verify-note')).toBeVisible();
+  await expect(c.locator('.verify-note')).toContainText('saved file changed');
+});

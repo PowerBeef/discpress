@@ -3666,7 +3666,8 @@ function renderResult(job) {
   if (job.state !== 'done') return;
   box.hidden = false;
   if (job.kind === 'chd' && job.action === 'verify') {
-    box.append(el('div', { class: 'note ok' }, el('b', null, 'Verified. '), 'The data matches the SHA-1 checksums stored in the CHD.'));
+    if (job.unverified) box.append(el('div', { class: 'note warn' }, job.unverified));
+    else box.append(el('div', { class: 'note ok' }, el('b', null, 'Verified. '), 'The data matches the SHA-1 checksums stored in the CHD.'));
     var rd = job.redump, what = rd && (rd.track ? 'Track ' + rd.track : 'The disc');
     if (rd && rd.match) {
       var okMsg = rd.fullDisc
@@ -4647,6 +4648,7 @@ async function runJobNow(job) {
     if (res.error) appendLog(job, res.error);
     if (res.code === 0) {
       if (job.kind === 'chd' && job.action === 'verify') {
+        job.unverified = verificationGap(job.log);
         if (verifyRedump.length) await applyRedumpOutputs(job, verifyRedump);
         else await redumpCheck(job);
       }
@@ -4755,6 +4757,20 @@ function confirmMemory(bytes) {
 // .chd) and checks the data's SHA-1 against the one recorded from the input while it was made.
 // Runs from the card's button, after every conversion with the setting, and by itself after a conversion
 // during which a helper failed. job.verify: {state: 'running' | 'ok' | 'failed', pct, text}
+function verificationGap(lines) {
+  if (lines.some(function (l) { return /Raw SHA1 verification successful/i.test(l); })) return '';
+  return 'Verification unavailable. ' + (lines.some(function (l) { return /CHD is uncompressed/i.test(l); })
+    ? 'Uncompressed CHDs have no stored data checksum.' : 'No stored SHA-1 comparison was completed.');
+}
+async function checkedOutput(out, file) {
+  if (!/\.chd$/i.test(out.name)) return file;
+  if (!out.header) throw new Error('The original CHD header is unavailable.');
+  var now = new Uint8Array(await file.slice(0, out.header.length).arrayBuffer());
+  if (file.size !== out.size || now.length !== out.header.length || out.header.some(function (b, i) { return b !== now[i]; })) {
+    throw new Error('The saved file changed since conversion. Add it again to check it separately.');
+  }
+  return file;
+}
 async function verifyResult(job) {
   var out = job.outputs.find(function (o) { return /\.chd$/i.test(o.name); });
   if (!out || (job.verify && job.verify.state === 'running')) return;
@@ -4764,8 +4780,7 @@ async function verifyResult(job) {
   var lines = [], vRedump = [], file;
   try {
     // (in the folder it was written to, or saved handle after OPFS reclaim, even if another folder was picked since)
-    file = out.kind === 'disk' ? await (await (out.dir || outDir).getFileHandle(out.name)).getFile()
-      : out.savedHandle && typeof out.savedHandle.getFile === 'function' ? await out.savedHandle.getFile()
+    file = out.kind === 'disk' ? await checkedOutput(out, await (await (out.dir || outDir).getFileHandle(out.name)).getFile())
       : await outputFile(job, out, true);
     if (job.verify !== v) return;
     var vArgs = ['verify', '-i', '/in/' + out.name].concat(/^(cd|gdrom|dvd)$/.test(job.disc || '') ? ['--redump'] : []);
@@ -4788,14 +4803,16 @@ async function verifyResult(job) {
     });
     var res = await v.run.promise;
     var why = lines.filter(function (l) { return /error|failed|mismatch|invalid|incorrect/i.test(l); }).slice(-2).join(' ');
-    verdict = res.code === 0 ? { state: 'ok' } : { state: 'failed', text: why || res.error || 'chdman exited with code ' + res.code };
+    var gap = verificationGap(lines);
+    verdict = res.code !== 0 ? { state: 'failed', text: why || res.error || 'chdman exited with code ' + res.code }
+      : gap ? { state: 'unavailable', text: gap } : { state: 'ok' };
     if (res.code === 0 && vRedump.length && job.verify === v) await applyRedumpOutputs(job, vRedump);
   } catch (e) {
-    verdict = e.canceled ? null : { state: 'failed', text: readFailHint(e.message) };
+    verdict = e.canceled ? null : { state: 'unavailable', text: 'Verification unavailable. ' + e.message };
   }
   if (job.verify !== v) return;
   job.verify = verdict;
-  appendLog(job, job.verify ? (job.verify.state === 'ok' ? 'Verified: the CHD holds exactly the data it was made from.' : 'Verification failed: ' + job.verify.text) : 'Verification canceled.');
+  appendLog(job, verdict && verdict.state === 'unavailable' ? verdict.text : job.verify ? (job.verify.state === 'ok' ? 'Verified: the CHD holds exactly the data it was made from.' : 'Verification failed: ' + job.verify.text) : 'Verification canceled.');
   if (jobs.indexOf(job) >= 0) refreshJob(job, true);
 }
 function verifyRow(job) {
@@ -4810,6 +4827,7 @@ function verifyRow(job) {
     row.append(job.ui.verifyText, el('button', { class: 'btn sm', onclick: function () { if (v.run) v.run.cancel(); } }, 'Stop'));
     return row;
   }
+  if (v.state === 'unavailable') return el('div', { class: 'note warn verify-note' }, v.text);
   if (v.state === 'ok') return el('div', { class: 'note ok verify-note' }, el('b', null, '\u2713 Verified. '), 'The CHD holds exactly the data it was made from.' + (job.verifyWhy ? ' ' + job.verifyWhy : ''));
   return el('div', { class: 'note err verify-note' }, el('b', null, 'Verification failed. '), v.text + ' Don\u2019t keep this CHD: convert the disc again' + (job.helperStopped || job.verifyWhy ? ', in an up-to-date browser.' : '.'));
 }
@@ -5357,7 +5375,7 @@ function markSaved(job, out) {
 }
 async function outputFile(job, out, raw) {
   if (out.savedHandle && typeof out.savedHandle.getFile === 'function') {
-    var sf = await out.savedHandle.getFile();
+    var sf = await checkedOutput(out, await out.savedHandle.getFile());
     return raw ? sf : new File([sf], out.name, { type: 'application/octet-stream' });
   }
   if (out.kind === 'blob') return raw ? out.blob : new File([out.blob], out.name, { type: 'application/octet-stream' });
@@ -5365,8 +5383,8 @@ async function outputFile(job, out, raw) {
   return raw ? f : new File([f], out.name, { type: 'application/octet-stream' });
 }
 function tryFreeSavedOpfs(job, out, handle) {
-  if (handle && typeof handle.getFile === 'function') out.savedHandle = handle;
-  if (out.kind !== 'opfs' || !out.savedHandle) return;
+  if (out.kind !== 'opfs' || !handle || typeof handle.getFile !== 'function') return;
+  out.savedHandle = handle;
   var allDone = (job.outputs || []).every(function (o) { return o.kind !== 'opfs' || (o.downloaded && o.savedHandle); });
   if (!allDone) return;
   var id = out.storeJobId || job.storeId || job.id;
