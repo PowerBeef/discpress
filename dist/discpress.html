@@ -819,7 +819,7 @@ body { overflow-x: clip; }
 
 <div class="card">
   <h2>About and licenses</h2>
-  <p>Discpress 2.0.1 contains chdman from <a href="https://github.com/mamedev/mame" target="_blank" rel="noopener">MAME</a> 0.289 (the official release, tag <code>mame0289</code>), compiled to WebAssembly with Emscripten. Its source (the parts of MAME chdman uses and external compression/math libraries in <code>engine/</code>, plus browser decoders and glue in <code>wasm/</code>) is kept in the Discpress repository. The changes:</p>
+  <p>Discpress 2.0.2 contains chdman from <a href="https://github.com/mamedev/mame" target="_blank" rel="noopener">MAME</a> 0.289 (the official release, tag <code>mame0289</code>), compiled to WebAssembly with Emscripten. Its source (the parts of MAME chdman uses and external compression/math libraries in <code>engine/</code>, plus browser decoders and glue in <code>wasm/</code>) is kept in the Discpress repository. The changes:</p>
   <ul>
     <li>a file-system bridge for reading your files and writing results;</li>
     <li>helper workers that compress, and decompress for extracting and verifying, on several cores;</li>
@@ -4342,7 +4342,7 @@ var isMobile = (window.matchMedia && matchMedia('(pointer: coarse)').matches) ||
 var isTouchOS = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 var isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 if (isIOS) isTouchOS = true;
-var APP_VERSION = '2.0.1', ENGINE_SHA = 'cbeb6590ace0';
+var APP_VERSION = '2.0.2', ENGINE_SHA = 'cbeb6590ace0';
 var cores = Math.max(1, navigator.hardwareConcurrency || 4);
 var lowBattery = false, cpuThrottle = 0;
 // an iPhone/iPad app's web view (not Safari, not a home-screen web app): usually no downloads (docs/ios)
