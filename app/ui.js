@@ -350,7 +350,7 @@ function makeSink(dir, opts) {
         // only files this job created are removed
         var f = files[m.id] = { name: m.name, w: null, closed: false, size: 0, existed: false };
         if (failed) { f.chain = Promise.resolve(); return; }
-        f.chain = dir.getFileHandle(m.name).then(function () { f.existed = true; }, function () {})
+        f.chain = fileExists(dir, m.name).then(function (exists) { f.existed = exists; })
           .then(function () {
             if (failed) return;
             // a file of the result (an extract's track file, say) that nobody asked about yet
@@ -3745,7 +3745,7 @@ function renderResult(job) {
 var NO_M3U_SYS = { psp: 1, ps2: 1, '3do': 1, ngcd: 1 };
 var DISC_RE = /^(.*?) \((?:Disc|Disk) (\d+|[A-Z])(?: of \d+)?\)(.*)\.chd$/i;
 function discOf(job) {
-  if ((job.kind !== 'create' && !(job.kind === 'chd' && job.action === 'rename')) || job.state !== 'done' || !job.outputs[0]) return null;
+  if ((job.kind !== 'create' && !(job.kind === 'chd' && (job.action === 'rename' || job.action === 'repair'))) || job.state !== 'done' || !job.outputs[0]) return null;
   var m = DISC_RE.exec(job.outputs[0].name);
   // the same name on another console (or one identified and one not) is another game
   var sys = job.ident && job.ident.sys || '';
@@ -3854,12 +3854,35 @@ async function findSubdir(rootDir, segs) {
   for (var i = 0; i < segs.length; i++) {
     var s = safeName(segs[i]).replace(/^\.+/, '');
     if (!s) continue;
-    try { cur = await cur.getDirectoryHandle(s, { create: false }); } catch (e) { return null; }
+    try { cur = await cur.getDirectoryHandle(s, { create: false }); } catch (e) { if (e.name === 'NotFoundError') return null; throw e; }
   }
   return cur;
 }
 function playlistText(set, prefix) {
   return set.discs.map(function (d) { return (prefix || '') + d.job.outputs[0].name; }).join('\n') + '\n';
+}
+// Resolve each line from a completed write. Different root handles cannot
+// safely be joined even if the two folders have the same display name.
+async function writePlaylist(set, root, saved) {
+  var plan = playlistPlan(set), lines = [], paths = new Set();
+  for (var i = 0; i < set.discs.length; i++) {
+    var job = set.discs[i].job, o = saved ? saved.get(job) : job.outputs[0];
+    if (!o || o.rootDir !== root || !o.segs || !await fileExists(o.dir, o.name)) return false;
+    var same = 0;
+    while (same < plan.segs.length && plan.segs[same] === o.segs[same]) same++;
+    var line = '../'.repeat(plan.segs.length - same) + o.segs.slice(same).concat(o.name).join('/');
+    if (paths.has(line.toLowerCase())) return false;
+    paths.add(line.toLowerCase());
+    lines.push(line);
+  }
+  var dir = await ensureSubdir(root, plan.segs);
+  if (!(await confirmReplace(dir, [plan.name]))) return false;
+  var w = await (await dir.getFileHandle(plan.name, { create: true })).createWritable();
+  try {
+    await w.write(new Blob([lines.join('\n') + '\n'], { type: 'audio/x-mpegurl' }));
+    await w.close();
+  } catch (e) { try { await w.abort(); } catch (x) {} throw e; }
+  return true;
 }
 async function autoWriteM3u(job, rootDir) {
   if (!rootDir) return;
@@ -3874,29 +3897,21 @@ async function autoWriteM3u(job, rootDir) {
   });
   if (pending) return;
   try {
-    var plan = playlistPlan(set);
-    var pdir = await ensureSubdir(rootDir, plan.segs);
-    var fh = await pdir.getFileHandle(plan.name, { create: true });
-    var w = await fh.createWritable();
-    await w.write(new Blob([playlistText(set, plan.prefix)], { type: 'audio/x-mpegurl' }));
-    await w.close();
-    toast('Saved playlist ' + (plan.segs.length ? plan.segs.join('/') + '/' : '') + plan.name + '.');
-  } catch (e) { /* non-fatal; card button still saves it manually */ }
+    if (await writePlaylist(set, rootDir)) toast('Saved playlist ' + playlistPlan(set).name + '.');
+    else toast('Playlist skipped. Check the destination and disc files.');
+  } catch (e) { toast('Could not save the playlist. ' + e.message, 'err'); }
 }
 function playlistRow(set) {
   var plan = playlistPlan(set), name = plan.name;
   var inFolder = set.discs.every(function (d) { return d.job.outputs[0].kind === 'disk'; });
   var folderRoot = set.discs[0].job.outputs[0].rootDir || set.discs[0].job.outputs[0].dir || outDir;
-  var text = function () { return playlistText(set, inFolder ? plan.prefix : ''); };
+  var text = function () { return playlistText(set, ''); };
   var btn = el('button', { type: 'button', class: 'btn sm', onclick: async function () {
     var blob = new Blob([text()], { type: 'audio/x-mpegurl' });
     if (inFolder && folderRoot) {
       try {
-        var folderDir = await ensureSubdir(folderRoot, plan.segs);
-        if (!(await confirmReplace(folderDir, [name]))) return;
-        var w = await (await folderDir.getFileHandle(name, { create: true })).createWritable();
-        await w.write(blob); await w.close();
-        toast('Saved ' + name + ' in ' + folderDir.name + '.');
+        if (await writePlaylist(set, folderRoot)) toast('Saved ' + name + '.');
+        else toast('Playlist skipped. Check the destination and disc files.');
       } catch (e) { toast('Could not save the playlist: ' + e.message, 'err'); }
       return;
     }
@@ -3919,7 +3934,7 @@ function playlistRow(set) {
 }
 // a disc finishing, renamed or removed changes its game's playlist, shown on the first disc's card
 function refreshDiscSets() {
-  jobs.forEach(function (j) { if ((j.kind === 'create' || (j.kind === 'chd' && j.action === 'rename')) && j.state === 'done' && j.ui) renderResult(j); });
+  jobs.forEach(function (j) { if ((j.kind === 'create' || (j.kind === 'chd' && (j.action === 'rename' || j.action === 'repair'))) && j.state === 'done' && j.ui) renderResult(j); });
 }
 
 /* ---------- CHD Library Health Auditor summary banner ---------- */
@@ -4100,8 +4115,9 @@ async function enqueueChecked(job) {
   if (!(await ensureFolder())) { toast('Choose an output folder first (Settings).', 'err'); return; }
   enqueue(job);
 }
-function enqueue(job) {
+function enqueue(job, approval) {
   if (job.state !== 'ready') return;
+  job.approval = approval || null;
   job.state = 'queued';
   job.errorText = '';
   queue.push(job);
@@ -4133,38 +4149,54 @@ function showCollisionDialog(existingNames, folderName) {
     dlg.showModal();
   });
 }
+async function fileExists(dir, name) {
+  try { await dir.getFileHandle(name); return true; }
+  catch (e) { if (e.name === 'NotFoundError') return false; throw e; }
+}
+function folderNames(job, spec, base) {
+  var oi = spec.args.indexOf('-o');
+  var main = spec.rename ? base + '.chd' : oi >= 0 ? spec.args[oi + 1].replace(/^.*\//, '') : '';
+  if (!main) return [];
+  var names = [main];
+  if ((job.kind === 'create' || spec.rename || job.action === 'repair') && job.sbi) names.push(base + '.' + (job.sbi.ext || 'sbi'));
+  return names;
+}
 async function startAll() {
   if (!(await ensureFolder())) { toast('Choose an output folder first (Settings).', 'err'); return; }
   var ready = jobs.filter(function (j) { return j.state === 'ready'; });
   if (!ready.length) { toast('Nothing ready to start.'); return; }
   // Pre-flight batch collision check when 2+ jobs write straight to a folder
-  var skipSet = new Set();
+  var skipSet = new Set(), approvals = new Map(), root = outDir;
   if (settings.storage === 'folder' && outDir && ready.length >= 2) {
     var existing = [], hitJobs = [];
     for (var ri = 0; ri < ready.length; ri++) {
       var rj = ready[ri], sp;
       try { sp = buildJob(rj); } catch (e) { continue; }
       if (!(sp.rename || sp.outMode === 'stream')) continue;
-      var oi = sp.args.indexOf('-o'), main = sp.rename ? outBase(rj) + '.chd' : oi >= 0 ? sp.args[oi + 1].replace(/^.*\//, '') : '';
-      if (!main) continue;
-      var segs = jobOutSegs(rj);
-      var sub = await findSubdir(outDir, segs);
+      var names = folderNames(rj, sp, outBase(rj)), segs = jobOutSegs(rj);
+      var sub = await findSubdir(root, segs);
       if (!sub) continue;
-      var exists = await sub.getFileHandle(main).then(function () { return true; }, function () { return false; });
-      if (exists) {
-        existing.push((segs.length ? segs.join('/') + '/' : '') + main);
+      var hits = [];
+      for (var ni = 0; ni < names.length; ni++) {
+        if (await fileExists(sub, names[ni])) {
+          existing.push(segs.concat(names[ni]).join('/'));
+          hits.push(names[ni]);
+        }
+      }
+      if (hits.length) {
         hitJobs.push(rj);
+        approvals.set(rj, { root: root, path: segs.join('/'), names: hits });
       }
     }
     if (existing.length) {
-      var choice = await showCollisionDialog(existing, outDir.name);
+      var choice = await showCollisionDialog(existing, root.name);
       if (choice === 'cancel') return;
       if (choice === 'skip') hitJobs.forEach(function (j) { skipSet.add(j); });
-      else if (choice === 'replace') hitJobs.forEach(function (j) { j.replaceAgreed = true; });
+      else if (choice !== 'replace') return;
     }
   }
   var n = 0;
-  ready.forEach(function (j) { if (!skipSet.has(j)) { enqueue(j); n++; } });
+  ready.forEach(function (j) { if (!skipSet.has(j)) { enqueue(j, approvals.get(j)); n++; } });
   if (skipSet.size) toast('Skipped ' + plural(skipSet.size, 'existing file') + '.');
   else if (!n) toast('Nothing ready to start.');
 }
@@ -4190,6 +4222,7 @@ function resetJob(job) {
 function cancelJob(job) {
   if (job.state === 'queued') {
     queue = queue.filter(function (j) { return j !== job; });
+    job.approval = null;
     job.state = 'ready';
     refreshJob(job, true);
     updateDock();
@@ -4306,6 +4339,8 @@ var STALLED = 'chdman found no data to convert in these files and would never ha
 function stalledProgress(t) { return /\bnan% complete/i.test(t); }
 
 async function runJobNow(job) {
+  var approval = job.approval;
+  job.approval = null;
   job.state = 'running';
   job.aborted = false;
   job.progressPct = null; // the dock's bar: not the last run's until this one reports
@@ -4367,12 +4402,10 @@ async function runJobNow(job) {
   var runBase = outBase(job); // snapshot folder & output base before prompts and chdman run
   job.runBase = runBase;
   var spec = buildJob(job);
-  var agreedOnce = !!job.replaceAgreed;
-  job.replaceAgreed = false;
+  var agreed = approval && approval.root === runRootDir && approval.path === runSegs.join('/') ? approval.names.slice() : [];
   if (settings.storage === 'folder' && runDir && (spec.rename || spec.outMode === 'stream')) {
-    var oi = spec.args.indexOf('-o'), main = spec.rename ? runBase + '.chd' : oi >= 0 ? spec.args[oi + 1].replace(/^.*\//, '') : '';
-    var sideNames = (job.kind === 'create' || spec.rename || job.action === 'repair') && job.sbi ? [runBase + '.' + (job.sbi.ext || 'sbi')] : [];
-    if (main && !agreedOnce && !(await confirmReplace(runDir, [main].concat(sideNames)))) { job.runBase = ''; job.state = 'canceled'; refreshJob(job, true); return; }
+    var names = folderNames(job, spec, runBase);
+    if (!(await confirmReplace(runDir, names, agreed))) { job.runBase = ''; job.state = 'canceled'; refreshJob(job, true); return; }
     if (job.aborted) { job.runBase = ''; job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
   }
   if (!confirmMemory(memoryNeed(spec))) { job.runBase = ''; job.state = 'canceled'; refreshJob(job, true); return; }
@@ -4381,7 +4414,7 @@ async function runJobNow(job) {
     try {
       if (settings.storage === 'folder' && runDir) {
         setProgress(job, null, 'Copying to folder…');
-        var had = await runDir.getFileHandle(nm).then(function () { return true; }, function () { return false; });
+        var had = agreed.indexOf(nm) >= 0;
         var fh = await runDir.getFileHandle(nm, { create: true });
         var w = await fh.createWritable();
         // Cancel or Remove stop the copy (the writable is aborted: a file that was there stays as it was)
@@ -4397,11 +4430,11 @@ async function runJobNow(job) {
           return;
         }
         job.folderName = runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name;
-        job.outputs = [{ name: nm, size: src.size, kind: 'disk', dir: runDir, rootDir: runRootDir }];
+        job.outputs = [{ name: nm, size: src.size, kind: 'disk', dir: runDir, rootDir: runRootDir, segs: runSegs }];
       } else {
         job.outputs = [{ name: nm, size: src.size, kind: 'blob', blob: src, input: true }]; // the user's own file, renamed
       }
-      if (job.sbi) await addSbi(job, { outMode: settings.storage === 'folder' && runDir ? 'stream' : 'mem' }, runDir, runBase);
+      if (job.sbi) await addSbi(job, { outMode: settings.storage === 'folder' && runDir ? 'stream' : 'mem' }, runDir, runBase, agreed);
       job.state = 'done';
       if (settings.storage === 'folder' && runRootDir) await autoWriteM3u(job, runRootDir);
     } catch (e) { job.state = 'error'; job.errorText = e.message; }
@@ -4442,7 +4475,7 @@ async function runJobNow(job) {
       setProgress(job, 40, 'Step 2 of 2: Creating repaired CHD…');
       job.run = Engine.run({
         jobId: job.id, dirPath: Store.claim(job.id), args: crArgs, inputs: step2Inputs, writable: [],
-        slots: 2, helpers: threadCount() > 1 ? threadCount() : 0, outMode: spec.outMode, outDir: runDir, agreed: main ? [main] : [],
+        slots: 2, helpers: threadCount() > 1 ? threadCount() : 0, outMode: spec.outMode, outDir: runDir, agreed: agreed,
         onLine: function (s, t) { appendLog(job, t); },
         onProgress: function (t) { var m = /([\d.]+)% complete/.exec(t); if (m) setProgress(job, 40 + parseFloat(m[1]) * 0.6, 'Step 2 of 2: Compressing ' + parseFloat(m[1]).toFixed(1) + '%'); }
       });
@@ -4452,8 +4485,9 @@ async function runJobNow(job) {
       job.state = 'done';
       job.folderName = spec.outMode === 'stream' && runDir ? (runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name) : '';
       job.outputs = (r2.outputs || []).filter(function (o) { return o.name; });
-      job.outputs.forEach(function (o) { if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; } });
-      if (job.sbi) await addSbi(job, spec, runDir, runBase);
+      job.outputs.forEach(function (o) { if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; o.segs = runSegs; } });
+      if (job.sbi) await addSbi(job, spec, runDir, runBase, agreed);
+      if (spec.outMode === 'stream') await autoWriteM3u(job, runRootDir);
       Recovery.finished(job);
     } catch (e) {
       job.state = e && e.canceled ? 'canceled' : 'error';
@@ -4523,7 +4557,7 @@ async function runJobNow(job) {
   job.run = Engine.run({
     workerType: customWorker || 'run', extraMsg: extraMsg,
     jobId: storeId, dirPath: runDirPath, args: spec.args, inputs: spec.inputs, writable: spec.writable,
-    slots: spec.slots, helpers: spec.helpers, outMode: spec.outMode, outDir: runDir, agreed: main ? [main] : [],
+    slots: spec.slots, helpers: spec.helpers, outMode: spec.outMode, outDir: runDir, agreed: agreed,
     ckpt: ckptOpt, resume: !!resumeInfo,
     // tests: 'one' or 'all' helpers fail on the first run, 'always' (all) on every run
     debugFail: DEBUG.failHelpers === 'always' ? 'all' : job.engineRetried ? null : DEBUG.failHelpers,
@@ -4625,7 +4659,7 @@ async function runJobNow(job) {
         return ea - eb || a.name.localeCompare(b.name, undefined, { numeric: true });
       });
       job.outputs.forEach(function (o) {
-        if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; }
+        if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; o.segs = runSegs; }
         if (o.kind === 'opfs') {
           o.storeJobId = storeId;
           if (storeSess !== Store.session) o.session = storeSess;
@@ -4633,7 +4667,7 @@ async function runJobNow(job) {
       });
       job.xisoMeta = res.xisoMeta || null;
       if (job.kind === 'chd' && job.action === 'info') job.lastInfo = parseInfo(job.log);
-      if (!customWorker && (job.kind === 'create' || job.action === 'repair') && job.sbi) await addSbi(job, spec, runDir, runBase);
+      if (!customWorker && (job.kind === 'create' || job.action === 'repair') && job.sbi) await addSbi(job, spec, runDir, runBase, agreed);
       if (job.aborted || jobs.indexOf(job) < 0) { Recovery.running(null); return; }
       if (job.identState === 'done') renameOutputs(job); // the checksum finished while converting
       if (spec.outMode === 'stream' && runRootDir) await autoWriteM3u(job, runRootDir);
@@ -4915,11 +4949,12 @@ async function sbiFromSub(file) {
   return { bad: bad, sbi: out };
 }
 
-async function addSbi(job, spec, runDir, runBase) {
+async function addSbi(job, spec, runDir, runBase, agreed) {
   var dir = runDir || outDir;
   var nm = (runBase || outBase(job)) + '.' + (job.sbi.ext || 'sbi'), f = job.sbi.file;
   if (spec.outMode === 'stream' && dir) {
     try {
+      if (!(await confirmReplace(dir, [nm], agreed))) return;
       var w = await (await dir.getFileHandle(nm, { create: true })).createWritable();
       await f.stream().pipeTo(w);
       job.outputs.push({ name: nm, size: f.size, kind: 'disk', dir: dir });
@@ -5456,17 +5491,23 @@ async function downloadMany(list) {
 }
 // never replace a file already in the folder without asking: an earlier run's result, another game's
 // that got the same name, or anything else the user keeps there
-async function confirmReplace(dir, names) {
+async function confirmReplace(dir, names, agreed) {
   var there = [];
   for (var i = 0; i < names.length; i++) {
-    try { await dir.getFileHandle(names[i]); there.push(names[i]); } catch (e) { /* not there */ }
+    if ((!agreed || agreed.indexOf(names[i]) < 0) && await fileExists(dir, names[i])) there.push(names[i]);
   }
   if (!there.length) return true;
-  return confirm(there.length === 1
+  var ok = confirm(there.length === 1
     ? '\u201c' + there[0] + '\u201d is already in the folder \u201c' + dir.name + '\u201d. Replace it?'
     : 'These files are already in the folder \u201c' + dir.name + '\u201d: ' + there.join(', ') + '. Replace them?');
+  if (ok && agreed) agreed.push.apply(agreed, there);
+  return ok;
 }
 async function saveToFolder(list) {
+  try { await writeFolder(list); }
+  catch (e) { toast('Could not check the destination folder. ' + e.message, 'err'); }
+}
+async function writeFolder(list) {
   var dir;
   try { dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'chdman-out' }); }
   catch (e) { return; }
@@ -5485,7 +5526,7 @@ async function saveToFolder(list) {
   for (var ei = 0; ei < entries.length; ei++) {
     var sub = await findSubdir(dir, entries[ei].segs);
     if (!sub) continue;
-    var okEx = await sub.getFileHandle(entries[ei].name).then(function () { return true; }, function () { return false; });
+    var okEx = await fileExists(sub, entries[ei].name);
     if (okEx) existing.push((entries[ei].segs.length ? entries[ei].segs.join('/') + '/' : '') + entries[ei].name);
   }
   if (existing.length) {
@@ -5494,7 +5535,7 @@ async function saveToFolder(list) {
       : 'These files are already in the folder \u201c' + dir.name + '\u201d: ' + existing.join(', ') + '. Replace them?');
     if (!okRep) return;
   }
-  var n = 0;
+  var n = 0, saved = new Map();
   for (var i = 0; i < list.length; i++) {
     var job = list[i], segs = jobOutSegs(job), targetDir = dir;
     try { targetDir = await ensureSubdir(dir, segs); }
@@ -5502,21 +5543,24 @@ async function saveToFolder(list) {
     for (var k = 0; k < job.outputs.length; k++) {
       var out = job.outputs[k];
       if (out.kind === 'disk') continue;
-      var had = false, w = null;
+      var had = false, made = false, w = null;
       try {
         toast('Saving ' + out.name + '…', null, 2000);
-        had = await targetDir.getFileHandle(out.name).then(function () { return true; }, function () { return false; });
+        had = await fileExists(targetDir, out.name);
+        if (had && existing.indexOf(segs.concat(out.name).join('/')) < 0 && !(await confirmReplace(targetDir, [out.name]))) continue;
         var f = await outputFile(job, out, true);
         var fh = await targetDir.getFileHandle(out.name, { create: true });
+        made = true;
         w = await fh.createWritable();
         await f.stream().pipeTo(w);
         w = null;
         markSaved(job, out);
+        if (k === 0) saved.set(job, { rootDir: dir, dir: targetDir, segs: segs, name: out.name });
         tryFreeSavedOpfs(job, out, fh);
         n++;
       } catch (e) {
         if (w) try { await w.abort(); } catch (x) { /* ignore */ }
-        if (!had) try { await targetDir.removeEntry(out.name); } catch (x) { /* ignore */ }
+        if (made && !had) try { await targetDir.removeEntry(out.name); } catch (x) { /* ignore */ }
         toast('Could not save ' + out.name + ': ' + e.message, 'err');
       }
     }
@@ -5532,14 +5576,8 @@ async function saveToFolder(list) {
     if (!set.discs.every(function (d) { return list.indexOf(d.job) >= 0; })) continue;
     doneSets.add(skey);
     try {
-      var plan = playlistPlan(set);
-      var pdir = await ensureSubdir(dir, plan.segs);
-      var pfh = await pdir.getFileHandle(plan.name, { create: true });
-      var pw = await pfh.createWritable();
-      await pw.write(new Blob([playlistText(set, plan.prefix)], { type: 'audio/x-mpegurl' }));
-      await pw.close();
-      n++;
-    } catch (e) { /* non-fatal */ }
+      if (await writePlaylist(set, dir, saved)) n++;
+    } catch (e) { toast('Could not save the playlist. ' + e.message, 'err'); }
   }
   if (n) toast('Saved ' + plural(n, 'file') + ' to ' + dir.name + '.');
   if (clash.length) toast('Not saved, since another result has the same name: ' + clash.map(function (j) { return j.outputs[0] ? j.outputs[0].name : j.title; }).join(', ') + '. Save ' + (clash.length === 1 ? 'it' : 'them') + ' on ' + (clash.length === 1 ? 'its' : 'their') + ' own, or give ' + (clash.length === 1 ? 'it' : 'them') + ' another name and run ' + (clash.length === 1 ? 'it' : 'them') + ' again.', 'err');
@@ -6399,7 +6437,7 @@ function init() {
   });
 
   // dock
-  $('#startAll').addEventListener('click', startAll);
+  $('#startAll').addEventListener('click', function () { startAll().catch(function (e) { toast('Could not check the destination folder. ' + e.message, 'err'); }); });
   $('#clearDone').addEventListener('click', function () {
     var done = jobs.filter(function (j) { return j.state === 'done' || j.state === 'canceled' || j.state === 'error'; });
     var n = done.filter(unsaved).length;

@@ -276,3 +276,87 @@ test('console folder grouping, ES-DE <Game>.m3u/ folder layout, and pre-flight c
   const m3u = await page.evaluate(() => new TextDecoder().decode(window.__tree.get('psx/Hero (USA).m3u/Hero (USA).m3u')));
   expect(m3u).toBe('Hero (USA) (Disc 1).chd\nHero (USA) (Disc 2).chd\n');
 });
+
+const output = (name) => test.info().outputPath(name);
+const rel = (file) => path.relative(FIXTURES, file);
+const fix = (name) => path.join(FIXTURES, name);
+const folder = async (app, page, settings = {}) => {
+  await page.addInitScript(nestedFakeFolder);
+  await app.open({ settings: { storage: 'folder', rename: false, threads: 1, ...settings } });
+  const asked = [];
+  page.removeAllListeners('dialog');
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    d.dismiss();
+  });
+  return asked;
+};
+const seed = (page, ...names) =>
+  page.evaluate((ns) => ns.forEach((n) => window.__tree.set(n, new TextEncoder().encode('CUSTOM'))), names);
+const tree = (page) =>
+  page.evaluate(() =>
+    Array.from(window.__tree, ([k, v]) => [k, v.length < 250 ? new TextDecoder().decode(v) : v.length]),
+  );
+for (const later of [false, true])
+  test(later ? 'playlist uses actual locations for discs added separately' : 'automatic playlist respects declined overwrite', async ({ app, page }) => {
+    const asked = await folder(app, page, { m3uLayout: later ? 'discs' : 'flat' });
+    const discs = [1, 2].map((i) => {
+      const f = output('Game (USA) (Disc ' + i + ').iso');
+      fs.copyFileSync(fix('homebrew.iso'), f);
+      return rel(f);
+    });
+    if (!later) await seed(page, 'Game (USA).m3u');
+    for (const f of discs) {
+      await app.add([f]);
+      const c = app.job(path.basename(f, '.iso'));
+      await app.settled(c);
+      if (later) await app.run(c);
+    }
+    if (!later) {
+      await page.click('#startAll');
+      for (const f of discs) await app.waitState(app.job(path.basename(f, '.iso')), 'done', 12000);
+    }
+    const name = 'Game (USA).m3u';
+    if (!later) await expect.poll(() => asked.join()).toContain(name);
+    await expect.poll(async () => new Map(await tree(page)).get(name)).toBe(
+      later ? 'Game (USA) (Disc 1).chd\n_discs/Game (USA) (Disc 2).chd\n' : 'CUSTOM');
+
+  });
+test('batch approval lists the matching sidecar too', async ({ app, page }) => {
+  const asked = await folder(app, page);
+  await app.add([...fixture('ps1-libcrypt').add, ...fixture('ps1-single').add]);
+  const c = app.job('lc');
+  await app.settled(c);
+  await app.settled(app.job('twine'));
+  await seed(page, 'lc.chd', 'lc.sbi');
+  await page.click('#startAll');
+  await expect(page.locator('#collisionDlg')).toBeVisible();
+  await expect(page.locator('#collisionList')).toContainText('lc.sbi');
+  await page.locator('#collisionDlg button[value="replace"]').click();
+  await app.waitState(c, 'done', 12000);
+  expect(asked).toEqual([]);
+  expect(new Map(await tree(page)).get('lc.sbi')).not.toBe('CUSTOM');
+});
+test('canceling a queued job expires its approval before retargeting', async ({ app, page }) => {
+  const asked = await folder(app, page);
+  await app.add(['agent.iso']);
+  const a = app.job('agent');
+  await app.settled(a);
+  await app.add(['homebrew.iso']);
+  const h = app.job('homebrew');
+  await app.settled(h);
+  await seed(page, 'homebrew.chd', 'unrelated.chd');
+  await page.click('#startAll');
+  await expect(page.locator('#collisionDlg')).toBeVisible();
+  await expect(page.locator('#collisionList')).toContainText('homebrew.chd');
+  await page.locator('#collisionDlg button[value="replace"]').click();
+  await app.waitState(h, 'queued', 2500);
+  await h.locator('.job-foot button.danger').click();
+  await app.waitState(h, 'ready', 1000);
+  await app.waitState(a, 'done', 16000);
+  await h.locator('details.opts summary').click();
+  await h.locator('label.field', { hasText: 'Output name' }).locator('input').fill('unrelated');
+  await app.run(h, { expectState: 'canceled' });
+  expect(asked.join()).toContain('unrelated.chd');
+  expect(new Map(await tree(page)).get('unrelated.chd')).toBe('CUSTOM');
+});
