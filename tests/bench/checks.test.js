@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { compatibleBaseline, sameExtraction } from './checks.js';
+import { compatibleBaseline, latestRun, sameExtraction } from './checks.js';
 
 test('a correct subset missing the second audio file fails verification', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-test-'));
@@ -29,4 +29,10 @@ test('old, changed and differently sized fixtures have no comparable baseline', 
   for (const cd of [{ size: 41, sha1: 'a' }, { size: 42, sha1: 'b' }]) {
     assert.equal(compatibleBaseline(current, { ...current, inputs: { cd } }), false);
   }
+});
+
+test('latest selects timestamped benchmark runs and ignores aggregate reports', () => {
+  const newest = '2026-12-11T22-19-50-final.json';
+  assert.equal(latestRun([newest, 'paired-comparison.json', '2026-12-11T21-00-00-before.json']), newest);
+  assert.equal(latestRun(['paired-comparison.json']), undefined);
 });

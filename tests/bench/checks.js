@@ -17,3 +17,8 @@ export function compatibleBaseline(current, prior) {
     isDeepStrictEqual(current.tools, prior.tools) && current.cpuModel === prior.cpuModel &&
     current.cpus === prior.cpus;
 }
+
+// The directory can also hold hand-written comparisons such as paired-*.json.
+export function latestRun(names) {
+  return names.filter(n => /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-.*\.json$/.test(n)).sort().pop();
+}

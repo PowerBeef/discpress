@@ -19,7 +19,7 @@
 //     --label NAME                    name for this run (saved as .cache/bench/<time>-<label>.json)
 //     --compare FILE|latest           show the change against an earlier run
 //     --cd-mb 300 --dvd-mb 1024       size of the generated benchmark images
-import { compatibleBaseline, sameExtraction } from './checks.js';
+import { compatibleBaseline, latestRun, sameExtraction } from './checks.js';
 import { createRequire } from 'node:module';
 import { chromium } from '@playwright/test';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -297,7 +297,7 @@ const meta = { tools, inputs, label: cfg.label, date: new Date().toISOString(), 
   pageSha1: sha1(cfg.html).slice(0, 12), native: cfg.native ? nativeChdman().version : null, config: cfg };
 let previous = null;
 if (cfg.compare) {
-  const f = cfg.compare === 'latest' ? fs.readdirSync(outDir).filter(n => n.endsWith('.json')).sort().pop() : cfg.compare;
+  const f = cfg.compare === 'latest' ? latestRun(fs.readdirSync(outDir)) : cfg.compare;
   if (f) previous = JSON.parse(fs.readFileSync([path.resolve(f), path.join(outDir, f)].find(p => fs.existsSync(p)) || f, 'utf8'));
 }
 if (previous && !compatibleBaseline(meta, previous.meta)) {
