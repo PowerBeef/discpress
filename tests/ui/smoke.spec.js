@@ -33,7 +33,7 @@ test('settings are remembered after a reload', async ({ app, page }) => {
 
 test('converts a CD and the result matches desktop chdman', async ({ app }) => {
   const fx = fixture('ps1-single');
-  await app.open();
+  await app.open({ debug: { shareMax: 1 } }); // exercise the download route even on iOS
   await app.add(fx.add);
   const card = app.job('twine');
   await app.settled(card);

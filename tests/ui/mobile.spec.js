@@ -1,3 +1,4 @@
+import { nativeChdman, reference, sameVersion, sha1File } from '../support/native.js';
 // Phone-specific behaviour (runs in the emulated iphone and android projects).
 import { test, expect, fixture, App } from '../support/app.js';
 import { overflowReport } from '../support/layout.js';
@@ -243,4 +244,26 @@ test('in Safari itself, there is no such notice', async ({ app, page }, testInfo
   test.skip(!/iphone/.test(testInfo.project.name), 'iOS only');
   await app.open();
   await expect(page.locator('#iosTip')).toBeHidden();
+});
+
+test('iPhone shares the converted file with Files', async ({ app, page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes('iphone'), 'iPhone share sheet');
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'canShare', { value: ({ files }) => files.length === 1 });
+    Object.defineProperty(navigator, 'share', { value: async ({ files }) => {
+      const hash = await crypto.subtle.digest('SHA-1', await files[0].arrayBuffer());
+      window.shared = { name: files[0].name, hash: Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('') };
+    } });
+  });
+  const fx = fixture('ps1-single');
+  await app.open();
+  await app.add(fx.add);
+  const card = app.job('twine');
+  await app.settled(card);
+  await app.run(card);
+  await card.locator('.result .out button').click();
+  await expect.poll(() => page.evaluate(() => window.shared?.name)).toBe(fx.name + '.chd');
+  if (nativeChdman() && sameVersion()) {
+    expect(await page.evaluate(() => window.shared.hash)).toBe(sha1File(reference('createcd', 'twine.cue')));
+  }
 });

@@ -5,13 +5,15 @@ import { FIXTURES } from '../support/paths.js';
 // and a finished CHD that wasn't saved yet used to go with the old visit's storage. Where results can
 // only live in memory (a page opened as a file in Chrome: file-url project), a reload loses them, and the
 // next visit says which, and how to keep them.
-import { test, expect, fixture } from '../support/app.js';
+import { test, expect, fixture, hasOpfs } from '../support/app.js';
 import { reference, sameVersion, sha1File, nativeChdman } from '../support/native.js';
 
 // the tests of results kept in the browser's storage, which a page opened as a file doesn't get in Chrome
-test.beforeEach(({ browserName }, testInfo) => {
-  test.skip(testInfo.project.name === 'file-url' && !/memory/.test(testInfo.title), 'no private storage for file:// pages');
-  test.skip(browserName === 'webkit' && !/memory/.test(testInfo.title), 'Playwright\'s WebKit has no navigator.storage');
+test.beforeEach(async ({ page }, testInfo) => {
+  if (/memory/.test(testInfo.title)) return;
+  test.skip(testInfo.project.name === 'file-url', 'no private storage for file:// pages');
+  await page.goto('/blank.html');
+  test.skip(!await hasOpfs(page), 'cannot create and reopen a private storage file');
 });
 
 test('a finished but unsaved result is listed after a reload, and can be saved or deleted', async ({ app, page }) => {

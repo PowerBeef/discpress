@@ -165,3 +165,20 @@ export const test = base.extend({
     expect(app.foreignRequests(), 'network requests (the app must work offline)').toEqual([]);
   },
 });
+
+// Some browsers expose the API but reject opening the storage directory.
+export async function hasOpfs(page) {
+  return page.evaluate(async () => {
+    const name = 'discpress-probe-' + Math.random();
+    try {
+      const root = await navigator.storage.getDirectory();
+      await root.getFileHandle(name, { create: true });
+      try {
+        const file = await (await root.getFileHandle(name)).getFile();
+        return file.name === name;
+      } finally {
+        await root.removeEntry(name);
+      }
+    } catch { return false; }
+  });
+}

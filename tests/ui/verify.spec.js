@@ -1,7 +1,7 @@
 // Reading a new CHD back (chdman verify on the result): from the card, after every conversion with the
 // setting, and by itself when a helper failed while converting. And results that could be too large
 // to keep in memory: the page asks first.
-import { test, expect, fixture } from '../support/app.js';
+import { test, expect, fixture, hasOpfs } from '../support/app.js';
 import { nativeChdman, reference, sameVersion, sha1File } from '../support/native.js';
 
 async function convert(app, key) {
@@ -86,6 +86,7 @@ test('a job whose results could be too large to keep in memory asks first', asyn
 for (const [kind, flips] of [['other', true], ['lock', false]]) {
   test(`storage that fails when a run starts (${kind}): asks before keeping a large result in memory`, async ({ app, page }) => {
     await app.open({ debug: { memMax: 100000, failStorage: kind } });
+    const opfs = await hasOpfs(page);
     const asked = [];
     page.removeAllListeners('dialog');
     page.on('dialog', d => { asked.push(d.message()); asked.length === 1 ? d.dismiss() : d.accept(); });
@@ -93,12 +94,12 @@ for (const [kind, flips] of [['other', true], ['lock', false]]) {
     const card = app.jobs().first();
     await app.settled(card);
     await card.locator('.job-foot button.primary').click();
-    await app.waitState(card, 'error');
+    expect(await app.waitState(card, ['done', 'error', 'canceled'])).toBe(opfs ? 'error' : 'canceled');
     expect(asked[0]).toContain('This browser keeps results in memory here');
-    await expect(card.locator('.note.err')).toContainText('storage wasn’t available for this job');
+    if (opfs) await expect(card.locator('.note.err')).toContainText('storage wasn’t available for this job');
     await card.locator('.job-foot button', { hasText: 'Try again' }).click();
     await app.run(card);
     expect(asked).toHaveLength(2);
-    await expect(page.locator('#chipStore')).toContainText(flips ? 'Results in memory' : 'Large files OK');
+    await expect(page.locator('#chipStore')).toContainText(flips || !opfs ? 'Results in memory' : 'Large files OK');
   });
 }

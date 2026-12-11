@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { test, expect, fixture } from '../support/app.js';
+import { test, expect, fixture, hasOpfs } from '../support/app.js';
 import { FIXTURES } from '../support/paths.js';
 import { nativeChdman, reference } from '../support/native.js';
 import { makeZip } from '../support/zip.js';
@@ -43,10 +43,16 @@ test('every track matching a DAT game verifies the disc and names it after the g
   await app.run(card);
   const outs = await app.downloads(card);
   expect(outs.map(o => o.name)).toEqual([MGS + '.chd']);
+  const persistent = await hasOpfs(page);
   // kept: after a reload, Settings lists it, and removing it forgets it
   await page.reload();
   await expect(page.locator('#chipEngine')).toContainText(/ready/i, { timeout: 60_000 });
   await page.click('#settingsBtn');
+  if (!persistent) {
+    await expect(page.locator('#datList li')).toHaveCount(0);
+    await expect(page.locator('#datEmpty')).toBeVisible();
+    return;
+  }
   await expect(page.locator('#datList li')).toHaveCount(1);
   await expect(page.locator('#datList li')).toContainText('Sony - PlayStation (Test)');
   await expect(page.locator('#datList li')).toContainText('2 games');
