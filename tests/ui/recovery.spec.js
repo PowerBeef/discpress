@@ -211,6 +211,8 @@ for (const [threads, change] of [[1], [4], [4, 'source'], [4, 'preset']]) {
     await expect(earlier).toBeHidden();
     if (change === 'preset') {
       await page.locator('#targetSelect').selectOption('universal');
+      await expect(resumed.locator('.resume-note')).toContainText('start from the beginning');
+      await expect(resumed.locator('.job-foot button.primary')).toContainText('Create CHD');
       await app.run(resumed);
       await expect(resumed.locator('pre.logtext')).toContainText('Starting from the beginning');
       const [out] = await app.downloads(resumed);
@@ -237,3 +239,18 @@ for (const [threads, change] of [[1], [4], [4, 'source'], [4, 'preset']]) {
     await expect(page.locator('#earlier')).toBeHidden();
   });
 }
+
+test('recovery availability follows the chosen storage before a run', async ({ app, page }) => {
+  await app.open();
+  await app.add(fixture('ps2-dvd').add);
+  const card = app.jobs().first();
+  await app.settled(card);
+  const mode = card.locator('.recovery-mode');
+  await expect(mode).toContainText('after the first checkpoint');
+  await page.click('#settingsBtn');
+  await page.selectOption('#setStorage', 'memory');
+  await expect(mode).toContainText('cannot resume');
+  await page.selectOption('#setStorage', 'auto');
+  await expect(mode).toContainText('after the first checkpoint');
+  await page.click('#settingsClose');
+});

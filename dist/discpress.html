@@ -4559,7 +4559,7 @@ function checkpointSignature(spec) {
   });
 }
 function canCheckpoint(job, spec) {
-  return job.kind === 'create' && spec.outMode === 'opfs' && job.opts.preset !== 'none' &&
+  return job.kind === 'create' && settings.storage !== 'folder' && spec.outMode === 'opfs' && job.opts.preset !== 'none' &&
     spec.inputs.length && window.crypto && window.crypto.subtle && /^create/.test(spec.args[0]);
 }
 
@@ -10074,7 +10074,7 @@ function renderControls(job) {
     box.replaceChildren();
     if (job.state === 'probing' || job.invalid || (job.kind === 'chd' && !job.info)) return;
     var refresh = function () { refreshJob(job, true); };
-    var soft = function () { ui.cmd.textContent = safeCmd(job); };
+    var soft = function () { ui.cmd.textContent = safeCmd(job); if (job.resumeFrom) renderFoot(job); };
 
     if (job.kind === 'create') {
       if (!job.resumeFrom && job.state === 'ready') {
@@ -10086,8 +10086,7 @@ function renderControls(job) {
       }
       if (job.resumeFrom && job.state === 'ready') {
         box.append(el('div', { class: 'note ok resume-note' },
-          el('b', null, 'Resumable from ' + job.resumeFrom.pct.toFixed(1) + '%. '),
-          'Saved progress from an earlier interrupted run will continue where it left off. ',
+          el('span', { class: 'resume-status' }),
           el('button', { class: 'btn sm', style: 'margin-left:6px', onclick: async function () {
             var ck = job.resumeFrom;
             job.resumeFrom = null;
@@ -10620,9 +10619,23 @@ function renderFoot(job) {
   if (job.invalid) st = ['err', 'Can\u2019t convert'];
   f.append(el('span', { class: 'state' }, el('span', { class: 'dot ' + st[0] }), st[1]));
   if (job.state === 'ready') {
+    var resumeReady = false;
+    if (job.resumeFrom) {
+      try {
+        var current = buildJob(job);
+        resumeReady = canCheckpoint(job, current) && checkpointSignature(current) === job.resumeFrom.argsSig;
+      } catch (e) { /* incomplete input */ }
+      var note = job.ui.controls.querySelector('.resume-note');
+      if (note) {
+        note.className = 'note resume-note ' + (resumeReady ? 'ok' : 'warn');
+        note.querySelector('.resume-status').textContent = resumeReady
+          ? 'Resumable from ' + job.resumeFrom.pct.toFixed(1) + '%. '
+          : 'These settings differ from the checkpoint. Conversion will start from the beginning. ';
+      }
+    }
     var ofmt = job.opts && job.opts.outFmt;
     var label = job.kind === 'create'
-      ? (ofmt === 'xiso' ? 'Create scrubbed XISO' : ofmt === 'zso' ? 'Create ZSO' : (ofmt === 'cso1' || ofmt === 'cso2') ? 'Create CSO' : ofmt === 'cdi-extract' ? 'Extract .cue + .bin' : job.resumeFrom ? 'Resume CHD' : 'Create CHD')
+      ? (ofmt === 'xiso' ? 'Create scrubbed XISO' : ofmt === 'zso' ? 'Create ZSO' : (ofmt === 'cso1' || ofmt === 'cso2') ? 'Create CSO' : ofmt === 'cdi-extract' ? 'Extract .cue + .bin' : resumeReady ? 'Resume CHD' : 'Create CHD')
       : job.action === 'extract' ? 'Extract' : job.action === 'verify' ? 'Verify' : job.action === 'rename' ? 'Save renamed copy' : job.action === 'repair' ? 'Repair CHD' : 'Show info';
     f.append(el('button', { class: 'btn primary', onclick: function () { enqueueChecked(job); } }, icon('i-play'), label));
   } else if (job.state === 'queued' || job.state === 'running') {
@@ -13191,17 +13204,24 @@ function init() {
       } catch (e) { /* ignore */ }
     });
   }
+  function refreshRecoveryOptions() {
+    jobs.forEach(function (job) {
+      if (job.kind === 'create' && job.state === 'ready') refreshJob(job, true);
+    });
+  }
   $('#setStorage').addEventListener('change', function (e) {
     settings.storage = e.target.value;
     saveSettings();
     $('#folderRow').hidden = settings.storage !== 'folder';
     if (settings.storage === 'folder' && !outDir) pickFolder();
+    refreshRecoveryOptions();
     updateChips();
   });
   $('#pickFolder').addEventListener('click', function () { pickFolder(); });
   $('#memTipBtn').addEventListener('click', function () {
     settings.storage = 'folder'; saveSettings();
     $('#setStorage').value = 'folder'; $('#folderRow').hidden = false;
+    refreshRecoveryOptions();
     pickFolder().then(updateChips);
   });
   if (!window.showDirectoryPicker) $('#memTipBtn').hidden = true;
