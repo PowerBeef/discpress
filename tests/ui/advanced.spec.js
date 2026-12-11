@@ -14,7 +14,7 @@ async function addCliFiles(app, names) {
 }
 async function runCli(page) {
   await page.click('#cliRun');
-  await expect(page.locator('#cliConsole')).toContainText(/\[exit code \d+/, { timeout: 120_000 });
+  await expect(page.locator('#cliConsole')).toContainText(/\[exit code -?\d+/, { timeout: 120_000 });
   return page.locator('#cliConsole').textContent();
 }
 
@@ -260,11 +260,12 @@ async function pickCommand(page, cmd, fields = {}) {
     else await f.locator('input').fill(value);
   }
 }
-// a CHD of desktop chdman's, in the fixtures' chd/ folder (for this file's tests)
+// Parallel extraction cases use the same basename. Replacing an open input
+// invalidates Chromium's File snapshot even when the bytes are identical.
 function nativeChd(name, command, input, extra = []) {
-  const p = path.join(FIXTURES, 'chd', name);
+  const p = test.info().outputPath('inputs', name);
   sharedCopy(reference(command, input, extra), p);
-  return { rel: 'chd/' + name, path: p };
+  return { rel: path.relative(FIXTURES, p), path: p };
 }
 
 test('copy writes <name>-copy.chd, the CHD desktop chdman copies', async ({ app, page }) => {
