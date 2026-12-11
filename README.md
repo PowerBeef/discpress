@@ -265,7 +265,7 @@ Every change to MAME's code is documented in [`engine/mame-0.289.diff`](engine/m
 <summary><b>How do Redump, No-Intro DATs, and CHD auditing work?</b></summary>
 <br>
 
-Discpress ships with a built-in Redump database (**33,312 discs**) for instant offline recognition. Drop Redump or No-Intro `.dat`/`.xml` files (or their `.zip`s) anywhere on the page or in **Settings → Your DAT files** to verify *every* track by size and CRC-32 — both before converting and on existing `.chd` files via single-pass **Verify** (`verify --redump`) without extracting. Dropping existing `.chd` files also runs the **12-check CHD Library Health Auditor** automatically.
+Discpress ships with a built-in Redump database (**33,312 discs**) for instant offline recognition. This snapshot has no full multitrack digests. A built-in match on a multitrack disc confirms only the listed track. Drop Redump or No-Intro `.dat`/`.xml` files (or their `.zip`s) anywhere on the page or in **Settings → Your DAT files** to verify *every* track by size and CRC-32 — both before converting and on existing `.chd` files via single-pass **Verify** (`verify --redump`) without extracting. Dropping existing `.chd` files also runs the **12-check CHD Library Health Auditor** automatically.
 </details>
 
 <details>

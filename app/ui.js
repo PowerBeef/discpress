@@ -1740,6 +1740,7 @@ function identNote(job) {
   if (id.name) {
     // (the game's title is the card's heading)
     var how = { dat: '\u2713 Every track matches your DAT file', hash: 'Exact match in the Redump database (checksum verified)', 'serial+size': 'Matched by serial number and size', serial: 'Matched by serial number', 'serial-ambiguous': 'Matched by serial number; several versions share it', size: 'Matched by size' }[id.method] || '';
+    if (id.method === 'hash' && job.redump && job.redump.trackOnly) how = 'One track matches the Redump database';
     head.append(el('span', { class: 'small ident-how' }, (id.method === 'hash' ? '✓ ' : '') + how));
     if (id.entry && id.entry.alternatives && id.entry.alternatives.length > 1) {
       // a running job keeps its name until it finishes, then its results are renamed (renameOutputs)
@@ -3674,7 +3675,7 @@ function renderResult(job) {
       var okMsg = rd.fullDisc
         ? 'All ' + rd.total + ' tracks match the sizes and CRC-32s that Redump lists for ' + rd.entry.name + '.'
         : what + ' has the size and CRC-32 that Redump lists for ' + rd.entry.name + (rd.track ? ', the track the built-in database has' : '') + '.';
-      box.append(el('div', { class: 'note ok' }, el('b', null, '\u2713 The Redump dump. '), okMsg));
+      box.append(el('div', { class: 'note ok' }, el('b', null, rd.trackOnly ? '\u2713 Data track match. ' : '\u2713 The Redump dump. '), okMsg));
     } else if (rd) {
       var badMsg = rd.trackMismatch
         ? what + ' matches, but this CHD has ' + rd.haveTracks + ' tracks instead of the ' + rd.wantTracks + ' Redump lists for ' + rd.entry.name + '.'
@@ -4209,6 +4210,8 @@ function stopVerify(job) {
 }
 function resetJob(job) {
   stopVerify(job);
+  if (job.restoreName && !job.outEdited) job.opts.out = desiredOutName(job) || job.title;
+  job.restoreName = false;
   if (job.storeId) {
     Store.removeJob(job.storeId, job.storeSession && job.storeSession !== Store.session ? job.storeSession : undefined);
     job.storeId = null; job.storeSession = null;
@@ -5072,18 +5075,20 @@ function datItems(job) {
       if (en > st) items.push({ file: pf.file, start: st, end: en, size: en - st, how: 'pbp@' + pm.at + ':' + pm.sectors });
     });
   }
+  var splitCount = items.length;
   job.files.forEach(function (f) {
     if (f.ecm) { if (f.imageSize) items.push({ file: f.file, start: 0, end: f.imageSize, size: f.imageSize, how: 'ecm' }); }
     else if (f.pbp) items.push({ file: f.file, start: 0, end: f.pbp.sectors * 2352, size: f.pbp.sectors * 2352, how: 'pbp@' + f.pbp.at + ':' + f.pbp.sectors });
     else if (job.src === 'cso') { if (job.isoSize) items.push({ file: f.file, start: 0, end: job.isoSize, size: job.isoSize, how: 'ciso' }); }
     else items.push({ file: f.file, start: 0, end: f.file.size, size: f.file.size, how: '' });
   });
-  if (job.descFile) items.push({ file: job.descFile, start: 0, end: job.descFile.size, size: job.descFile.size, how: '' });
+  if (splitCount) items[splitCount].merged = true;
+  if (job.descFile) items.push({ descriptor: true, file: job.descFile, start: 0, end: job.descFile.size, size: job.descFile.size, how: '' });
   return items;
 }
 async function datCheck(job) {
   if (!Dats.list.length || job.kind !== 'create' || job.invalid || job.missing.length || job.needCue) return;
-  var items = datItems(job).filter(function (it) { return Dats.size(it.size).length; });
+  var all = datItems(job), items = all.filter(function (it) { return Dats.size(it.size).length; });
   if (!items.length) {
     datApply(job, { none: true });
     return;
@@ -5108,12 +5113,19 @@ async function datCheck(job) {
   }
   job.datState = null;
   if (jobs.indexOf(job) < 0) return;
-  datApply(job, datMatch(items));
+  // Sizes absent from the index still count. Whole-image and split layouts are alternatives.
+  var match = datMatch(all.filter(function (it) { return !it.merged; }));
+  if (!match.full && all.some(function (it) { return it.merged; })) {
+    var merged = datMatch(all.filter(function (it) { return it.merged || it.descriptor; }));
+    if (merged.full || match.none) match = merged;
+  }
+  datApply(job, match);
 }
 // the result of a DAT check: a full match names the disc after the DAT's game; removing DATs restores prior identification
 function datApply(job, res) {
   job.dat = res;
   if (res && res.full) {
+    job.restoreName = false;
     if (job.baseIdent === undefined) job.baseIdent = job.ident;
     var id = job.baseIdent || job.ident || {};
     job.ident = Object.assign({}, id, { name: res.game, method: 'dat', entry: id.entry ? Object.assign({}, id.entry, { alternatives: null, name: res.game }) : null });
@@ -5122,6 +5134,7 @@ function datApply(job, res) {
   } else if (job.baseIdent !== undefined) {
     job.ident = job.baseIdent;
     delete job.baseIdent;
+    job.restoreName = job.state === 'done' || job.state === 'running';
     if (!job.outEdited && job.state !== 'running' && job.state !== 'done') {
       job.opts.out = desiredOutName(job) || job.title;
     }
@@ -5160,7 +5173,7 @@ function datNote(job) {
       (d.total === 1 ? 'It matches' : 'All ' + d.total + ' tracks match') + where + '.' + (d.descDiffers ? ' The cue sheet differs from the DAT\u2019s, which doesn\u2019t change the disc.' : ''));
   }
   return el('div', { class: 'note warn dat-note' }, el('b', null, 'Partly matches your DAT file. '),
-    d.matched + ' of ' + d.total + ' tracks match' + where + '. Not matched: ' + d.missing.slice(0, 3).join(', ') + (d.missing.length > 3 ? ' and ' + (d.missing.length - 3) + ' more' : '') + '.');
+    d.matched + ' of ' + d.total + ' tracks match' + where + (d.missing.length ? '. Not matched: ' + d.missing.slice(0, 3).join(', ') + (d.missing.length > 3 ? ' and ' + (d.missing.length - 3) + ' more' : '') : '. The track count or order differs') + '.');
 }
 function renderDatList() {
   var ul = $('#datList');
@@ -5236,8 +5249,9 @@ function redumpMatch(job, files) {
         job.redump = { match: true, entry: hit.e, track: trkStr, fullDisc: true, total: hit.e.ntrk };
       }
     } else {
-      job.redump = { match: true, entry: hit.e, track: trkStr };
+      job.redump = { match: true, entry: hit.e, track: trkStr, trackOnly: !whole };
     }
+    if (!job.redump.match) return;
     // the checksum settles which release it is
     var entry = names.length > 1 ? Object.assign({}, hit.e, { alternatives: names }) : hit.e;
     job.ident = Object.assign({}, id, { sys: hit.e.sys, entry: entry, name: hit.e.name, method: 'hash', serial: id.serial || hit.e.serial });

@@ -1557,8 +1557,10 @@ function parseDat(text) {
 }
 // files: [{size, crc}] with their checksums: the game they match best, and how well (1-to-1 multiset)
 function datMatch(files) {
+  var desc = function (r) { return r.descriptor || /\.(cue|gdi|toc|ccd)$/i.test(r.name || ''); };
+  var actual = files.filter(function (f) { return !desc(f); });
   var avail = new Map();
-  files.forEach(function (f) {
+  actual.forEach(function (f) {
     if (!f.crc) return;
     var k = f.size + ':' + f.crc;
     avail.set(k, (avail.get(k) || 0) + 1);
@@ -1571,7 +1573,7 @@ function datMatch(files) {
       if (!games.has(h.game)) games.set(h.game, { dat: h.dat, game: h.game });
     });
   });
-  var desc = function (r) { return /\.(cue|gdi|toc|ccd)$/i.test(r.name); };
+
   var best = null;
   games.forEach(function (e) {
     var tracks = e.game.roms.filter(function (r) { return !desc(r); });
@@ -1583,11 +1585,16 @@ function datMatch(files) {
       else missing.push(r.name);
     });
     if (!got) return;
-    var full = got === tracks.length;
+    var full = got === tracks.length && actual.length === tracks.length && tracks.every(function (r) {
+      var m = /\(Track 0*(\d+)\)/i.exec(r.name);
+      if (!m) return true;
+      var f = actual[+m[1] - 1];
+      return f && f.size === r.size && f.crc === r.crc;
+    });
     var score = (full ? 1e9 : 0) + got * 1000 - (tracks.length - got);
     if (!best || score > best.score) {
       var descs = e.game.roms.filter(desc);
-      var descMatch = descs.some(function (r) { return (rem.get(r.size + ':' + r.crc) || 0) > 0; });
+      var descMatch = descs.some(function (r) { return files.some(function (f) { return desc(f) && f.size === r.size && f.crc === r.crc; }); });
       best = { e: e, tracks: tracks, got: got, missing: missing, full: full, descDiffers: descs.length > 0 && !descMatch, score: score };
     }
   });

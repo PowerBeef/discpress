@@ -123,3 +123,36 @@ test('a full DAT match outranks a larger partial match, and duplicate tracks mat
   await expect(card.locator('.dat-note')).toHaveText('✓ Verified with your DAT file. All 2 tracks match “Exact Match (2 tracks)” in Rank (Test).');
   await expect(card.locator('h3')).toHaveText('Exact Match (2 tracks)');
 });
+
+for (const variant of ['surplus', 'reversed']) {
+  test('DAT cannot rename a disc with ' + variant + ' tracks', async ({ app }) => {
+    const [, a, b] = mgsRoms();
+    const roms = variant === 'surplus' ? [a] : [{ ...a, name: b.name }, { ...b, name: a.name }];
+    await app.open();
+    await app.add([writeDat(variant + '.dat', xmlDat(variant, [{ name: 'Wrong Title', roms }]))]);
+    await app.add(fixture('ps1-multitrack').add);
+    const card = app.job('mgs disc1');
+    await app.settled(card);
+    await expect(card.locator('.dat-note')).toContainText('track count or order differs');
+    await expect(card.locator('h3')).not.toHaveText('Wrong Title');
+  });
+}
+
+test('removing a DAT restores the name on Run again', async ({ app, page }) => {
+  await app.open();
+  await app.add(fixture('ps1-multitrack').add);
+  const card = app.job('mgs disc1');
+  await app.settled(card);
+  const title = await card.locator('h3').innerText();
+  await app.add([writeDat('remove.dat', xmlDat('Remove', [{ name: MGS, roms: mgsRoms() }]))]);
+  await expect(card.locator('h3')).toHaveText(MGS);
+  await app.run(card);
+  await app.downloads(card);
+  await page.click('#settingsBtn');
+  await page.locator('#datList button').click();
+  await page.click('#settingsClose');
+  await card.getByText('Run again').click();
+  await expect(card.locator('h3')).toHaveText(title);
+  await app.run(card);
+  expect((await app.downloads(card))[0].name).not.toEqual(MGS + '.chd');
+});

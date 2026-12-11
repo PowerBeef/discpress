@@ -302,3 +302,4 @@ gz = gzip_fixed(blob)
 with open(OUT, 'wb') as f:
     f.write(gz)
 print('entries', tot, 'raw', len(blob), 'gz', len(gz), 'version', ver)
+print('rows with multitrack digest', sum(row.count('\t') >= 7 for rows in out.values() for row in rows.splitlines()))

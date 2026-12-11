@@ -366,3 +366,29 @@ test('a CHD is never used as its own parent', async ({ app }) => {
   await expect(card).toContainText('Uses parent CHD same-parent.chd');
   await expect(card.locator('code.cmd')).toContainText('-ip same-parent.chd');
 });
+
+// The two synthetic MGS tracks have the ordered digest 8bfa5f56.
+for (const [fields, message] of [
+  ['', 'Data track match.'],
+  ['\t2\t8bfa5f56', 'All 2 tracks match'],
+  ['\t2\t12345678', 'other tracks differ'],
+  ['\t3\t12345678', '2 tracks instead of the 3'],
+]) {
+  test('built-in match scope for multitrack CHDs — ' + message, async ({ app, page }) => {
+    await page.route('**/discpress.html?testdb=1', async route => {
+      const response = await route.fetch();
+      const rows = { ps1: ['Synthetic release\t\t2683632\t601D534E\t1\tbin' + fields] };
+      const body = (await response.text()).replace(/(id="testdb">)[^<]*/, '$1' + JSON.stringify(rows));
+      await route.fulfill({ response, body });
+    });
+    await app.open({ testdb: true });
+    await app.add([chdInput('mgs', 'createcd', 'mgs disc1.cue')]);
+    const card = app.job('mgs');
+    await app.settled(card);
+    await card.locator('.seg button', { hasText: 'Verify' }).click();
+    await app.run(card);
+    await expect(card.locator('.result')).toContainText(message);
+    if (!message.startsWith('All')) await expect(card.locator('.ident-how')).not.toContainText('Exact match');
+    if (fields.endsWith('12345678')) await expect(card.locator('h3')).not.toHaveText('Synthetic release');
+  });
+}
