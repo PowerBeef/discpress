@@ -453,3 +453,24 @@ for (const source of ['agent.iso', 'agent.cso']) {
     }
   });
 }
+
+test('Verify rejects a same-length replacement after Save all reclaims private storage', async ({ app, page }) => {
+  await page.addInitScript(nestedFakeFolder);
+  await app.open({ settings: { rename: false, threads: 1 } });
+  await app.add(['homebrew.iso', ...fixture('ps1-single').add]);
+  const c = app.job('homebrew');
+  for (const card of [c, app.job('twine')]) {
+    await app.settled(card);
+    await app.run(card);
+  }
+  await page.click('#saveAll');
+  await expect.poll(() => page.evaluate(() => window.__tree.get('twine.chd')?.length)).toBeGreaterThan(124);
+  await page.evaluate(() => {
+    const old = window.__tree.get('homebrew.chd');
+    const replacement = new Uint8Array(old.length);
+    replacement.set(window.__tree.get('twine.chd'));
+    window.__tree.set('homebrew.chd', replacement);
+  });
+  await c.locator('.verify-row button').click();
+  await expect(c.locator('.verify-note')).toContainText('saved file changed');
+});
