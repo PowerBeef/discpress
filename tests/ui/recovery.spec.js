@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { FIXTURES } from '../support/paths.js';
 // Results that outlive a reload (Recovery in app/ui.js): iOS reloads a page it stopped to free memory,
 // and a finished CHD that wasn't saved yet used to go with the old visit's storage. Where results can
 // only live in memory (a page opened as a file in Chrome: file-url project), a reload loses them, and the
@@ -152,8 +155,8 @@ test('where results live in memory, a conversion stopped by a reload is reported
   await expect(page.locator('#earlier .note.warn').first()).toContainText('A conversion didn’t finish');
 });
 
-for (const threads of [1, 4]) {
-  test(`an interrupted conversion resumes from its OPFS checkpoint and matches chdman byte for byte (${threads} thread${threads > 1 ? 's' : ''})`, async ({ app, page }) => {
+for (const [threads, change] of [[1], [4], [4, 'source'], [4, 'preset']]) {
+  test(change ? `recovery rejects a changed ${change}` : `an interrupted conversion resumes from its OPFS checkpoint and matches chdman byte for byte (${threads} thread${threads > 1 ? 's' : ''})`, async ({ app, page }) => {
     await page.addInitScript(() => {
       const W = window.Worker;
       window.__killed = false;
@@ -170,7 +173,7 @@ for (const threads of [1, 4]) {
         }
       };
     });
-    await app.open({ settings: { threads, rename: false }, debug: { ckptStride: 256 } });
+    await app.open({ settings: { threads, rename: false, target: change === 'preset' ? 'fast-universal' : 'universal' }, debug: { ckptStride: 256 } });
     await page.evaluate(() => { window.__killOnCkpt = true; });
     await app.add(fixture('ps2-dvd').add);
     const card = app.jobs().first();
@@ -185,6 +188,18 @@ for (const threads of [1, 4]) {
     await expect(earlier).toBeVisible();
     await expect(earlier).toContainText('Resume interrupted conversion');
     await expect(earlier.locator('.resume-item')).toContainText('% saved');
+    if (change === 'source') {
+      const bytes = fs.readFileSync(path.join(FIXTURES, 'agent.iso'));
+      bytes[262144] ^= 1;
+      bytes[bytes.length - 262144] ^= 1;
+      const file = test.info().outputPath('agent.iso');
+      fs.writeFileSync(file, bytes);
+      await app.add([path.relative(FIXTURES, file)]);
+      await expect(page.locator('#toasts')).toContainText('source differs');
+      await expect(card.locator('.resume-note')).toHaveCount(0);
+      await expect(earlier).toBeVisible();
+      return;
+    }
     // re-adding the original source file auto-attaches the checkpoint
     await app.add(fixture('ps2-dvd').add);
     const resumed = app.jobs().first();
@@ -192,6 +207,14 @@ for (const threads of [1, 4]) {
     await expect(resumed.locator('.resume-note')).toContainText('Resumable from');
     await expect(resumed.locator('.job-foot button.primary')).toContainText('Resume CHD');
     await expect(earlier).toBeHidden();
+    if (change === 'preset') {
+      await page.locator('#targetSelect').selectOption('universal');
+      await app.run(resumed);
+      await expect(resumed.locator('pre.logtext')).toContainText('Starting from the beginning');
+      const [out] = await app.downloads(resumed);
+      if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+      return;
+    }
     // resume and finish the conversion
     await app.run(resumed, { timeout: 90_000 });
     await expect(resumed.locator('pre.logtext')).toContainText('Resumed from checkpoint at');

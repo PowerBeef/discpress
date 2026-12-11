@@ -281,23 +281,31 @@ function crc32Bytes(u8) {
   for (var i = 0; i < u8.length; i++) crc = CRC32_T[(crc ^ u8[i]) & 255] ^ (crc >>> 8);
   return (crc ^ 0xFFFFFFFF) >>> 0;
 }
-async function sampleFingerprint(file) {
-  var sz = file.size, step = 65536, parts = [];
-  if (sz <= step * 3) {
-    parts.push(new Uint8Array(await file.arrayBuffer()));
-  } else {
-    var mid = Math.floor((sz - step) / 2);
-    parts.push(new Uint8Array(await file.slice(0, step).arrayBuffer()));
-    parts.push(new Uint8Array(await file.slice(mid, mid + step).arrayBuffer()));
-    parts.push(new Uint8Array(await file.slice(sz - step, sz).arrayBuffer()));
+// Hash every byte in bounded chunks. Blob snapshots are immutable, so a matched
+// source can reuse its digest when starting the job. Never resume on a weak fallback.
+var sourceHashes = new WeakMap();
+async function sourceFingerprint(file, job) {
+  if (sourceHashes.has(file)) return sourceHashes.get(file);
+  var step = 8 * 1048576, leaves = new Uint8Array(32 * Math.ceil(file.size / step));
+  for (var pos = 0; pos < file.size; pos += step) {
+    if (job.aborted || jobs.indexOf(job) < 0) throw new Error('Source check canceled');
+    var chunk = await file.slice(pos, pos + step).arrayBuffer();
+    leaves.set(new Uint8Array(await crypto.subtle.digest('SHA-256', chunk)), pos / step * 32);
   }
-  var crc = 0xFFFFFFFF;
-  if (!CRC32_T) crc32Bytes(new Uint8Array(0));
-  for (var p = 0; p < parts.length; p++) {
-    var b = parts[p];
-    for (var i = 0; i < b.length; i++) crc = CRC32_T[(crc ^ b[i]) & 255] ^ (crc >>> 8);
-  }
-  return sz + ':' + ('00000000' + ((crc ^ 0xFFFFFFFF) >>> 0).toString(16)).slice(-8);
+  var root = new Uint8Array(await crypto.subtle.digest('SHA-256', leaves));
+  var fp = 'v2:' + file.size + ':' + Array.from(root, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  sourceHashes.set(file, fp);
+  return fp;
+}
+function checkpointSignature(spec) {
+  // Includes virtual slices, concatenations, decoder parameters and input order.
+  return JSON.stringify([ENGINE_SHA, APP_VERSION, spec.args, spec.inputs], function (key, v) {
+    return v instanceof Blob ? v.size : v;
+  });
+}
+function canCheckpoint(job, spec) {
+  return job.kind === 'create' && spec.outMode === 'opfs' && job.opts.preset !== 'none' &&
+    spec.inputs.length && window.crypto && window.crypto.subtle && /^create/.test(spec.args[0]);
 }
 
 async function gunzip(bytes, size) {
@@ -2954,10 +2962,14 @@ async function matchResumable(job) {
     if (!sizesOk) continue;
     var fpOk = true;
     for (var j = 0; j < realInputs.length; j++) {
-      var fp = await sampleFingerprint(realInputs[j].blob);
+      var fp;
+      try { fp = await sourceFingerprint(realInputs[j].blob, job); } catch (e) { return; }
       if (fp !== ck.inputs[j].fp) { fpOk = false; break; }
     }
-    if (!fpOk) continue;
+    if (!fpOk) {
+      toast('The source differs from the interrupted conversion. Starting this job will create a new CHD.');
+      continue;
+    }
     if (job.resumeFrom || job.state !== 'ready' || Recovery.resumable.indexOf(ck) < 0) return;
     job.resumeFrom = ck;
     Recovery.resumable = Recovery.resumable.filter(function (x) { return x !== ck; });
@@ -3454,6 +3466,13 @@ function renderControls(job) {
     var soft = function () { ui.cmd.textContent = safeCmd(job); };
 
     if (job.kind === 'create') {
+      if (!job.resumeFrom && job.state === 'ready') {
+        var eligible = false;
+        try { eligible = !!canCheckpoint(job, buildJob(job)); } catch (e) { /* incomplete input */ }
+        box.append(el('div', { class: 'small muted recovery-mode' }, eligible
+          ? 'Recovery available after the first checkpoint. Keep all original files unchanged.'
+          : 'This output cannot resume after a reload. Keep this page open.'));
+      }
       if (job.resumeFrom && job.state === 'ready') {
         box.append(el('div', { class: 'note ok resume-note' },
           el('b', null, 'Resumable from ' + job.resumeFrom.pct.toFixed(1) + '%. '),
@@ -4462,27 +4481,34 @@ async function runJobNow(job) {
     : spec.xisoRepack ? Object.assign({ blob: job.files[0].file }, spec.xisoRepack)
     : spec.cdiExtract ? Object.assign({ blob: job.files[0].file }, spec.cdiExtract)
     : null;
-  var resumeInfo = (!customWorker && spec.outMode === 'opfs' && job.kind === 'create' && job.opts.preset !== 'none' && job.resumeFrom) ? job.resumeFrom : null;
+  var ckptOpt = null, inputsMeta = [], resumeInfo = job.resumeFrom;
+  if (canCheckpoint(job, spec)) {
+    setProgress(job, null, 'Checking source files for recovery…');
+    try {
+      for (var mi = 0; mi < spec.inputs.length; mi++) {
+        var input = spec.inputs[mi];
+        if (input.blob) inputsMeta.push({ name: input.name, size: input.blob.size, fp: await sourceFingerprint(input.blob, job) });
+      }
+      ckptOpt = {
+        enabled: true, stride: DEBUG.ckptStride || 0, short: lowBattery,
+        meta: { title: job.title, outName: runBase + '.chd', cmd: spec.args[0], argsSig: checkpointSignature(spec), inputs: inputsMeta }
+      };
+    } catch (e) { appendLog(job, 'Recovery unavailable. Could not fingerprint all inputs.'); }
+    if (job.aborted) { job.runBase = ''; Recovery.running(null); job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
+  }
+  if (resumeInfo && (!ckptOpt || resumeInfo.argsSig !== ckptOpt.meta.argsSig ||
+      JSON.stringify(resumeInfo.inputs) !== JSON.stringify(inputsMeta))) {
+    Recovery.resumable.push(resumeInfo);
+    resumeInfo = job.resumeFrom = null;
+    renderEarlier();
+    appendLog(job, 'Source or conversion settings changed. Starting from the beginning.');
+    toast('The checkpoint does not match this conversion. Starting from the beginning.');
+  }
   var storeId = resumeInfo ? resumeInfo.jobId : job.id;
   var storeSess = resumeInfo ? resumeInfo.session : Store.session;
   job.storeId = storeId;
   job.storeSession = storeSess;
   var runDirPath = resumeInfo ? Store.dirPath(storeId, storeSess) : Store.claim(job.id);
-  var ckptOpt = null, inputsMeta = null;
-  if (!customWorker && spec.outMode === 'opfs' && job.kind === 'create' && job.opts.preset !== 'none') {
-    inputsMeta = [];
-    for (var mi = 0; mi < spec.inputs.length; mi++) {
-      if (!spec.inputs[mi].blob) continue;
-      inputsMeta.push({ name: spec.inputs[mi].name, size: spec.inputs[mi].blob.size, fp: await sampleFingerprint(spec.inputs[mi].blob) });
-    }
-    if (job.aborted) { job.runBase = ''; Recovery.running(null); job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
-    ckptOpt = {
-      enabled: true,
-      stride: DEBUG.ckptStride || 0,
-      short: lowBattery,
-      meta: { title: job.title, outName: runBase + '.chd', cmd: spec.args[0], argsSig: JSON.stringify(spec.args), inputs: inputsMeta }
-    };
-  }
   var t0 = performance.now(), phaseStart = t0, lastPhase = '', lastPct = 0, resumeBasePct = 0, workerError = '';
   var hiddenAt = document.hidden ? performance.now() : 0, hiddenMs = 0;
   function onRunVis() {

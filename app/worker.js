@@ -1927,6 +1927,8 @@ async function setupCheckpoint(M, backing, inStores, msg) {
         return false;
       };
       if (!msg.resume || !cand || cand.v !== 1 || !st) return fail();
+      if (!cand.jobMeta || !cfg.meta || cand.jobMeta.argsSig !== cfg.meta.argsSig ||
+          JSON.stringify(cand.jobMeta.inputs) !== JSON.stringify(cfg.meta.inputs)) return fail();
       if (cand.hunkBytes !== hb || cand.hunkCount !== hc || cand.unitBytes !== ub || cand.logicalBytes !== logical || cand.metaEnd !== metaEnd) return fail();
       if (!cand.comps || cand.comps.length !== 4 || cand.comps[0] !== comps[0] || cand.comps[1] !== comps[1] || cand.comps[2] !== comps[2] || cand.comps[3] !== comps[3]) return fail();
       if (!(cand.nextHunk > 0 && (cand.nextHunk % 256) === 0 && cand.nextHunk + 256 < hc)) return fail();
