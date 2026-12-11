@@ -162,3 +162,28 @@ test('removing a DAT restores the name on Run again', async ({ app, page }) => {
   await app.run(card);
   expect((await app.downloads(card))[0].name).not.toEqual(MGS + '.chd');
 });
+
+for (const layout of ['split', 'merged', 'duplicate']) {
+  test('single BIN with two tracks checks the ' + layout + ' DAT layout', async ({ app }) => {
+    const parts = [1, 2].map(n => fs.readFileSync(path.join(FIXTURES, 'mgs disc1 (Track ' + n + ').bin')));
+    const bin = Buffer.concat(parts);
+    const dir = test.info().outputPath('input');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'joined.bin'), bin);
+    const sectors = parts[0].length / 2352;
+    const msf = n => [Math.floor(n / 4500), Math.floor(n / 75) % 60, n % 75].map(v => String(v).padStart(2, '0')).join(':');
+    fs.writeFileSync(path.join(dir, 'joined.cue'), [
+      'FILE "joined.bin" BINARY', '  TRACK 01 MODE2/2352', '    INDEX 01 00:00:00',
+      '  TRACK 02 AUDIO', '    INDEX 00 ' + msf(sectors), '    INDEX 01 ' + msf(sectors + 150), ''
+    ].join('\n'));
+    const [, a, b] = mgsRoms();
+    const roms = layout === 'split' ? [a, b] : layout === 'duplicate' ? [a, { ...a, name: b.name }] :
+      [{ name: 'joined.bin', size: bin.length, crc: zlib.crc32(bin).toString(16).padStart(8, '0') }];
+    await app.open();
+    await app.add([writeDat(layout + '.dat', xmlDat(layout, [{ name: 'Joined disc', roms }]))]);
+    await app.add(['joined.cue', 'joined.bin'].map(n => path.relative(FIXTURES, path.join(dir, n))));
+    const c = app.jobs().first();
+    await app.settled(c);
+    await expect(c.locator('.dat-note')).toContainText(layout === 'duplicate' ? 'Partly matches' : 'Verified with your DAT');
+  });
+}
