@@ -464,11 +464,12 @@ test('Verify rejects a same-length replacement after Save all reclaims private s
     await app.run(card);
   }
   await page.click('#saveAll');
-  await expect.poll(() => page.evaluate(() => window.__tree.get('twine.chd')?.length)).toBeGreaterThan(124);
+  // Save order depends on identification timing. Both handles must have been closed.
+  await expect.poll(() => page.evaluate(() => ['twine.chd', 'homebrew.chd'].every(
+    name => window.__tree.get(name)?.length >= 124))).toBe(true);
   await page.evaluate(() => {
-    const old = window.__tree.get('homebrew.chd');
-    const replacement = new Uint8Array(old.length);
-    replacement.set(window.__tree.get('twine.chd'));
+    const replacement = window.__tree.get('homebrew.chd').slice();
+    replacement.set(window.__tree.get('twine.chd').subarray(0, 124));
     window.__tree.set('homebrew.chd', replacement);
   });
   await c.locator('.verify-row button').click();
