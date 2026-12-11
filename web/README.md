@@ -28,3 +28,15 @@ as is, `icon-maskable-512.png` and `apple-touch-icon.png` (180 × 180) with the 
 
 One-time setup, in the repository's settings: Pages → Build and deployment → Source: **GitHub Actions**.
 Releases run the workflow on `main`, which the `github-pages` environment allows by default. The site is deployed only for the newest version: re-running an older release's workflow fixes that release and leaves the site alone (`scripts/newest-release.sh`).
+
+## Release retries
+
+The joint Release workflow requires a tag matching the selected commit's VERSION
+and successful push or manual CI on that commit on the default branch. Commits
+predating VERSION are intentionally ineligible for automated republication.
+
+If Pages deploys but publication fails, the site can temporarily be ahead of the
+download. Confirm the draft still targets the approved commit and rerun the same
+Release workflow for that tag. It checks both existing asset bodies before
+skipping the upload. Wait for the final download and site comparison before
+announcing the release. Never repair one channel independently.

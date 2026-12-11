@@ -85,23 +85,18 @@ jobs:
             exit 1
           fi
           # Keep main's check-dist.sh before switching to the release's commit.
-          cp scripts/check-dist.sh "$RUNNER_TEMP/check-dist.sh"
+          cp scripts/check-dist.sh scripts/release-guards.sh "$RUNNER_TEMP/"
+          source "$RUNNER_TEMP/release-guards.sh"
           # the site shows the newest version: an older tag's re-run updates only its release
           # (asked with this commit's script, before checking out the release's)
           latest=$(scripts/newest-release.sh "$TAG")
           draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish' 2>/dev/null || true)
-          if git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null; then
-            sha=$(git rev-parse "$TAG^{commit}")
-          elif [ -n "$draft" ]; then
-            # a draft left by a run whose deploy failed: the same commit again, even if main moved on
-            sha=$(git rev-parse "$draft^{commit}")
-          else
-            sha=$GITHUB_SHA
-          fi
+          sha=$(release_commit "$TAG" "$draft")
           # only what main holds is released (a v* tag pushed on another branch's commit isn't)
           main="origin/$DEFAULT_BRANCH"
           git merge-base --is-ancestor "$sha" "$main" || { echo "::error::$sha isn't on $main: release only what main holds"; exit 1; }
           git checkout -q "$sha"
+          check_release_version "$TAG"
           test -f dist/discpress.html || { echo "::error::dist/discpress.html is missing at $sha"; exit 1; }
           {
             echo "sha=$sha"
@@ -113,13 +108,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.pick.outputs.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          # the release ships only a commit whose tests passed (CI runs on every push to main)
-          ok=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&status=success&per_page=1" --jq '.total_count')
-          if [ "${ok:-0}" -lt 1 ]; then
-            echo "::error::CI hasn't passed on $SHA: wait for its run (or start it: Actions > CI > Run workflow), then run the release again"
-            exit 1
-          fi
+          source "$RUNNER_TEMP/release-guards.sh"
+          check_release_ci
       - name: Check that the page matches its sources
         run: DISCPRESS_ROOT="$PWD" bash "$RUNNER_TEMP/check-dist.sh"
       - name: Pack the download and the site
@@ -169,10 +161,9 @@ jobs:
           NOTES=".github/release-notes/$TAG.md"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             if [ -f "$NOTES" ]; then gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$NOTES"; fi
-            # replace the download only if both assets exist and the digest matches: replacing removes it for a moment
-            has_html=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq 'any(.assets[]; .name == "discpress.html")' 2>/dev/null || echo false)
-            have=$(gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p discpress.html.sha256 -O - 2>/dev/null | awk '{print $1; exit}' || true)
-            if [ "$has_html" = true ] && [ "$have" = "$DIGEST" ]; then echo "$TAG already has this download"; exit 0; fi
+            source scripts/release-guards.sh
+            current=$(release_download_current)
+            if [ "$current" = yes ]; then echo "$TAG already has this download"; exit 0; fi
           else
             # a draft until the site is deployed (publish job); the tag is made when it is published
             if [ -f "$NOTES" ]; then notes=(--notes-file "$NOTES"); else notes=(--generate-notes); fi
