@@ -434,3 +434,18 @@ for (const failStorage of [false, 'other']) {
     expect(sha1File(output('res.iso'))).toBe(sha1File(fix('frwl.iso')));
   });
 }
+
+test('Legacy clears a PS2 output format that requires DVD', async ({ app, page }) => {
+  await app.open();
+  await app.add(['agent.iso']);
+  const card = app.jobs().first();
+  await app.settled(card);
+  await card.locator('details.opts summary').click();
+  const format = card.locator('label.field', { hasText: 'Output format' }).locator('select');
+  await format.selectOption('zso');
+  await expect(card.locator('.job-foot')).toContainText('Create ZSO');
+  await page.locator('#targetSelect').selectOption('legacy');
+  await expect(card.locator('code.cmd')).toContainText('chdman createcd');
+  await page.locator('#targetSelect').selectOption('universal');
+  await expect(format).toHaveValue('');
+});

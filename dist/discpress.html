@@ -8273,6 +8273,11 @@ function applyIdent(job, starting) {
     if (job.choices && job.choices.indexOf(job.disc) < 0) { job.disc = job.choices[0]; bySystem = false; }
     if (!(HUNKS[job.disc] || []).some(function (h) { return h[0] === job.opts.hunk; })) job.opts.hunk = '';
     job.discBySystem = bySystem;
+    if (job.disc !== 'dvd' && /^(cso1|cso2|zso)$/.test(job.opts.outFmt || '')) {
+      job.opts.outFmt = '';
+      job.outFmtEdited = false;
+      toast('Switched to CHD because the selected target uses CD format.');
+    }
     job.action = KIND[job.disc].cmd;
   }
   if (!job.presetEdited) {
