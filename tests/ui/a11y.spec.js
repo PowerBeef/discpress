@@ -29,6 +29,7 @@ for (const theme of ['light', 'dark']) {
     await app.settled(app.job('twine'));
     await app.settled(app.job('mgs disc1'));
     await app.run(app.job('twine'));
+    await expect(page.getByRole('region', { name: 'Batch actions' }).locator('#dockText')).toBeVisible();
     found.jobs = await audit(page, `${theme}-jobs`);
     await page.click('.tab[data-tab="cli"]');
     found.advanced = await audit(page, `${theme}-advanced`);
