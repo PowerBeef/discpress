@@ -19,6 +19,8 @@
 //     --label NAME                    name for this run (saved as .cache/bench/<time>-<label>.json)
 //     --compare FILE|latest           show the change against an earlier run
 //     --cd-mb 300 --dvd-mb 1024       size of the generated benchmark images
+import { compatibleBaseline, sameExtraction } from './checks.js';
+import { createRequire } from 'node:module';
 import { chromium } from '@playwright/test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -50,6 +52,7 @@ const cfg = {
   label: opt('label', 'run'),
   compare: opt('compare', null),
 };
+if (!Number.isSafeInteger(cfg.repeat) || cfg.repeat < 1) die('--repeat must be a positive integer');
 const CODECS = {
   cd: { default: [], plan: ['--codecplan', '--libdeflate'], fast: ['-c', 'cdzl,cdfl', '--libdeflate'], zstd: ['-c', 'cdzs,cdfl'], none: ['-c', 'none'] },
   other: { default: [], plan: ['--codecplan', '--libdeflate'], fast: ['-c', 'zlib,huff', '--libdeflate'], zstd: ['-c', 'zstd'], none: ['-c', 'none'] },
@@ -70,6 +73,18 @@ const codecs = (fx, preset) => CODECS[fx.disc === 'cd' || fx.disc === 'gdrom' ? 
 
 function die(msg) { console.error(msg); process.exit(1); }
 const sha1 = p => { const h = crypto.createHash('sha1'); const fd = fs.openSync(p, 'r'); const b = Buffer.alloc(8 << 20); let n; while ((n = fs.readSync(fd, b)) > 0) h.update(b.subarray(0, n)); fs.closeSync(fd); return h.digest('hex'); };
+const describeFile = file => ({ bytes: fs.statSync(file).size, sha1: sha1(file) });
+const inputs = {};
+const tools = {
+  node: process.version, platform: process.platform, arch: process.arch,
+  playwright: createRequire(import.meta.url)('@playwright/test/package.json').version,
+  python: execFileSync(pythonBin(), ['--version'], { encoding: 'utf8' }).trim(),
+  pinnedEmscripten: fs.readFileSync(path.join(ROOT, 'build.sh'), 'utf8').match(/^EMSCRIPTEN_VERSION=(.+)$/m)?.[1],
+  generators: ['make_fixtures.py', 'discgen.py'].map(name => sha1(path.join(TESTS, 'fixtures', name))),
+  native: cfg.native ? nativeChdman().version : null,
+  nativeSha1: cfg.native && fs.existsSync(nativeChdman().bin) ? sha1(nativeChdman().bin) : null,
+  engineSha1: cfg.native && engineChdman() ? sha1(engineChdman()) : null,
+};
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length % 2 ? s[s.length >> 1] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2; };
 
 // ------------------------------------------------------------------ native baseline
@@ -123,6 +138,7 @@ const browserPid = process.pid; // Chromium runs as a child of this process
 async function appRun({ fx, op, threads, simd, preset, chdInput }) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'discpress-bench-'));
   const ctx = await chromium.launchPersistentContext(profile, { acceptDownloads: true, viewport: { width: 1280, height: 900 } });
+  tools.browser = ctx.browser().version();
   await ctx.addInitScript(o => {
     localStorage.setItem('chdman-web-settings', JSON.stringify({ threads: o.threads }));
     if (!o.simd) {
@@ -184,41 +200,48 @@ const log = s => process.stderr.write(s + '\n');
 log(`page ${path.relative(ROOT, cfg.html)} · ${cores} CPUs · native chdman ${cfg.native ? nativeChdman().version : 'off'}`);
 for (const fx of fixtures) {
   const inBytes = inputBytes(fx);
+  inputs[fx.key] = Object.fromEntries(fx.add.map(name => [name, describeFile(path.join(FIXTURES, name))]));
   for (const preset of cfg.presets) {
     for (const op of cfg.ops) {
       const chdInput = op === 'extract' ? (cfg.native ? nativeRef(fx, preset) : null) : null;
       if (op === 'extract' && !chdInput) { log('extract needs native chdman to make the input CHD; skipped'); continue; }
+      if (chdInput) inputs[fx.key + '/' + preset + '.chd'] = describeFile(chdInput);
       let extractBytes = null;
       for (const simd of cfg.simd.map(s => s === 'on')) {
         for (const threads of cfg.threads) {
           const runs = [];
+          let verified = null;
           for (let r = 0; r < cfg.repeat; r++) {
             const res = await appRun({ fx, op, threads, simd, preset, chdInput });
             runs.push(res);
             log(`  ${fx.key} ${op} ${preset} simd=${simd ? 'on' : 'off'} threads=${threads} run ${r + 1}: ${res.seconds.toFixed(2)} s`);
+            // Download paths are reused. Compare each run before the next one can replace its files.
+            if (cfg.verify && cfg.native) {
+              if (op === 'create') {
+                const ref = nativeRef(fx, preset);
+                if (res.outs.length !== 1) verified = false;
+                else if (sameVersion() || engineOnly(codecs(fx, preset))) verified = sha1(res.outs[0].path) === sha1(ref);
+              } else {
+                const refDir = fs.mkdtempSync(path.join(work, 'x-'));
+                const ext = { cd: '.cue', gdrom: '.gdi', dvd: '.iso', hd: '.img' }[fx.disc];
+                const main = path.join(refDir, 'bench-out' + ext);
+                const args = ['extract' + (fx.disc === 'gdrom' ? 'cd' : fx.disc), '-i', chdInput, '-o', main];
+                // Decide track layout independently of the files returned by the app.
+                if (fx.disc === 'cd' && /\.cue$/i.test(nativeInput(fx))) {
+                  const cue = fs.readFileSync(path.join(FIXTURES, nativeInput(fx)), 'latin1');
+                  if ((cue.match(/^\s*TRACK\s+\d+/gim) || []).length > 1) args.push('-sb');
+                }
+                try {
+                  nativeRun(args);
+                  verified = sameExtraction(res.outs, refDir, fx.disc, sha1);
+                } finally {
+                  fs.rmSync(refDir, { recursive: true, force: true });
+                }
+              }
+              if (verified === false) die('output differs from native chdman: ' + [fx.key, op, preset, 'run', r + 1].join(' '));
+            }
           }
           const last = runs[runs.length - 1];
-          let verified = null;
-          if (cfg.verify && cfg.native) {
-            if (op === 'create') {
-              const ref = nativeRef(fx, preset);
-              verified = sameVersion() || engineOnly(codecs(fx, preset)) ? sha1(last.outs[0].path) === sha1(ref) : null;
-            } else {
-              const refDir = fs.mkdtempSync(path.join(work, 'x-'));
-              const ext = { cd: '.cue', gdrom: '.gdi', dvd: '.iso', hd: '.img' }[fx.disc];
-              // the page extracts CDs as Redump lays them out: its cue sheet with CRLF line ends, and one .bin per
-              // track unless there is only one. chdman 0.289 gives the same bins (split with -sb) and an LF cue sheet.
-              const main = last.outs.find(o => o.name.endsWith(ext));
-              const bins = last.outs.filter(o => o.name.endsWith('.bin')).length;
-              const args = [`extract${fx.disc === 'gdrom' ? 'cd' : fx.disc}`, '-i', chdInput, '-o', path.join(refDir, main ? main.name : 'bench-out' + ext)];
-              if (fx.disc === 'cd' && bins > 1) args.push('-sb');
-              nativeRun(args);
-              const text = f => fs.readFileSync(f, 'latin1').replace(/\r\n/g, '\n');
-              verified = last.outs.every(o => fs.existsSync(path.join(refDir, o.name)) &&
-                (fx.disc === 'cd' && o.name.endsWith('.cue') ? text(o.path) === text(path.join(refDir, o.name)) : sha1(o.path) === sha1(path.join(refDir, o.name))));
-            }
-            if (verified === false) die(`output of ${fx.key} ${op} ${preset} differs from native chdman`);
-          }
           const secs = median(runs.map(x => x.seconds));
           const outBytes = last.outs.reduce((s, o) => s + o.size, 0);
           if (op === 'extract') extractBytes = outBytes;
@@ -270,12 +293,16 @@ fs.rmSync(work, { recursive: true, force: true });
 const outDir = path.join(CACHE, 'bench');
 fs.mkdirSync(outDir, { recursive: true });
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-const meta = { label: cfg.label, date: new Date().toISOString(), cpus: cores, cpuModel: os.cpus()[0]?.model, page: path.relative(ROOT, cfg.html),
+const meta = { tools, inputs, label: cfg.label, date: new Date().toISOString(), cpus: cores, cpuModel: os.cpus()[0]?.model, page: path.relative(ROOT, cfg.html),
   pageSha1: sha1(cfg.html).slice(0, 12), native: cfg.native ? nativeChdman().version : null, config: cfg };
 let previous = null;
 if (cfg.compare) {
   const f = cfg.compare === 'latest' ? fs.readdirSync(outDir).filter(n => n.endsWith('.json')).sort().pop() : cfg.compare;
   if (f) previous = JSON.parse(fs.readFileSync([path.resolve(f), path.join(outDir, f)].find(p => fs.existsSync(p)) || f, 'utf8'));
+}
+if (previous && !compatibleBaseline(meta, previous.meta)) {
+  log('Comparison omitted because inputs, tools or CPU differ or the baseline lacks provenance.');
+  previous = null;
 }
 const keyOf = r => [r.fixture, r.op, r.preset, r.simd, r.threads].join('|');
 const prev = new Map((previous?.results || []).map(r => [keyOf(r), r]));
@@ -286,10 +313,10 @@ const rows = results.map(r => {
 });
 const md = [`# Discpress benchmark: ${cfg.label}`, '',
   `${meta.date} · ${cores} × ${meta.cpuModel} · page \`${meta.page}\` (${meta.pageSha1}) · native chdman ${meta.native || 'not used'}` + (previous ? ` · compared with "${previous.meta.label}" (${previous.meta.date})` : ''), '',
-  '| fixture | op | preset | build | threads | seconds (median) | MB/s | size | peak RSS MB | vs native | vs previous | same as native |',
+  '| fixture | op | preset | build | threads | seconds (median) | MiB/s | size | peak RSS MiB | vs native | vs previous | same as native |',
   '|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|:-:|', ...rows, '',
-  'MB/s is input size for create and output size for extract. "vs native" is app time ÷ native time (lower is better).',
-  '"same as native": output byte-identical to native chdman (create) or identical extracted files (extract).'].join('\n');
+  'MiB/s is input size for create and output size for extract. "vs native" is app time ÷ native time (lower is better).',
+  '"same as native": output byte-identical to native chdman (create) or complete extracted files with CD cue line endings normalized (extract).'].join('\n');
 const base = path.join(outDir, `${stamp}-${cfg.label}`);
 fs.writeFileSync(base + '.json', JSON.stringify({ meta, results }, null, 1));
 fs.writeFileSync(base + '.md', md + '\n');
