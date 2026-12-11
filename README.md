@@ -3,134 +3,84 @@
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/brand/hero-mobile-dark.png">
     <source media="(max-width: 600px)" srcset="docs/brand/hero-mobile-light.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/hero-dark.png">
-    <img src="docs/brand/hero-light.png" width="100%" alt="Discpress: convert, verify, and prep your retro discs right in your browser. Offline retro disc studio supporting CHD, CSO/ZSO, and Xbox XISO, named from Redump and tuned per emulator on phone, tablet, and desktop.">
+    <img src="docs/brand/hero-light.png" width="100%" alt="Discpress — convert and verify retro disc images in your browser">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://github.com/PowerBeef/discpress/releases/latest/download/discpress.html">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/download-dark.png">
-      <img src="docs/brand/download-light.png" width="380" alt="Download Discpress: one HTML file, works offline">
-    </picture>
-  </a>
-  &nbsp;&nbsp;
-  <a href="https://powerbeef.github.io/discpress/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/open-dark.png">
-      <img src="docs/brand/open-light.png" width="405" alt="Use Discpress online: nothing to download, big files on iPhone">
-    </picture>
-  </a>
+  <a href="https://github.com/PowerBeef/discpress/releases/latest/download/discpress.html"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/download-dark.png">
+    <img src="docs/brand/download-light.png" width="332" alt="Download Discpress for offline use">
+  </picture></a>
+  <a href="https://powerbeef.github.io/discpress/"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/open-dark.png">
+    <img src="docs/brand/open-light.png" width="354" alt="Open Discpress online">
+  </picture></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/PowerBeef/discpress/releases/latest"><img src="https://img.shields.io/github/v/release/PowerBeef/discpress?label=latest&color=ff5c93" alt="Latest release"></a>
-  <a href="https://github.com/PowerBeef/discpress/actions/workflows/ci.yml"><img src="https://github.com/PowerBeef/discpress/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-13a9ba" alt="BSD 3-Clause license"></a>
-  <br><br>
-  <b>Free &amp; open source</b> &nbsp;·&nbsp; <b>Zero install</b> &nbsp;·&nbsp; <b>100% offline</b> &nbsp;·&nbsp; <b>Phone, tablet &amp; desktop</b>
-  <br><br>
-  <a href="#what-discpress-does">Overview</a> &nbsp;·&nbsp;
-  <a href="#target-profiles">Target profiles</a> &nbsp;·&nbsp;
-  <a href="#audit-and-repair-your-library">Library auditor</a> &nbsp;·&nbsp;
-  <a href="#formats-and-hardware-outputs">Formats &amp; hardware</a> &nbsp;·&nbsp;
+  <a href="https://github.com/PowerBeef/discpress/releases/tag/v2.0.2"><b>v2.0.2</b></a> &nbsp;·&nbsp;
+  <a href="#get-started">Quick start</a> &nbsp;·&nbsp;
+  <a href="#target-profiles">Targets</a> &nbsp;·&nbsp;
+  <a href="#formats-and-hardware-outputs">Formats</a> &nbsp;·&nbsp;
   <a href="#supported-systems">Systems</a> &nbsp;·&nbsp;
-  <a href="#get-started">Get started</a> &nbsp;·&nbsp;
+  <a href="#audit-and-repair-your-library">Verify &amp; repair</a> &nbsp;·&nbsp;
   <a href="#faq">FAQ</a> &nbsp;·&nbsp;
-  <a href="#under-the-hood">Under the hood</a>
+  <a href="#under-the-hood">Developers</a>
 </p>
 
-> [!TIP]
-> **New in 2.0:** Target Environment profiles (Universal, Fast Universal, ES-DE/PC, Handheld, MiSTer FPGA, Legacy), crash-resumable OPFS checkpoints, a 12-check CHD Library Health Auditor with 1-click fixes, reversible Tier X layout repairs (`--sessions`, `--trailer`, `--stripmeta`), streaming `.7z` archives, Alcohol 120% `.mds`/`.mdf`, DiscJuggler `.cdi`, built-in audio track decoding (FLAC, extended WAV/RF64, AIFF, Ogg Vorbis, MP3, GOG `.ins`), `--block=2048` CSO/ZSO output for real PSP/Vita/PS2 OPL hardware, and Original Xbox scrubbed XISOs (`.xiso.iso`) for `xemu`. [Read the v2.0.2 release notes](https://github.com/PowerBeef/discpress/releases/tag/v2.0.2).
+**Discpress packs a game’s disc image and audio tracks into one compressed CHD file.** You can also unpack a CHD, verify it or prepare CSO, ZSO and Xbox XISO files. Your games stay on your device. Discpress runs in your browser and is free and [open source](LICENSE).
 
-<img src="docs/brand/divider.png" width="100%" alt="">
+## Get started
 
-## What Discpress does
+[Download the offline app](https://github.com/PowerBeef/discpress/releases/latest/download/discpress.html) (one HTML file, 3.2 MiB) and open it in your browser, or [use the same app online](https://powerbeef.github.io/discpress/). **On iPhone and iPad, open the online version in Safari**, especially for large games.
 
-Managing a retro disc collection usually takes half a dozen command-line utilities, manual batch scripts, separate unzip tools, audio converters, DAT managers, and wiki pages full of per-emulator caveats.
+1. Click **Choose files** or drop files on the page. For a CD, select the `.cue` and **every** referenced track together. For a DVD, start with the `.iso`.
+2. **Check the title and target.** Leave **Universal** selected for a standard CHD. Review any warnings and use **Options** to change the output name or format.
+3. Select **Create CHD** for one disc or **Start all** for a batch. When a job finishes, choose **Download** or **Save to Files**, or check your selected output folder.
+4. Choose **Verify** to compare the CHD’s contents with its stored checksums when available. Keep the originals until you’ve checked the result.
 
-**Discpress puts the entire workflow into one self-contained HTML file** that runs locally in your browser on desktop, iPhone, iPad, and Android — nothing installed, nothing uploaded. Under the hood it combines a hardened, WebAssembly SIMD128-accelerated fork of MAME 0.289's `chdman` with native archive unpackers, disc/audio decoders, a built-in 33,000+ disc Redump database, a CHD health auditor, and real-hardware format writers:
-
-| Pillar | What it replaces |
-|---|---|
-| **Convert &amp; unpack** | Turns `.cue`/`.bin`, `.gdi`, `.iso`, `.zip`, `.7z`, Alcohol `.mds`/`.mdf`, DiscJuggler `.cdi`, CloneCD `.ccd`/`.sub`, Nero `.nrg`, `.toc`, ECM, CSO/ZSO, `EBOOT.PBP`, and audio-track cues (`.flac`/`.wav`/`.aiff`/`.ogg`/`.mp3`, GOG `.ins`) into standard CHD v5 — or extracts CHDs back to exact Redump dumps. |
-| **Hardware formats** | Writes `--block=2048` **CSO v1 / CSO v2 / ZSO** directly (from ISOs or existing DVD CHDs) for real PSP CFW, PS Vita Adrenaline, and PS2 OPL; scrubs 7.28 GB Redump **Original Xbox** `.iso` dumps into compact `xemu`-bootable `.xiso.iso` images in seconds. |
-| **Identify &amp; organize** | Reads disc boot headers (even inside CHDs, PBPs, ECMs, `.mds`, and `.cdi`) to name outputs from the built-in **Redump database (33,312 discs)**, verifies every track against your own Redump/No-Intro DATs in a single pass, pairs/extracts PAL PlayStation **LibCrypt `.sbi`** files, and writes **Flat / Console / Tree** folders and **ES-DE / Handheld / MinUI** `.m3u` playlists. |
-| **Audit &amp; repair** | Drop an existing CHD library to run a **12-check health audit** (v3/v4 upgrades, broken GD-ROM offsets, wrong CD/DVD mode, oversized PSP/&gt;512 KB hunks, incompatible Zstd codecs, disallowed `CUES` tags, missing LibCrypt `.sbi`) with **1-click lossless `copy` fixes**, 2-step rebuilds, single-pass **Verify**, and reversible layout repairs. |
-
-<p align="center">
-  <picture>
-    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/brand/steps-mobile-dark.png">
-    <source media="(max-width: 600px)" srcset="docs/brand/steps-mobile-light.png">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/steps-dark.png">
-    <img src="docs/brand/steps-light.png" width="100%" alt="1. Drop your library: add .cue/.bin, .gdi, .iso, .zip, .7z, .mds/.mdf, .cdi, audio cues or existing .chd files. 2. Pick your target: choose Universal, ES-DE, Handheld, MiSTer or hardware outputs, or audit CHDs in one click. 3. Save ready to play: officially named, Redump-verified and organized into folders with .m3u playlists and LibCrypt .sbi files attached.">
-  </picture>
-</p>
-
-<br>
+> **Upgrading to [v2.0.2](https://github.com/PowerBeef/discpress/releases/tag/v2.0.2)?** Download a fresh copy if you use Discpress offline. Restart unfinished jobs from older versions with the original files. Before resuming, Discpress now checks every source file and the conversion settings.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/showcase-dark.png">
-    <img src="docs/brand/showcase-light.png" width="100%" alt="Discpress on desktop with Target: Universal in the top bar, a converted Sega Saturn disc, Metal Gear Solid (USA) (Disc 1) queued with batch size and time estimates, next to the mobile start screen.">
+    <img src="docs/brand/showcase-light.png" width="100%" alt="Desktop conversion queue with a finished Saturn CHD and a PlayStation disc, alongside the phone file picker">
   </picture>
 </p>
 
 ## Target profiles
 
-Every emulator and device has its own quirks — hunk sizes, Zstd support, metadata tag limits, multi-disc `.m3u` layouts, and CD-vs-DVD rules. Pick where you play directly in the top bar (or Settings) and Discpress sets every disc up cleanly before you press Start:
+Use **Target** at the top of the page to set defaults for the batch. For example, **Universal** keeps a PS2 DVD as a DVD CHD. **Legacy** writes it as a CD CHD for older emulators such as AetherSX2.
 
-| Profile | Best for | Compression & layout | Compatibility contract |
-|---|---|---|---|
-| **Universal** *(default)* | Sharing, archival & running on every emulator | Standard MAME 0.289 codecs (`cdlz`/`cdzl`/`cdfl`, `lzma`/`zlib`/`huff`/`flac`), console-accurate hunk sizes (`-hs 2048` for PSP) | **Tier R** — byte-identical to Linux MAME 0.289 `chdman` |
-| **Fast Universal** | Large batch conversions with full compatibility | Adaptive `--codecplan` (entropy fallback + 200 ns PCM probe) + `libdeflate` | **Tier C** — ~1.5–1.7× faster, ≤0.3% size diff, identical checksums |
-| **ES-DE / PC** | EmulationStation-DE, RetroDECK, RetroArch, DuckStation, PCSX2, PPSSPP, Flycast | Fast Universal codecs (`--codecplan` + `libdeflate`), keeps cue sheets where safe, ES-DE `<Game>.m3u/` directory playlists, and reversible layout repairs | **Tier C / Tier X** — fast creation with standard codecs compatible across modern emulators |
-| **Handheld** | Steam Deck, Retroid, Odin, Anbernic, OnionOS / muOS / Knulli / Batocera / Android | Fast Universal codecs (`--codecplan` + `libdeflate`), PS2 DVDs as CD CHDs (NetherSX2/AetherSX2), Handheld (`_discs/`) playlists, and reversible layout repairs | Broad ARM/Android/Linux handheld compatibility without dot-prefixed hidden folders |
-| **MiSTer FPGA** | MiSTer PSX, Saturn, MegaCD, TurboGrafx-16 CD, Neo Geo CD cores | `cdzs,cdfl` (`--zstd-level 19`) in 4-sector (9,792-byte) hunks + layout repairs; auto-falls back to **Fast Universal** on systems without a MiSTer CD core or Sega CD 32X | Tuned for MiSTer CD cores; warns on consoles without a MiSTer core |
-| **Legacy** | AetherSX2, NetherSX2, pre-April-2023 PCSX2, DOSBox Pure, older libchdr builds | Standard MAME 0.289 codecs, PS2 DVDs written as CD CHDs, uncompressed PC CDs (`-c none`), and reversible layout repairs | Warns on Zstd across every system |
-
-<p align="center">
-  <picture>
-    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/brand/emulators-mobile-dark.png">
-    <source media="(max-width: 600px)" srcset="docs/brand/emulators-mobile-light.png">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/emulators-dark.png">
-    <img src="docs/brand/emulators-light.png" width="100%" alt="The right CHD per console, Saturn/Sega CD/PCE-CD cue-tag stripping, timely emulator warnings, LibCrypt .sbi extraction, ES-DE/Handheld/MinUI .m3u sets, 6 Target profiles, --block=2048 CSO/ZSO and scrubbed Xbox XISO outputs, 12-check CHD Health Auditor, and safe reversible repairs.">
-  </picture>
-</p>
+| Target | When to use it |
+| --- | --- |
+| **Universal** | Start here for standard MAME compression and the default disc layout. |
+| **Fast Universal** | Speed up a batch with the same standard codecs. Compressed file sizes can differ. |
+| **ES-DE / PC** | Group discs in `Game.m3u/` folders for ES-DE or RetroDECK and keep cue sheets where compatible. |
+| **Handheld** | Put discs in `_discs/` and use CD CHDs for PS2 DVDs on older Android emulators. |
+| **MiSTer FPGA** | Use four-sector Zstd/FLAC compression for supported CD cores. Other systems fall back to the fast preset. |
+| **Legacy** | Use CD CHDs for older PS2 emulators and uncompressed PC discs for DOSBox Pure. |
 
 <details>
-<summary><b>Per-console rules, companion files &amp; warnings reference</b></summary>
-<br>
+<summary><b>Choose a compression preset for one disc</b></summary>
 
-**Automatic per-console handling**
+Open **Options → Compression** on the disc’s card. **Smallest (default)** uses the standard MAME settings. **Nearly as small, faster** spends less time trying codecs. **Faster to create** trades some compression for speed. **Smaller still** spends more time looking for size savings. The difference depends on the disc.
 
-| System / scenario | What Discpress does |
-|---|---|
-| **PSP** | Writes DVD CHD with 2,048-byte hunks (PPSSPP), or `--block=2048` CSO v1/v2 / ZSO for real PSP CFW and PS Vita Adrenaline |
-| **PlayStation 2** | Detects CD vs DVD from the disc's filesystem (or writes `--block=2048` ZSO/CSO for PS2 OPL); **Handheld** and **Legacy** profiles write PS2 DVDs as CD CHDs for AetherSX2/NetherSX2 |
-| **Original Xbox** | Defaults to clean-room scrubbed XISO (`.xiso.iso`) for `xemu`, preserving XDVDFS AVL trees and `FILETIME` |
-| **PlayStation (PAL LibCrypt)** | Pairs `.sbi`/`.lsd`, extracts `.sbi` directly from CloneCD/redumper `.sub`/`.subcode` or Alcohol `.mdf` (`+96B` interleaved Q), names it next to the CHD, and flags any of the 197 protected serials missing one |
-| **Saturn, Sega CD &amp; PC Engine CD** | Strips optional `CUES` metadata tags even when *Keep the cue sheet* is on (Kronos, Yabause, and jgenesis reject unknown metadata tags); displays mandatory Saturn expansion cartridge requirements — ROM, MPEG Video CD, 1 MB RAM, and 4 MB RAM (`db/facts/saturn-cart.tsv`) |
-| **Dreamcast &amp; NAOMI** | Stores GD-ROMs properly from `.gdi` or Redump `.cue`/`.bin`; preserves NAOMI romset filenames (`gdl-xxxx` / `gds-xxxx`); warns on `MODE2/2048`, `MODE2/2324`, `MODE2_FORM_MIX`, and pregaps that break Flycast |
-| **Multi-disc sets** | Tracks missing discs across the set and generates `.m3u` playlists in **Flat**, **ES-DE** (`Game.m3u/` folder), **Handheld** (`_discs/` subfolder), or **MinUI** layouts, alongside **Flat**, **Console**, or **Tree** output folders |
-
-**Emulator warnings shown before you convert**
-
-- **Zstd &amp; MiSTer compatibility:** names the exact emulators per console that can't read Zstd (Kronos, Yabause, Yaba Sanshiro 2, BlastEm, Beetle SuperGrafx, Opera, WinUAE, Gamma (iOS), older SwanStation, AetherSX2/NetherSX2, Flycast &lt; 2.3, Redream, Demul, older Beetle PC-FX) and warns when MiSTer has no core for a system.
-- **Cue &amp; disc layout traps:** flags 2,048-byte PS1 rips (missing XA audio/FMVs, rejected by Beetle PSX), multi-session discs (CD-Extra, MIL-CD, Jaguar CD), `PREGAP`/`POSTGAP` offset issues (Saturn, PCE-CD, PC-FX, PS1, Sega CD, NeoCD), PS2 CD music tracks (PCSX2 track-1 limit), Sega CD ≥80 min (PicoDrive) / mixed-track (Genesis Plus GX) / late-audio (BlastEm) layouts, Neo Geo CD Mode 2 tracks, lossy/resampled audio tracks, and CD+G `RW_RAW` subcode caveats (Beetle PCE).
-- **Non-CHD media:** identifies GameCube &amp; Wii discs (pointing to Dolphin's right-click **Convert File → RVZ**), PS3, Xbox 360, UMD Video, Video CD, DVD-Video, and Blu-ray clearly so you never waste time converting discs an emulator won't load.
+Choose **Faster to load (Zstd)** only if your emulator supports it. **No compression** is useful for some older players, but uncompressed CHDs lack a stored data checksum for Verify.
 
 </details>
 
-## Audit and repair your library
+<details>
+<summary><b>Organize a multi-disc game</b></summary>
 
-Already have a folder full of `.chd` files collected over the years? Drop them straight onto Discpress — you don't have to extract anything to inspect, verify, or fix them:
+Give the discs matching names such as `Game (Disc 1)` and `Game (Disc 2)`. For systems that use playlists, open the resulting `.m3u` in your emulator to switch discs. Keep the playlist and its referenced files together.
 
-- **12-check CHD Library Health Auditor:** inspects every dropped `.chd`'s headers, metadata, and track layout against your active Target profile and console rules, flagging legacy v3/v4 CHDs, broken GD-ROM Track 3 offsets and Flycast pregap/subcode traps, CD-only discs packed as DVDs, PS2 CD/DVD target mismatches, PSP CHDs with oversized hunks (or &gt;512 KB hunks), incompatible Zstd codecs, disallowed `CUES`/extra metadata tags on Saturn/Sega CD/PCE-CD, cooked 2,048-byte PS1 CHDs, compressed PC CHDs on Legacy, and missing PAL PS1 LibCrypt `.sbi` files (run **Verify** to detect corrupted hunks).
-- **1-click lossless fixes:** metadata-only and recompression issues (such as upgrading v3/v4 → v5, stripping disallowed `CUES` via `--stripmeta`, or re-packing codecs/hunks) fix in **1 click via `copy`**; structural mismatches (such as CD ↔ DVD mode) offer guided 2-step lossless rebuilds.
-- **Single-pass `verify --redump`:** checks CHD integrity and computes Redump/DAT per-track CRC-32s simultaneously without writing extracted `.bin` files to disk.
-- **Reversible Tier X layout repairs:** opt-in `--sessions` (`CHSE` session metadata) and reversible `--trailer` (`DPRC0001`, stripped cleanly by `extractcd --redump`) repair multi-session and gap-sensitive layouts without breaking round-trip Redump restoration.
-- **Batch safety:** pre-flight overwrite conflict dialog (`Cancel`, `Skip existing`, `Replace all`), batch size/time/storage-quota estimates before `Start all`, and **Rename** for fixing existing CHD filenames from Redump or your DATs.
+**Settings → Multi-disc playlist (.m3u) layout** offers flat, ES-DE, Handheld and MinUI layouts. Folder organization can also group games by console or keep the original subfolders. Discpress gives disc-switching advice for PS2, PSP, 3DO and Neo Geo CD instead of generating playlists for them.
+
+When writing to a folder, Discpress checks existing files, including correction files and playlists. Declining a playlist replacement leaves the completed disc files in place.
+
+</details>
 
 ## Formats and hardware outputs
 
@@ -139,221 +89,175 @@ Already have a folder full of `.chd` files collected over the years? Drop them s
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/brand/formats-mobile-dark.png">
     <source media="(max-width: 600px)" srcset="docs/brand/formats-mobile-light.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/formats-dark.png">
-    <img src="docs/brand/formats-light.png" width="100%" alt="Disc images: .cue + .bin, .gdi, .iso, .ccd + .img, .mds / .mdf, .cdi, .nrg, .toc, .chd. Packed and audio: .zip, .7z, .bin.ecm, .cso, .zso, EBOOT.PBP, .flac / .ogg / .mp3. Not these, and the card says why and what to do instead: .mdx (v2), .isz, .rar, PSN PBP.">
+    <img src="docs/brand/formats-light.png" width="100%" alt="Disc images, packed images and audio files accepted by Discpress, with unsupported formats marked separately">
   </picture>
 </p>
 
-### What goes in, what comes out
-
-| Source format | How Discpress handles it | Output choices |
-|---|---|---|
-| **`.cue` + `.bin`**, **`.gdi`**, **`.toc`**, **`.nrg`**, **`.iso`** | Read directly from disk (no copy into RAM); fixes encodings, case mismatches, macOS accents, and lone-`.bin` cues | CD / GD-ROM / DVD **CHD v5**; PSP/PS2 **CSO v1 / CSO v2 / ZSO** (`--block=2048`); Original Xbox scrubbed **`.xiso.iso`** |
-| **Audio cues &amp; GOG `.ins`** (`.flac`, `.wav`/RF64, `.aiff`, `.ogg`, `.mp3`) | Decoded on-the-fly in WebAssembly (`FLAC`, 24-bit/float/extensible `WAV`, `AIFF`, `stb_vorbis`, gapless `minimp3`), with `lossy-audio`/`resampled-audio` warnings | CD **CHD v5** (lossless tracks match raw Red Book PCM byte for byte) |
-| **`.zip` (zip64) &amp; `.7z`** | Unpacked in the worker (stored zips read in place; LZMA/LZMA2/Deflate/BCJ/Delta `.7z` streamed via Public Domain LZMA SDK) | Same as the disc image inside |
-| **Alcohol 120% v1.x (`.mds` + `.mdf`)** | CD tracks via stride virtual store (plus PS1 `+96B` interleaved Q `.sbi` extraction); DVD `.mdf` direct pass-through; v2 `.mdx`/`.mds` clearly refused | CD / DVD **CHD v5** (+ `.sbi`) |
-| **DiscJuggler (`.cdi` v2/v3/v3.5)** | 1-session `.cdi` converts directly to CHD; multi-session Dreamcast MIL-CD defaults to `.cue` + `.bin` extraction with optional guarded Flycast 2.8+ Tier-X CHD | CD **CHD v5** or extracted **`.cue` + `.bin`** |
-| **CloneCD (`.ccd` + `.img` + `.sub`) &amp; CD+G** | Extracts LibCrypt `.sbi` from `.sub` for PAL PS1; supports `TRACK nn CDG` and opt-in `.sub` → `RW_RAW` subcode preservation | CD **CHD v5** (+ `.sbi`) |
-| **`.bin.ecm`, `.cso`, `.zso`, popstation `EBOOT.PBP`** | Decompressed block by block as they are read (multi-disc PBPs split into one card per disc) | CD / DVD **CHD v5**, or re-packed **CSO / ZSO** |
-| **Existing `.chd`** | Audited (12 health checks), verified in one pass, renamed, or extracted losslessly | Redump **`.cue`/`.bin`**, **`.gdi`**, **`.toc`**, **`.iso`**, **`.img`**, **`.avi`**, **CSO / ZSO** (from DVD CHD), or repaired **`.chd`** |
-| **Arcade hard disks &amp; LaserDisc** (`.img`, `.hdd`, `.avi`) | Full `createhd` / `extracthd` / `createld` / `extractld` support + every `chdman` command in the **Advanced** tab | Hard disk / LaserDisc **CHD v5** (and back) |
+| What you have | What to do |
+| --- | --- |
+| CD or GD-ROM | Add the cue sheet, GDI or TOC with its tracks. Select **Create CHD**. |
+| DVD or PSP ISO | Create a DVD CHD, or choose **Options → Output format** for CSO v1, CSO v2 or ZSO. |
+| Original Xbox ISO | A recognized Xbox ISO defaults to a scrubbed `.xiso.iso` for xemu. Keep the original full image. |
+| Existing CHD | Choose **Extract** and check **Save as**. For a child CHD, add its parent CHD too. |
+| ZIP or 7z archive | Add the archive directly. Include the descriptor and all tracks inside it. |
 
 <details>
-<summary><b>Formats intentionally refused (and what to use instead)</b></summary>
-<br>
+<summary><b>More inputs, audio tracks and archive limits</b></summary>
 
-| Format | What to do instead |
-|---|---|
-| **Daemon Tools v2 `.mdx` / `.mds` v2** | Convert to `.cue`/`.bin` or `.iso` first (Alcohol 120% v1.x `.mds`/`.mdf` works directly) |
-| **UltraISO `.isz`** | Convert to `.iso` with UltraISO first |
-| **PC-98 `.hdi` / `.nhd` &amp; Virtual hard disk `.vhd`** | Use `.hdi`/`.nhd` directly in Neko Project II or `.vhd` in MiSTer ao486 / 86Box, or strip their headers / convert to a raw `.img` first |
-| **`.rar`** &amp; password-encrypted `.zip`/`.7z` | Unpack first (standard `.zip` and `.7z` archives work directly) |
-| **Encrypted PlayStation Store `EBOOT.PBP`** | Use a disc dump or popstation PBP |
-| **GameCube / Wii `.iso`** | In Dolphin, right-click the game → **Convert File → RVZ** |
+- **Disc images** include Nero `.nrg`, CloneCD `.ccd` with `.img` and optional `.sub`, Alcohol v1 `.mds` with `.mdf`, and DiscJuggler `.cdi`. Multi-session Dreamcast CDI images default to CUE/BIN extraction.
+- **Audio tracks** can use FLAC, WAV/RF64, AIFF, Ogg Vorbis or MP3 with a cue sheet. Discpress also reads cue-style GOG `.ins` files. Converting lossy audio to CHD cannot restore discarded samples.
+- **Packed images** include `.bin.ecm`, CSO, ZSO and unencrypted Popstation `EBOOT.PBP`. Multi-disc PBPs get one card per disc.
+- **Unpack first** for RAR or encrypted archives. Convert MDX, MDS v2 and ISZ to a supported disc image first. Encrypted PlayStation Store PBPs are unsupported.
+- **Other media** include raw hard disk images and compatible LaserDisc AVI files. Use **Advanced** for explicit `createhd` or `createld` parameters.
+
+</details>
+
+<details>
+<summary><b>Extract a CHD or prepare a file for a hardware loader</b></summary>
+
+- **CD** offers Redump-style CUE/BIN, one combined BIN, separate track files, GDI or TOC/BIN. **GD-ROM** offers GDI with tracks or Redump-style CUE/BIN.
+- **DVD** offers ISO, CSO v1, CSO v2 or ZSO. Discpress uses 2,048-byte blocks for CSO and ZSO. Check which variant your PSP, Vita or PS2 loader accepts. If a PS2 job is set to CD, switch to a DVD target to see the compressed ISO choices.
+- **Hard disk**, **LaserDisc** and **raw** CHDs extract to IMG, AVI and RAW respectively.
+
+Extraction can only reproduce what the CHD contains. For extra cue metadata, enable **Settings → Keep the cue sheet in CD CHDs** before creating the CHD. Discpress omits this tag for some systems, including Saturn, Sega CD and PC Engine CD, for emulator compatibility.
 
 </details>
 
 ## Supported systems
-
-Over **30 consoles, home computers, and arcade systems** recognized from disc headers and backed by **33,312 Redump database entries** (plus unlimited custom Redump and No-Intro DAT files):
 
 <p align="center">
   <picture>
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/brand/systems-mobile-dark.png">
     <source media="(max-width: 600px)" srcset="docs/brand/systems-mobile-light.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/systems-dark.png">
-    <img src="docs/brand/systems-light.png" width="100%" alt="PlayStation, PlayStation 2, PSP, Saturn, Sega CD / Mega-CD, Dreamcast, Original Xbox (XISO), NAOMI / Triforce / Chihiro, PC Engine CD / TurboGrafx-CD, PC-FX, Neo Geo CD, 3DO, CD-i, Amiga CD32, CDTV, Amiga CD, Jaguar CD, PC-98, FM Towns, X68000, Pippin / Playdia / Nuon, System 573 / 246, arcade hard disks, and LaserDisc.">
+    <img src="docs/brand/systems-light.png" width="100%" alt="PlayStation, PS2, PSP, Saturn, Sega CD, Dreamcast, Xbox, NAOMI, Triforce, Chihiro, PC Engine CD, PC-FX, Neo Geo CD, 3DO, CD-i, CD32, CDTV, Amiga CD, Jaguar CD, PC-98, FM Towns, X68000, Pippin, Playdia, Nuon, System 573, System 246, arcade hard drives and LaserDisc">
   </picture>
 </p>
 
-## Built like a native app — still one offline file
+Discpress uses disc headers and an offline database to suggest a system and title. **Check the suggested release** when multiple editions share a serial number. The app can also recognize formats that need another tool, such as GameCube and Wii discs, and point you to Dolphin’s RVZ converter.
 
-<p align="center">
-  <picture>
-    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/brand/features-mobile-dark.png">
-    <source media="(max-width: 600px)" srcset="docs/brand/features-mobile-light.png">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/features-dark.png">
-    <img src="docs/brand/features-light.png" width="100%" alt="Full disc toolkit, knows your games across 33,000+ Redump discs, multi-core WASM SIMD128 fast, phone and desktop ready, crash-resumable multi-GB DVDs, totally private and offline, DAT verification, opens packed/audio formats, and hardware-ready outputs.">
-  </picture>
-</p>
+<details>
+<summary><b>Console-specific checks and companion files</b></summary>
 
-- **Fast multi-core WebAssembly SIMD128:** bit-exact SIMD acceleration for FLAC predictors and QLP residuals, 64-bit FLAC bitstreams, shared CD ECC/subcode preparation (`cd_prep_cache`), persistent warm worker pool, and auto-tuned thread counts.
-- **Crash-resumable multi-gigabyte jobs:** compressed CHD creation in browser private storage (OPFS) can resume after the first checkpoint with unchanged source files and matching settings. Direct folder writes, memory mode, uncompressed creation, repairs and extraction restart after a reload. Saving via the browser save dialog (≥1 GB on Chrome/Edge) or **Save all to folder** reclaims OPFS disk space automatically once written (or clear anytime in **Settings → Free temporary storage**).
-- **Every `chdman` command when you want full control:** the **Advanced** tab exposes every `chdman` verb (`createcd`, `createdvd`, `createhd`, `createraw`, `createld`, `extract*`, `copy`, `verify`, `info`, `addmeta`, `delmeta`, `dumpmeta`, `listtemplates`) as a guided form (`--codecplan`, `--libdeflate`, `--sessions`, `--stripmeta`, parent/delta CHDs, custom hunk sizes) or typed CLI (including `--ultra` and `--zstd-level`; `--trailer` is managed automatically by Convert's Tier X layout repairs).
-- **Zero-network privacy guarantee:** enforced by `Content-Security-Policy: connect-src 'none'`. No servers, no analytics, no cookies, no uploads — even the online GitHub Pages edition is the exact same file byte for byte and runs offline once opened or installed to your Home Screen.
+- **PlayStation** games with LibCrypt may need an `.sbi` or `.lsd` alongside the CHD. Add the correction file with the disc. Discpress can also derive SBI data from supported subchannel dumps.
+- **PSP** games use DVD CHDs with 2,048-byte hunks by default. **PS2** detection distinguishes CD and DVD media and applies your target’s compatibility settings.
+- **Saturn** cards can flag required expansion cartridges. **Sega CD**, **PC Engine CD** and **Dreamcast** cards warn about track layouts that can affect playback.
+- **Arcade GD-ROMs** include NAOMI, NAOMI 2, Triforce and Chihiro. Keep the filename your emulator expects for its ROM set.
 
-## Get started
+See the [system and emulator notes](docs/chd/README.md) and [sources for per-game rules](db/facts/README.md).
 
-1. **Choose how to run it** — both editions are byte-for-byte identical:
+</details>
 
-   | | **[⬇ Download `discpress.html`](https://github.com/PowerBeef/discpress/releases/latest/download/discpress.html)** | **[🌐 Open online](https://powerbeef.github.io/discpress/)** |
-   |---|---|---|
-   | **What it is** | One ~3.3 MB (3.2 MiB) self-contained HTML file you keep | The exact same file on GitHub Pages, updated automatically on every release |
-   | **Best for** | Computers, Android, and permanent air-gapped offline use | Zero downloads, and **multi-GB games on iPhone &amp; iPad** |
-   | **Offline support** | Always | Works offline after first visit (or **Add to Home Screen** / install as a PWA) |
-   | **Big DVD images** | On desktop Chrome/Edge, pick a destination folder in Settings (file:// pages have no OPFS) | Disk-backed OPFS storage in every modern browser |
-   | **Updates** | Download the file again for a new release | Automatic on next visit |
+## Audit and repair your library
 
-   > **iPhone &amp; iPad:** open [powerbeef.github.io/discpress](https://powerbeef.github.io/discpress/) in Safari. Safari blocks local `file://` HTML files, and file-viewer apps cap saves at ~512 MB; Safari online saves results of any size to **Files → Downloads** and recovers unfinished saves under **From your last visit**.
+Drop existing CHDs to inspect their headers, metadata and track layouts against your target. With two or more CHDs, filter the library by **Healthy**, **Warnings** or **Broken**. A healthy layout can still contain damaged data.
 
-2. **Drop your files or folder** — cue/bin sets, `.gdi`, `.iso`, `.zip`, `.7z`, `.mds`/`.mdf`, `.cdi`, audio cues, or existing `.chd` files.
-3. **Pick your Target profile** in the top bar (or leave **Universal**), review any warnings or audit suggestions, and press **Start all**.
+| Check | What it tells you |
+| --- | --- |
+| **Verify** | Reads the CHD and checks its data against stored SHA-1 checksums. **Verification unavailable** means no comparison completed. |
+| **Redump** | Compares size and CRC-32 with the built-in catalog. On a multi-track disc, this release can confirm only the listed track. |
+| **Your DAT** | Compares track sizes and CRC-32 values with your catalog. A partial match doesn’t change the game title. |
 
-<img src="docs/brand/divider.png" width="100%" alt="">
+The bundled Redump catalog contains **33,312 entries** in 17 system groups (2026.08.01). A serial number can suggest a title even when the disc’s checksums differ.
+
+**To check every track**, add a matching Redump or No-Intro catalog (`.dat`, `.xml` or a ZIP containing either) under **Settings → Your DAT files**. Discpress compares supported source images before conversion and checks existing optical CHDs when you run **Verify**. If the browser can’t store your catalog, add it again on your next visit.
+
+**To repair a CHD**, review its warning and select the offered fix. Some fixes copy or recompress the image. Others need temporary space to extract and rebuild it. Save to a separate location and verify the new file before replacing your original. For automatic checks, enable **Settings → Verify each new CHD after creating it**.
 
 ## FAQ
 
 <details>
-<summary><b>Are my games uploaded anywhere?</b></summary>
-<br>
+<summary><b>Where are my files processed? Can I work offline?</b></summary>
 
-No. Discpress runs 100% locally on your device and works in airplane mode. Its Content-Security-Policy (`connect-src 'none'`) forbids network requests in both the downloaded file and the online site. There are no cookies, no analytics, and custom DAT files stay in your browser's local storage.
+Discpress processes your files on your device. It includes no analytics or upload service. The downloaded HTML contains the app, conversion engine and game database. It works without an internet connection.
 
-Opening the online edition only loads the static HTML file from GitHub Pages; GitHub never sees your files. Every release publishes `discpress.html.sha256` alongside both builds so you can verify they are byte-for-byte identical.
+The [online edition](https://powerbeef.github.io/discpress/) loads static files from GitHub Pages. Its service worker checks for an updated page on connected visits and can reopen a cached copy offline if the browser retains it. For offline use on a computer, keep the [downloaded file](https://github.com/PowerBeef/discpress/releases/latest/download/discpress.html).
+
+Discpress includes no games or BIOS files. Supply your own disc images.
+
 </details>
 
 <details>
-<summary><b>Are the CHDs identical to desktop chdman 0.289?</b></summary>
-<br>
+<summary><b>Which browser should I use?</b></summary>
 
-Yes. With the default **Universal** target and *Smallest* compression, CHDs are standard CHD v5 files with the exact same checksums as desktop `chdman 0.289`, and **byte for byte identical** to Linux MAME 0.289 `chdman` (including CD audio, via a deterministic glibc-compatible `libm`, across any thread count and with or without SIMD128).
+Use a current browser with WebAssembly enabled. Chrome and Edge on desktop offer direct folder saves where the file picker is available. Firefox and Safari can use browser storage. On Android, try Chrome. On iPhone or iPad, use Safari for the [online edition](https://powerbeef.github.io/discpress/).
 
-Every change to MAME's code is documented in [`engine/mame-0.289.diff`](engine/mame-0.289.diff). Opt-in profiles and flags (*Fast Universal* `--codecplan`/`--libdeflate`, *Smaller still* `--ultra`/`--libdeflate`, *Faster to load (Zstd)* `--zstd-level 19`, *MiSTer*, `--keepcue`, Tier X `--sessions`/`--trailer`) keep standard CHD checksums and compatibility contracts documented in [`docs/chd/fork-plan.md`](docs/chd/fork-plan.md).
+Storage availability depends on the browser, device and privacy settings. A downloaded file opened directly from disk may only have access to memory.
+
 </details>
 
 <details>
-<summary><b>Which compression preset or Target profile should I pick?</b></summary>
-<br>
+<summary><b>How should I save a large game?</b></summary>
 
-- **Universal (*Smallest*)**: default, works in every emulator, byte-identical to MAME `0.289` (exception: DOSBox Pure wants *No compression*).
-- **Fast Universal (*Nearly as small, faster*)**: best everyday speed/size trade-off (~1.5–1.7× faster, ≤0.3% difference, identical checksums).
-- **Smaller still**: exhaustive LZMA level 9, libdeflate level 12, and exhaustive FLAC (`--ultra --libdeflate`, standard codecs — no Zstd) for maximum archival savings with full emulator compatibility.
-- **ES-DE / PC** or **Handheld**: *Fast Universal* (`--codecplan --libdeflate`, standard codecs) + automatic `.m3u` folder layouts (`<Game>.m3u/` or `_discs/`) and reversible layout repairs; **Handheld** also writes PS2 DVDs as CD CHDs for NetherSX2/AetherSX2. (For Zstd decompression, choose **Faster to load (Zstd)** in Options — cards warn whenever an emulator doesn't support Zstd.)
-- **MiSTer FPGA**: `cdzs,cdfl` (`--zstd-level 19`) in 4-sector (9,792-byte) hunks tuned for MiSTer's CD cores (falls back to *Fast Universal* where MiSTer has no CD core or on Sega CD 32X).
-- **Legacy**: PS2 DVDs as CD CHDs for AetherSX2/NetherSX2 and older PCSX2 builds, plus uncompressed PC CDs (`-c none`) for DOSBox Pure.
+Check the storage indicator before starting. If it says **Results in memory**, save each result before closing or reloading the page.
+
+- **Desktop** users with a folder picker can select **Settings → Where to keep results → Straight into a folder**. This writes directly to disk and avoids keeping the whole result in memory.
+- **iPhone and iPad** users should open the hosted version directly in Safari. Keep the page in the foreground. Use **Save to Files** for smaller results or check Downloads in Files for larger ones. See [iOS storage and saving](docs/ios/README.md).
+- **Browser storage** can keep unsaved results between visits when available. Look for **From your last visit**. Save a permanent copy before clearing site data.
+
 </details>
 
 <details>
-<summary><b>When should I use CSO/ZSO or Xbox XISO instead of CHD?</b></summary>
-<br>
+<summary><b>Can I resume an interrupted conversion?</b></summary>
 
-- **Real PSP, PS Vita (Adrenaline), and PS2 (OPL):** original hardware loaders don't read CHD; switch a PSP or PS2 DVD job's output format to **ZSO**, **CSO v2**, or **CSO v1** (`--block=2048`) — you can even convert directly from an existing DVD `.chd`.
-- **Original Xbox (`xemu`):** `xemu` boots scrubbed XISO images rather than CHD; drop a 7.28 GB Redump Xbox `.iso` and Discpress defaults to clean-room XDVDFS scrubbing into a compact `.xiso.iso`.
-- **GameCube &amp; Wii (`Dolphin`):** Dolphin uses RVZ rather than CHD; Discpress identifies the disc and points you to Dolphin's built-in **Convert File → RVZ**.
+Compressed CHD creation can resume after the first checkpoint when the browser provides private storage (OPFS). Computing the recovery fingerprint requires reading all inputs, which adds startup time on large discs.
+
+Reopen Discpress in the same browser and location. Under **Resume interrupted conversion**, select **Choose files to resume** and add the original files again. Matching inputs and settings enable **Resume CHD**. If they differ, the conversion starts over.
+
+Direct folder writes, memory-only jobs, uncompressed creation, extraction, repairs and other output formats require a fresh start after a reload.
+
 </details>
 
 <details>
-<summary><b>How do Redump, No-Intro DATs, and CHD auditing work?</b></summary>
-<br>
+<summary><b>Will my CHD match desktop chdman?</b></summary>
 
-Discpress ships with a built-in Redump database (**33,312 discs**) for instant offline recognition. This snapshot has no full multitrack digests. A built-in match on a multitrack disc confirms only the listed track. Drop Redump or No-Intro `.dat`/`.xml` files (or their `.zip`s) anywhere on the page or in **Settings → Your DAT files** to verify *every* track by size and CRC-32 — both before converting and on existing `.chd` files via single-pass **Verify** (`verify --redump`) without extracting. Dropping existing `.chd` files also runs the **12-check CHD Library Health Auditor** automatically.
-</details>
+For the same input and equivalent default options, **Universal** with **Smallest (default)** targets byte-for-byte output from Linux MAME 0.289 `chdman` with MAME’s bundled codecs and glibc math library. This applies across thread counts and both WebAssembly builds.
 
-<details>
-<summary><b>Can I restore a CHD back into Redump .cue/.bin or .iso files?</b></summary>
-<br>
+Faster compression can produce different file bytes while preserving the data checksums. Layout repairs, Zstd, parent CHDs and other optional features have their own [compatibility rules](docs/chd/fork-plan.md).
 
-Yes. Drop any `.chd` and choose **Extract**. CDs restore into Redump's exact layout (`.cue` with CRLF + one `.bin` per track), GD-ROMs back to `.gdi`, DVDs back to `.iso`, hard disks to `.img`, and LaserDiscs to `.avi`. Enable **Settings → Keep the cue sheet in CD CHDs** to preserve extra metadata (`CATALOG`, `FLAGS`, `ISRC`, `INDEX 02+`, CD-i track types); Saturn, Sega CD, and PC Engine CD automatically omit `CUES` so Kronos, Yabause, and jgenesis stay happy.
-</details>
-
-<details>
-<summary><b>Which browsers and devices are supported?</b></summary>
-<br>
-
-| Browser | Support |
-|---|---|
-| **Chrome &amp; Edge 103+ (desktop)** | Full, plus direct-to-folder saving with persistent folder handles &amp; crash-resumable OPFS checkpoints |
-| **Chrome &amp; Edge 103+ (Android)** | Full, with OPFS checkpoints |
-| **Firefox 113+** | Full, with OPFS checkpoints |
-| **Safari 16.4+ (Mac, iPhone, iPad)** | Full via [powerbeef.github.io/discpress](https://powerbeef.github.io/discpress/) (worker-side OPFS `createSyncAccessHandle()` handles `.zip`/`.7z` and outputs on Safari 16.4+; Safari 26+ adds `createWritable()` for persistent custom DAT storage) |
-
-Lockdown Mode disables WebAssembly, which Discpress requires.
-</details>
-
-<details>
-<summary><b>Does Discpress come with any games or BIOS files?</b></summary>
-<br>
-
-No. Discpress only processes disc images you already own.
 </details>
 
 ## Under the hood
 
-<details>
-<summary><b>Architecture &amp; repository layout</b></summary>
-<br>
+The [browser app](app/) runs a [fork of MAME 0.289’s `chdman`](engine/) compiled to [WebAssembly](wasm/). Workers handle conversion and compression. The [assembler](scripts/assemble.py) embeds the engine, UI and database in [one HTML file](dist/discpress.html). **Advanced** exposes `chdman` commands through a form or a command line, including metadata operations and parent CHDs.
 
-- **Zero-copy Emscripten VFS &amp; worker pool:** a custom Emscripten filesystem streams source files directly from `File`/`Blob` handles without copying gigabytes into RAM and writes outputs to OPFS, a user-picked folder (`FileSystemDirectoryHandle`), or memory. C++20 coroutines pause `chdman` commands while persistent helper workers compress or decompress hunks in parallel across cores.
-- **On-the-fly virtual stores:** packed and multi-track inputs (`.zip`, `.7z`, ECM, CSO/ZSO, `EBOOT.PBP`, `.mds`/`.mdf`, `.cdi`, audio tracks) decode block by block through virtual stores (`AudioStore`, `StrideSliceStore`, `ConcatStore`, `ZeroStore`, `CisoStore`, `PbpStore`, `EcmStore`) as `chdman` or the identifier reads them.
-- **Reproducible single-file assembly:** `scripts/assemble.py` packs `app/`, `db/`, and both SIMD128 and non-SIMD WebAssembly builds into one deterministic [`dist/discpress.html`](dist/discpress.html) (~3.3 MB / 3.2 MiB), verified on every commit by `.github/workflows/ci.yml`, `.github/workflows/sanitizers.yml` (ASan + LSan + UBSan), and `.github/workflows/rebuild.yml` (clean Emscripten `6.0.10` byte-for-byte check).
-
-| Path | What it is |
-|---|---|
-| `app/` | Zero-dependency UI, styling, target profiles, CHD health auditor, game identification, quirks engine, Xbox XISO scrubber, CSO/ZSO writer, and Web Worker runtime |
-| `engine/` | Hardened MAME 0.289 `chdman` fork (`engine/mame-0.289.diff` lists every change), BSD-3-Clause only, plus `libdeflate`, deterministic `engine/libm`, and Public Domain LZMA SDK |
-| `wasm/` | Emscripten build, parallel-compression bridge, ECM decoder (`ecm.cpp`), audio decoder (`audio.cpp`, `stb_vorbis.c`, `minimp3.h`), streaming `.7z` (`7z_stream.c`), LZ4 (`lz4_block.c`), and SDL stub |
-| `db/` | Gzipped JSON Redump database (`db.json.gz`, compiled to compact columnar `DPDB\x02` by `scripts/assemble.py`), generator script (`mkdb.py`), and hand-curated per-game facts (`facts/libcrypt.tsv`, `facts/saturn-cart.tsv`) |
-| `web/` | Online PWA layer: network-first offline service worker (`sw.js`), web app manifest, and icons |
-| `scripts/` | Build, assembly, diff/license/dist verification, DB refresh, release checks, and README brand renderers |
-| `dist/` | The ready-to-use, reproducibly built `discpress.html` |
-| `tests/` | 494 Playwright end-to-end UI, accessibility, mobile, and native `chdman` byte-for-byte tests across 25 specs + benchmarks using synthetic disc fixtures |
-| `docs/` | CHD format &amp; emulator research ([`docs/chd/`](docs/chd/README.md), [`fork-plan.md`](docs/chd/fork-plan.md)), iOS limits ([`docs/ios/`](docs/ios/README.md)), and brand assets |
-
-</details>
-
-<details>
-<summary><b>Build it yourself (reproducible Emscripten 6.0.10 build)</b></summary>
-<br>
-
-Requirements: [Emscripten](https://emscripten.org/docs/getting_started/downloads.html) **6.0.10** exactly (`build.sh` enforces the pinned version for byte-identical output), Python 3, and `make`.
+**Preview a checkout** with Python 3, Node.js and npm. Run this command from the repository root, then open `http://127.0.0.1:4174/`.
 
 ```sh
-# one-time setup
-git clone https://github.com/emscripten-core/emsdk.git ~/emsdk
-~/emsdk/emsdk install 6.0.10 && ~/emsdk/emsdk activate 6.0.10
-
-# full reproducible build
-source ~/emsdk/emsdk_env.sh
-./build.sh                      # -> dist/discpress.html
+npm --prefix tests run preview
 ```
 
-- **UI / DB changes only (no Emscripten needed):** run `python3 scripts/extract-build.py --if-stale`, then `python3 scripts/assemble.py` (< 1 s) and `./scripts/check-dist.sh`.
-- **Tests &amp; benchmarks:** see [`tests/README.md`](tests/README.md) (`REQUIRE_NATIVE=1 npm test` runs the full suite against native `chdman 0.289`).
-- **Database refresh:** run `./scripts/update-db.sh`, then `python3 scripts/assemble.py`.
-- **Releases:** running **Actions → Release → Run workflow** on `main` with a `vX.Y.Z` tag atomically publishes the GitHub Release download and GitHub Pages online site byte for byte (`.github/workflows/release.yml`, verified daily by `scripts/check-release.sh`).
+<details>
+<summary><b>Build, test and verify a release</b></summary>
+
+For UI, database or version changes, reuse the WebAssembly embedded in the committed page.
+
+```sh
+python3 scripts/extract-build.py --if-stale
+python3 scripts/assemble.py
+./scripts/check-dist.sh
+```
+
+For engine changes, use the pinned **Emscripten 6.0.10** toolchain, Python 3 and Make. Follow the [setup guide](.agents/skills/discpress-env-setup/SKILL.md), then run `./build.sh` and `./scripts/check-dist.sh`.
+
+Follow the [test setup](tests/README.md) to install Playwright, generate synthetic fixtures and build both native references. Run `npm --prefix tests run smoke` for the dev page or `npm --prefix tests run verify` for the assembled file.
+
+The [release workflow](.github/workflows/release.yml) publishes the same HTML as the offline download and the [Pages site](web/README.md). To compare the live files and their published checksums, run `./scripts/check-release.sh latest`.
 
 </details>
+
+[Engine changes](engine/mame-0.289.diff) · [CHD research](docs/chd/README.md) · [Codec measurements](docs/chd/measurements.md) · [CI results](https://github.com/PowerBeef/discpress/actions/workflows/ci.yml)
 
 ## Credits and license
 
-Discpress is released under the [BSD 3-Clause license](LICENSE). It builds on **chdman** and MAME's `lib/util` (BSD 3-Clause, © Aaron Giles, R. Belmont, Vas Crabb, Olivier Galibert, Nathan Woods, Mietek Bak and the MAMEdev team), with zlib, LZMA SDK, FLAC, Zstandard, libdeflate, stb_vorbis, minimp3, and deterministic libm routines. Game data comes from [Redump](https://redump.org) via [libretro-database](https://github.com/libretro/libretro-database). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete list.
+Discpress is free and open source under the [BSD 3-Clause license](LICENSE). It builds on MAME’s `chdman` and `lib/util`. Game data comes from [Redump](https://redump.org) via [libretro-database](https://github.com/libretro/libretro-database). See [third-party notices](THIRD_PARTY_NOTICES.md) for contributors, codecs and licenses.
 
-Discpress is not affiliated with the MAME team, Redump, or libretro.
+Discpress is independent of the MAME team, Redump and libretro.
 
-<br>
 <p align="center">
   <img src="docs/brand/divider.png" width="100%" alt="">
   <br><br>
-  <img src="docs/brand/logo.png" width="56" alt="Discpress logo">
+  <img src="docs/brand/logo.png" width="56" alt="">
   <br>
   <sub><b>Discpress</b> · made for everyone with a shelf full of old discs</sub>
 </p>
