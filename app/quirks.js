@@ -610,7 +610,7 @@ function auditChd(job) {
       fix: { kind: 'rebuild', mode: 'gdi-to-cd', label: 'Rebuild GD-ROM CHD' } });
   }
   // 2. Flycast <= 2.7 unloadable GD-ROM (#15808: pregap or subcode on GD-ROM)
-  if (info.type === 'gdrom' && tracks.some(function (t) { return t.pregap > 0 || t.subtype !== 0; })) {
+  if (info.type === 'gdrom' && tracks.some(function (t) { return t.pregap > 0 || t.hasSubcode; })) {
     findings.push({ id: 'chd-gdrom-flycast', sev: 'warn',
       text: 'This GD-ROM CHD contains track pregaps or subcode metadata, which Flycast 2.7 and earlier refuse to load.',
       fix: { kind: 'rebuild', mode: 'gdi-to-cd', label: 'Rebuild clean GD-ROM' } });
@@ -668,9 +668,9 @@ function auditChd(job) {
     }
   }
   // 9. Subcode tracks on Beetle/Flycast systems or hunk size > 512 KiB (rchd cap)
-  if (info.type === 'cd' && tracks.some(function (t) { return t.subtype !== 0; }) && /^(ps1|saturn|segacd|pcecd|dc)$/.test(sys)) {
+  if (info.type === 'cd' && tracks.some(function (t) { return t.hasSubcode; }) && /^(ps1|saturn|segacd|pcecd|dc)$/.test(sys)) {
     findings.push({ id: 'chd-subcode', sev: 'warn',
-      text: 'This CHD stores raw subchannel data (RW/RW_RAW), which Beetle cores and Flycast can reject.' });
+      text: 'This CHD stores subchannel data (RW/RW_RAW), which Beetle cores and Flycast can reject.' });
   }
   if (hb > 524288) {
     var stdHs = (info.type === 'cd' || info.type === 'gdrom') ? '19584' : '4096';

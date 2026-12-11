@@ -1054,7 +1054,7 @@ var Store = {
   removeJob: async function (jobId, session) {
     var run = this.runs[jobId];
     Recovery.forget(jobId, session);
-    if (!this.available) return;
+    if (!navigator.storage || !navigator.storage.getDirectory) return;
     try {
       var d = await navigator.storage.getDirectory();
       d = await d.getDirectoryHandle('chdman-work');
@@ -3236,7 +3236,7 @@ function buildJob(job) {
       slots = 2;
       var noComp = fix.extra && fix.extra.indexOf('none') >= 0;
       helpers = !noComp && threadCount() > 1 ? threadCount() : 0;
-      expected = job.files[0].file.size;
+      expected = Math.max(info.logical || 0, job.files[0].file.size);
     } else if (job.action === 'info') {
       args = ['info', '-i', '/in/' + name];
       display = ['info', '-i', name];
@@ -3645,6 +3645,7 @@ function renderNotes(job) {
       else box.append(el('div', { class: 'note warn' }, 'This CHD depends on a parent CHD (SHA-1 ' + job.info.parent.slice(0, 12) + '…). Add the parent .chd file too.'));
     }
     var findings = typeof auditChd === 'function' ? auditChd(job) : [];
+    if (job.action === 'repair' && job.state === 'done' && findings.length) box.append(el('b', null, 'Original CHD'));
     var busyA = job.state === 'running' || job.state === 'queued';
     findings.forEach(function (f) {
       var row = el('div', { class: 'note audit-note ' + (f.sev === 'err' ? 'err' : 'warn'), 'data-audit': f.id },
@@ -3712,7 +3713,7 @@ function renderResult(job) {
       box.append(el('div', { class: 'note ok' }, el('b', null, 'Extracted ' + plural(job.outputs.length, 'file') + '. '), job.outputs.length > 1 ? 'Keep them together in one folder.' : ''));
     }
     box.append(outs);
-    if (job.kind === 'create' && job.outputs.some(function (o) { return /\.chd$/i.test(o.name); })) box.append(verifyRow(job));
+    if ((job.kind === 'create' || job.action === 'repair') && job.outputs.some(function (o) { return /\.chd$/i.test(o.name); })) box.append(verifyRow(job));
     if (job.outputs.length > 1 && job.outputs[0].kind !== 'disk') {
       var row = el('div', { class: 'row end' });
       row.append(saveButton(job.outputs, function () { downloadMany([job]); }, true));
@@ -4409,7 +4410,8 @@ async function runJobNow(job) {
     if (!(await confirmReplace(runDir, names, agreed))) { job.runBase = ''; job.state = 'canceled'; refreshJob(job, true); return; }
     if (job.aborted) { job.runBase = ''; job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
   }
-  if (!confirmMemory(memoryNeed(spec))) { job.runBase = ''; job.state = 'canceled'; refreshJob(job, true); return; }
+  var tempInMemory = spec.rebuild && !Store.available ? spec.expected : 0;
+  if (!confirmMemory(memoryNeed(spec) + tempInMemory)) { job.runBase = ''; job.state = 'canceled'; refreshJob(job, true); return; }
   if (spec.rename) {
     var nm = runBase + '.chd', src = job.files[0].file;
     try {
@@ -4443,9 +4445,23 @@ async function runJobNow(job) {
     refreshJob(job, true);
     return;
   }
+  job.storageRefused = false;
+  function storageGuard(planned, bytes) {
+    return function (mode, reason) {
+      job.storage = mode;
+      if (planned !== 'opfs' || mode !== 'mem') return;
+      if (!confirmMemory(bytes)) { job.storageRefused = true; job.run.cancel(); return; }
+      if (reason !== 'NoModificationAllowedError' && reason !== 'InvalidStateError') { Store.available = false; updateChips(); }
+    };
+  }
+  function repairNotice(m) {
+    if (m.level !== 'debug') appendLog(job, m.message);
+    if (/^A helper thread stopped/.test(m.message)) job.helperStopped = true;
+  }
   if (spec.rebuild) {
     // 2-step CHD container/layout repair (extract to temp store -> re-create CHD -> clean temp store)
     var rfix = spec.rebuild, rMode = rfix.mode, tmpId = job.id + '-rtmp', tmpMode = Store.available ? 'opfs' : 'mem';
+    Recovery.running(job);
     var t0r = performance.now();
     appendLog(job, '$ ' + spec.cmdline);
     try {
@@ -4456,17 +4472,20 @@ async function runJobNow(job) {
       job.run = Engine.run({
         jobId: tmpId, dirPath: Store.claim(tmpId), args: extArgs, inputs: spec.inputs, writable: [],
         slots: rMode === 'dvd-to-cd' ? 2 : ((job.info && job.info.tracks) || 99) + 3, helpers: readHelpers(), outMode: tmpMode,
+        onStorage: storageGuard(tmpMode, spec.expected + memoryNeed(spec)), onNotice: repairNotice,
         onLine: function (s, t) { appendLog(job, t); },
         onProgress: function (t) { var m = /([\d.]+)% complete/.exec(t); if (m) setProgress(job, parseFloat(m[1]) * 0.4, 'Step 1 of 2: Extracting ' + parseFloat(m[1]).toFixed(1) + '%'); }
       });
       var r1 = await job.run.promise;
       if (r1.code !== 0) throw new Error(r1.error || 'Step 1 extract failed (code ' + r1.code + ').');
-      var step2Inputs = [];
+      var step2Inputs = [], heldBytes = 0;
       for (var ri2 = 0; ri2 < (r1.outputs || []).length; ri2++) {
         var ro = r1.outputs[ri2];
         var rf = ro.kind === 'blob' ? ro.blob : await Store.file(tmpId, ro.slot);
+        if (ro.kind === 'blob') heldBytes += rf.size;
         step2Inputs.push({ name: ro.name, blob: rf });
       }
+      if (job.aborted) throw { canceled: true };
       var crCmd = (rMode === 'cd-to-dvd' || rMode === 'cd-to-dvd-2048') ? 'createdvd' : 'createcd';
       var crIn = crCmd === 'createdvd'
         ? ((step2Inputs.find(function (x) { return /\.(bin|iso)$/i.test(x.name); }) || step2Inputs[0]).name)
@@ -4475,6 +4494,7 @@ async function runJobNow(job) {
       if (rMode === 'cd-to-dvd-2048') crArgs.push('-hs', '2048');
       setProgress(job, 40, 'Step 2 of 2: Creating repaired CHD…');
       job.run = Engine.run({
+        onStorage: storageGuard(spec.outMode, heldBytes + spec.expected), onNotice: repairNotice,
         jobId: job.id, dirPath: Store.claim(job.id), args: crArgs, inputs: step2Inputs, writable: [],
         slots: 2, helpers: threadCount() > 1 ? threadCount() : 0, outMode: spec.outMode, outDir: runDir, agreed: agreed,
         onLine: function (s, t) { appendLog(job, t); },
@@ -4482,6 +4502,7 @@ async function runJobNow(job) {
       });
       var r2 = await job.run.promise;
       if (r2.code !== 0) throw new Error(r2.error || 'Step 2 create failed (code ' + r2.code + ').');
+      if (job.aborted) throw { canceled: true };
       job.elapsed = performance.now() - t0r;
       job.state = 'done';
       job.folderName = spec.outMode === 'stream' && runDir ? (runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name) : '';
@@ -4489,14 +4510,19 @@ async function runJobNow(job) {
       job.outputs.forEach(function (o) { if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; o.segs = runSegs; } });
       if (job.sbi) await addSbi(job, spec, runDir, runBase, agreed);
       if (spec.outMode === 'stream') await autoWriteM3u(job, runRootDir);
-      Recovery.finished(job);
+      if (!job.aborted) Recovery.finished(job);
     } catch (e) {
-      job.state = e && e.canceled ? 'canceled' : 'error';
-      if (!e || !e.canceled) job.errorText = e && e.message || String(e);
+      job.state = e && e.canceled && !job.storageRefused ? 'canceled' : 'error';
+      if (job.storageRefused) job.errorText = 'Repair stopped because storage was unavailable and the memory fallback was declined.';
+      else if (!e || !e.canceled) job.errorText = e && e.message || String(e);
+      await Store.removeJob(job.id);
     } finally {
+      Recovery.running(null);
       await Store.removeJob(tmpId);
       job.runBase = '';
     }
+    if (job.aborted && jobs.indexOf(job) < 0) return;
+    if (job.state === 'done') await verifyNewOutput(job);
     refreshJob(job, true);
     return;
   }
@@ -4552,7 +4578,6 @@ async function runJobNow(job) {
     if (job.run && job.run.postVisibility) job.run.postVisibility(document.hidden);
   }
   document.addEventListener('visibilitychange', onRunVis);
-  job.storageRefused = false;
   job.xisoMeta = null;
   var verifyRedump = [];
   job.run = Engine.run({
@@ -4630,15 +4655,7 @@ async function runJobNow(job) {
       if (/^A helper thread stopped/.test(m.message)) job.helperStopped = true;
     },
     onScan: function (f) { setProgress(job, null, 'Reading the ECM image\u2026 ' + Math.floor(f * 100) + '%'); },
-    onStorage: function (mode, reason) {
-      job.storage = mode;
-      if (spec.outMode !== 'opfs' || mode !== 'mem') return;
-      // planned on disk, kept in memory after all: the memory question wasn't asked before the run
-      var need = memoryNeed(Object.assign({}, spec, { outMode: 'mem' }));
-      if (!confirmMemory(need)) { job.storageRefused = true; job.run.cancel(); return; }
-      // a file still held by a run that ended (a lock) is a passing problem; anything else stays for the visit
-      if (reason !== 'NoModificationAllowedError' && reason !== 'InvalidStateError') { Store.available = false; updateChips(); }
-    }
+    onStorage: storageGuard(spec.outMode, memoryNeed(Object.assign({}, spec, { outMode: 'mem' })))
   });
   if (cpuThrottle > 0 && job.run && job.run.setThrottle) job.run.setThrottle(cpuThrottle);
   job.progressPct = function () { return lastPct; };
@@ -4676,13 +4693,7 @@ async function runJobNow(job) {
       // done (a reload from now on loses nothing that ran: the results are recorded instead)
       Recovery.running(null);
       Recovery.finished(job);
-      // a helper that failed (or a run that had to start again) means this browser's WebAssembly engine
-      // misbehaved: the result is read back before anything else runs, as the setting asks for every one
-      if (job.kind === 'create' && (settings.verifyAfter || job.helperStopped || job.engineRetried)) {
-        job.verifyWhy = settings.verifyAfter ? '' : 'A helper thread failed during the conversion, so the CHD was checked.';
-        refreshJob(job, true);
-        await verifyResult(job);
-      }
+      if (job.kind === 'create' || job.action === 'repair') await verifyNewOutput(job);
       // During multi-job batches, prune finished zip OPFS staging if free space gets tight (< 2 GiB)
       if (queue.length > 0 && job.files.some(function (f) { return f.file && f.file.unzipDir; })) {
         var est2 = await Store.estimate();
@@ -4757,6 +4768,11 @@ function confirmMemory(bytes) {
 // .chd) and checks the data's SHA-1 against the one recorded from the input while it was made.
 // Runs from the card's button, after every conversion with the setting, and by itself after a conversion
 // during which a helper failed. job.verify: {state: 'running' | 'ok' | 'failed', pct, text}
+async function verifyNewOutput(job) {
+  if (!settings.verifyAfter && !job.helperStopped && !job.engineRetried) return;
+  job.verifyWhy = settings.verifyAfter ? '' : 'A helper thread failed during the conversion, so the CHD was checked.';
+  await verifyResult(job);
+}
 function verificationGap(lines) {
   if (lines.some(function (l) { return /Raw SHA1 verification successful/i.test(l); })) return '';
   return 'Verification unavailable. ' + (lines.some(function (l) { return /CHD is uncompressed/i.test(l); })

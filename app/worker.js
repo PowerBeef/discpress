@@ -2285,7 +2285,7 @@ async function runReader(msg) {
     M._wasm_probe_track_info(t, info);
     var q = info >>> 2, h = M.HEAPU32;
     tracks.push({ type: h[q], frames: h[q + 1], pregap: h[q + 2], datasize: h[q + 3], gdrom: !!h[q + 4],
-      subtype: h[q + 5], postgap: h[q + 6], padframes: h[q + 7], pgdatasize: h[q + 8], logframeofs: h[q + 9] });
+      subtype: h[q + 5], hasSubcode: h[q + 5] === 0 || h[q + 5] === 1, postgap: h[q + 6], padframes: h[q + 7], pgdatasize: h[q + 8], logframeofs: h[q + 9] });
   }
   var inspect = null;
   if (kind > 0 && M._wasm_chd_inspect && M._wasm_chd_inspect(info) === 0) {

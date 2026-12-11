@@ -395,3 +395,42 @@ test('verification refuses a different valid CHD under the same name', async ({ 
   await expect(c.locator('.verify-note')).toBeVisible();
   await expect(c.locator('.verify-note')).toContainText('saved file changed');
 });
+
+test('clean stock discs have no subcode findings', async ({app}) => {
+  test.skip(!nativeChdman(), 'needs chdman');
+  await app.open({ settings: { rename: false } });
+  for (const n of ['twine.cue', 'aerowings.gdi']) {
+    const f = output(n.split('.')[0] + '.chd');
+    chdman(['createcd', '-i', fix(n), '-o', f]);
+    await app.add([rel(f)]);
+    const c = app.job(n.split('.')[0]);
+    await app.settled(c);
+    await expect(c.locator('[data-audit="chd-subcode"], [data-audit="chd-gdrom-flycast"]')).toHaveCount(0);
+  }
+});
+for (const failStorage of [false, 'other']) {
+  test('PSP rebuild checks storage and verifies the result, fallback=' + failStorage, async ({app, page}) => {
+    test.skip(!nativeChdman(), 'needs chdman');
+    const f = output('wrong.chd');
+    chdman(['createcd', '-i', fix('frwl.iso'), '-o', f]);
+    await app.open({ settings: { rename: false, threads: 1, verifyAfter: true }, debug: { failStorage, memMax: failStorage ? 100000 : 0 } });
+    const asked = [];
+    page.removeAllListeners('dialog');
+    page.on('dialog', d => { asked.push(d.message()); d.dismiss(); });
+    await app.add([rel(f)]);
+    const c = app.jobs().first();
+    await app.settled(c);
+    await c.locator('[data-audit="chd-psp-layout"] button').click();
+    const state = await app.waitState(c, ['error', 'canceled', 'done']);
+    if (failStorage) {
+      expect(asked.join()).toContain('Convert anyway?');
+      expect(state).not.toBe('done');
+      return;
+    }
+    expect(state).toBe('done');
+    await expect(c.locator('.verify-note')).toContainText('Verified.');
+    const [d] = await app.downloads(c);
+    chdman(['extractdvd', '-i', d.path, '-o', output('res.iso')]);
+    expect(sha1File(output('res.iso'))).toBe(sha1File(fix('frwl.iso')));
+  });
+}
