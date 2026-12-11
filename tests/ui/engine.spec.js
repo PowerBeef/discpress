@@ -27,16 +27,24 @@ test.skip(stale, 'build/chdman-native is older than engine/ or wasm/: run script
 
 // a sanitized build's report fails the test, whatever chdman's exit code (it often exits 1 here on purpose)
 const SANITIZER = /ERROR: AddressSanitizer|ERROR: LeakSanitizer|runtime error:/;
-function run(bin, args) {
-  const r = spawnSync(bin, args, { cwd: FIXTURES, timeout: 120_000 });
+function run(bin, args, timeout = 120_000) {
+  const r = spawnSync(bin, args, { cwd: FIXTURES, timeout });
   const err = r.stderr.toString();
   if (SANITIZER.test(err)) throw new Error(`${path.basename(bin)} ${args.join(' ')}: sanitizer report\n${err.slice(0, 4000)}`);
-  return { code: r.status, signal: r.signal, out: r.stdout, err };
+  return { code: r.status, signal: r.signal, out: r.stdout, err, error: r.error };
 }
 function tmp(name) {
   const dir = test.info().outputPath();
   fs.mkdirSync(dir, { recursive: true });
   return path.join(dir, name);
+}
+// With a zero sector size, upstream 0.289 traps on x86 but can spin on Apple Silicon.
+// Limit only these two upstream probes. The fork must still exit normally with the expected error.
+function expectUpstreamZeroSizeFailure(input) {
+  const appleSilicon = process.platform === 'darwin' && process.arch === 'arm64';
+  const r = run(UPSTREAM, ['createcd', '-i', input, '-o', tmp('u.chd'), '-f'], appleSilicon ? 2_000 : undefined);
+  if (r.error && !(appleSilicon && r.error.code === 'ETIMEDOUT')) throw r.error;
+  expect(r.signal).toBeTruthy();
 }
 function makeChd(command, input) {
   const out = tmp(`${command}.chd`);
@@ -459,7 +467,7 @@ test('a broken NRG image is an error, not a crash or a hang', () => {
   expect(run(ENGINE, ['createcd', '-i', ok, '-o', en, '-f']).code).toBe(0);
   expect(sha1of(en)).toBe(sha1of(up));
   const size0 = write('size0.nrg', nrg({ size: 0 }));
-  expect(run(UPSTREAM, ['createcd', '-i', size0, '-o', tmp('u.chd'), '-f']).signal).toBeTruthy(); // SIGFPE
+  expectUpstreamZeroSizeFailure(size0);
   // a sector size other than the mode's: 0.289 reads that many bytes into each frame of 2448 (a heap overflow for
   // 65535, which an AddressSanitizer build shows), and exits 0 with a CHD of other data
   const size4000 = write('size4000.nrg', nrg({ size: 4000 }));
@@ -1004,7 +1012,7 @@ test('a GDI track file that is missing, or a track size of 0, is an error', () =
   expect({ code: r.code, signal: r.signal }).toEqual({ code: 1, signal: null });
   expect(r.err).toContain('couldn\'t find bin file');
   const size0 = write('size0.gdi', '1\n1 0 0 0 t1.bin 0\n');
-  expect(run(UPSTREAM, ['createcd', '-i', size0, '-o', tmp('u.chd'), '-f']).signal).toBeTruthy(); // SIGFPE
+  expectUpstreamZeroSizeFailure(size0);
   r = run(ENGINE, ['createcd', '-i', size0, '-o', tmp('e.chd'), '-f']);
   expect({ code: r.code, signal: r.signal }).toEqual({ code: 1, signal: null });
   expect(r.err).toContain('Unknown track type 0 and track size 0');
