@@ -1,6 +1,6 @@
 # Discpress performance and interface plan
 
-11 December 2026 · v2.0.2 · baseline at `6aea19a` · local implementation, unreleased
+11 December 2026 · v2.0.2 baseline at `6aea19a` · pre-release measurements for v2.1.0
 
 [Queue concept](performance/queue-concept.html) · [Measurements](#measurements) · [Architecture](#architecture) · [Implementation sequence](#implementation-sequence) · [Validation](#validation)
 
@@ -305,4 +305,4 @@ The interaction study used separate local Playwright probes against the test ser
 
 For implementation, keep each change bisectable. Reassemble and check the committed artifact for each app change. Engine changes require the pinned Emscripten 6.0.10 build, fork diff, licensing and sanitizer checks. Run the normal verification suite and extra browsers before publication. Compare paired results at each step and revert a policy independently if it regresses a device class.
 
-**Remaining validation.** Standalone Safari and Home Screen behavior, physical iPad and Android hardware, sustained heat, multi-GiB storage pressure, external and cloud-backed writes, screen readers and production deployment remain outside these local tests. The engine experiments are conditional on sustained profiling. No release or deployment was performed.
+**Remaining validation.** Standalone Safari and Home Screen behavior, physical iPad and Android hardware, sustained heat, multi-GiB storage pressure, external and cloud-backed writes, screen readers and production deployment remain outside these local tests. The engine experiments are conditional on sustained profiling.
