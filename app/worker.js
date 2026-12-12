@@ -2245,7 +2245,9 @@ async function runJob(msg) {
   unmountFS(M);
   freeStores();
   activeBacking = null;
-  if (ckpt) await ckpt.close(true);
+  // A stopped worker can finish synchronous wasm before termination takes effect.
+  // Keep the checkpoint until the page has recorded the completed OPFS outputs.
+  if (ckpt) await ckpt.close(code !== 0);
   var flushError = code === 0 ? backing.flush() : null;
   if (flushError) {
     await backing.finalize(false);

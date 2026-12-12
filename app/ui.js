@@ -284,13 +284,14 @@ function crc32Bytes(u8) {
 // Hash every byte in bounded chunks. Blob snapshots are immutable, so a matched
 // source can reuse its digest when starting the job. Never resume on a weak fallback.
 var sourceHashes = new WeakMap();
-async function sourceFingerprint(file, job) {
+async function sourceFingerprint(file, job, progress) {
   if (sourceHashes.has(file)) return sourceHashes.get(file);
   var step = 8 * 1048576, leaves = new Uint8Array(32 * Math.ceil(file.size / step));
   for (var pos = 0; pos < file.size; pos += step) {
     if (job.aborted || jobs.indexOf(job) < 0) throw new Error('Source check canceled');
     var chunk = await file.slice(pos, pos + step).arrayBuffer();
     leaves.set(new Uint8Array(await crypto.subtle.digest('SHA-256', chunk)), pos / step * 32);
+    if (progress) progress(pos + chunk.byteLength);
   }
   var root = new Uint8Array(await crypto.subtle.digest('SHA-256', leaves));
   var fp = 'v2:' + file.size + ':' + Array.from(root, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
@@ -1050,6 +1051,16 @@ var Store = {
     var p = this.dirPath(jobId, session);
     for (var i = 0; i < p.length; i++) d = await d.getDirectoryHandle(p[i]);
     return (await d.getFileHandle(slot)).getFile();
+  },
+  clearCheckpoint: async function (jobId, session) {
+    try {
+      var d = await navigator.storage.getDirectory();
+      var path = this.dirPath(jobId, session);
+      for (var i = 0; i < path.length; i++) d = await d.getDirectoryHandle(path[i]);
+      await Promise.all(['ckpt.0', 'ckpt.1', 'ckpt.log'].map(function (key) {
+        return d.removeEntry(key).catch(function () { /* already removed */ });
+      }));
+    } catch (e) { /* a discarded job no longer has a directory */ }
   },
   removeJob: async function (jobId, session) {
     var run = this.runs[jobId];
@@ -4567,9 +4578,17 @@ async function runJobNow(job) {
   if (canCheckpoint(job, spec)) {
     setProgress(job, null, 'Checking source files for recovery…');
     try {
+      var checked = 0, lastCheck = performance.now();
+      var totalCheck = spec.inputs.reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0);
+      var reportCheck = function (bytes) {
+        if (job.aborted || performance.now() - lastCheck < 150) return;
+        lastCheck = performance.now();
+        setProgress(job, null, 'Checking source files for recovery…', [fmtBytes(checked + bytes) + ' of ' + fmtBytes(totalCheck)]);
+      };
       for (var mi = 0; mi < spec.inputs.length; mi++) {
         var input = spec.inputs[mi];
-        if (input.blob) inputsMeta.push({ name: input.name, size: input.blob.size, fp: await sourceFingerprint(input.blob, job) });
+        if (input.blob) inputsMeta.push({ name: input.name, size: input.blob.size, fp: await sourceFingerprint(input.blob, job, reportCheck) });
+        if (input.blob) checked += input.blob.size;
       }
       ckptOpt = {
         enabled: true, stride: DEBUG.ckptStride || 0, short: lowBattery,
@@ -4714,6 +4733,7 @@ async function runJobNow(job) {
       // done (a reload from now on loses nothing that ran: the results are recorded instead)
       Recovery.running(null);
       Recovery.finished(job);
+      if (ckptOpt) await Store.clearCheckpoint(storeId, storeSess);
       if (job.kind === 'create' || job.action === 'repair') await verifyNewOutput(job);
       // During multi-job batches, prune finished zip OPFS staging if free space gets tight (< 2 GiB)
       if (queue.length > 0 && job.files.some(function (f) { return f.file && f.file.unzipDir; })) {
