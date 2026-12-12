@@ -187,3 +187,27 @@ for (const layout of ['split', 'merged', 'duplicate']) {
     await expect(c.locator('.dat-note')).toContainText(layout === 'duplicate' ? 'Partly matches' : 'Verified with your DAT');
   });
 }
+
+test('large DAT imports can be canceled and a subsequent import publishes every row', async ({ app, page }) => {
+  const games = Array.from({ length: 3000 }, (_, i) => ({
+    name: 'Test ' + i, roms: [{ name: 'test.bin', size: i + 1, crc: '12345678' }]
+  }));
+  const file = writeDat('chunked.dat', xmlDat('Chunked', games));
+  await app.open();
+  await page.click('#settingsBtn');
+  // Trigger cancellation as soon as the import action appears, even on a fast host.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const button = [...document.querySelectorAll('#datBox button')].find(b => b.textContent === 'Cancel import');
+      if (button) { observer.disconnect(); button.click(); window.cancelObserved = true; }
+    });
+    observer.observe(document.querySelector('#datBox'), { childList: true, subtree: true });
+  });
+  await app.add([file], { via: '#datAdd' });
+  await page.waitForFunction(() => window.cancelObserved);
+  await expect(page.getByText('Cancel import')).toHaveCount(0);
+  await expect(page.locator('#datList')).toBeEmpty();
+  await app.add([file], { via: '#datAdd' });
+  await expect(page.locator('#toasts')).toContainText('Added “Chunked” (3,000 games)');
+  await expect(page.locator('#datList li')).toHaveCount(1);
+});

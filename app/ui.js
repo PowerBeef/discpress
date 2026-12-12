@@ -2436,7 +2436,7 @@ async function addEntriesNow(entries) {
     entries = entries.filter(function (e) { return datCands.indexOf(e) < 0; });
     for (var di = 0; di < datCands.length; di++) {
       var dm = await loadDat(datCands[di].file);
-      if (dm) datAdded.push(dm); else junk.push(base(datCands[di].path));
+      if (dm) datAdded.push(dm); else if (dm !== false) junk.push(base(datCands[di].path));
     }
     if (datAdded.length) {
       toast('Added ' + datAdded.map(function (d) { return '\u201c' + d.name + '\u201d (' + d.games.toLocaleString('en-US') + ' games)'; }).join(', ') + '. Discs are checked against it now.');
@@ -5046,24 +5046,53 @@ async function addSbi(job, spec, runDir, runBase, agreed) {
    game names the results after it, as identification does. */
 async function loadDat(file) {
   if (file.size > 256 << 20) return null;
-  var text;
-  try { text = await file.text(); } catch (e) { return null; }
-  var dat = parseDat(text);
-  if (!dat) return null;
-  if (!dat.meta.name) dat.meta.name = stem(file.name);
-  var old = Dats.add(dat);
-  if (old) DatStore.remove(old.id);
-  DatStore.save(dat);
-  return dat.meta;
+  var stop = false, canceled = function () { return stop; };
+  var cancel = el('button', { class: 'btn sm', onclick: function () { stop = true; cancel.disabled = true; } }, 'Cancel import');
+  var status = el('div', { class: 'row note' }, el('span', { role: 'status' }, 'Reading ' + file.name), cancel);
+  if (file.size > 131072) {
+    if ($('#settings').open) $('#datBox').append(status);
+    else $('#jobs').before(status);
+  }
+  try {
+    var text;
+    try { text = await file.text(); } catch (e) { return null; }
+    if (stop) return false;
+    var dat = await parseDat(text, canceled);
+    if (stop) return false;
+    if (!dat) return null;
+    if (!dat.meta.name) dat.meta.name = stem(file.name);
+    var old = await Dats.add(dat, canceled);
+    if (stop) return false;
+    if (old) DatStore.remove(old.id);
+    DatStore.save(dat);
+    return dat.meta;
+  } finally { status.remove(); }
 }
 var DatStore = {
   dir: async function () { return (await navigator.storage.getDirectory()).getDirectoryHandle('chdman-dats', { create: true }); },
   save: async function (dat) {
     if (!Store.available) return;
     try {
+      // Preserve the existing JSON format without a second catalog-sized object graph.
+      var parts = ['{"meta":', JSON.stringify(dat.meta), ',"games":['];
+      var deadline = performance.now() + 7;
+      for (var i = 0; i < dat.games.length; i += 512) {
+        var batch = dat.games.slice(i, i + 512).map(function (g) {
+          return [g.name, g.roms.map(function (r) { return [r.name, r.size, r.crc]; })];
+        });
+        if (i) parts.push(',');
+        parts.push(JSON.stringify(batch).slice(1, -1));
+        if (performance.now() >= deadline) {
+          await yieldMain();
+          deadline = performance.now() + 7;
+        }
+      }
+      parts.push(']}');
+      if (!Dats.data.has(dat.meta.id)) return;
       var w = await (await (await this.dir()).getFileHandle(dat.meta.id + '.json', { create: true })).createWritable();
-      await w.write(JSON.stringify({ meta: dat.meta, games: dat.games.map(function (g) { return [g.name, g.roms.map(function (r) { return [r.name, r.size, r.crc]; })]; }) }));
+      await w.write(new Blob(parts));
       await w.close();
+      if (!Dats.data.has(dat.meta.id)) { await this.remove(dat.meta.id); return; }
       dat.meta.kept = true;
     } catch (e) { /* kept for this visit */ }
   },
@@ -5078,7 +5107,16 @@ var DatStore = {
         try {
           var d = JSON.parse(await (await h.getFile()).text());
           d.meta.kept = true;
-          Dats.add({ meta: d.meta, games: d.games.map(function (g) { return { name: g[0], roms: g[1].map(function (r) { return { name: r[0], size: r[1], crc: r[2] }; }) }; }) });
+          var deadline = performance.now() + 7;
+          for (var i = 0; i < d.games.length; i++) {
+            var g = d.games[i];
+            d.games[i] = { name: g[0], roms: g[1].map(function (r) { return { name: r[0], size: r[1], crc: r[2] }; }) };
+            if (!(i % 256) && performance.now() >= deadline) {
+              await yieldMain();
+              deadline = performance.now() + 7;
+            }
+          }
+          await Dats.add(d, null, true);
         } catch (e) { /* a damaged one is skipped */ }
       }
     } catch (e) { /* none */ }

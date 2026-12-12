@@ -206,7 +206,9 @@ var GameDB = {
       var crcOfs = 9 + jlen, tot = 0;
       meta.s.forEach(function (sd) { tot += sd[1]; });
       var digOfs = crcOfs + tot * 4;
-      meta.s.forEach(function (sd) {
+      var deadline = performance.now() + 7;
+      for (var si = 0; si < meta.s.length; si++) {
+        var sd = meta.s[si];
         var sys = sd[0], cnt = sd[1], extEnc = sd[2];
         var names = sd[3] ? sd[3].split('\n') : [], sers = sd[4] ? sd[4].split('\n') : [];
         var szs = sd[5] ? sd[5].split(',') : [], trks = sd[6] ? sd[6].split(',') : [], ntrks = sd[7] ? sd[7].split(',') : [];
@@ -214,6 +216,10 @@ var GameDB = {
         var extBits = extEnc.charAt(0) === ':' ? extEnc : '';
         var prev = '';
         for (var i = 0; i < cnt; i++) {
+          if (!(i % 128) && performance.now() >= deadline) {
+            await yieldMain();
+            deadline = performance.now() + 7;
+          }
           var nl = names[i] || '', tab = nl.indexOf('\t');
           var p = tab > 0 ? parseInt(nl.slice(0, tab), 16) : 0;
           var nm = prev.slice(0, p) + (tab >= 0 ? nl.slice(tab + 1) : nl);
@@ -230,7 +236,7 @@ var GameDB = {
           self._addRow(sys, { sys: sys, name: nm, serial: ss[0] || '', serials: ss, size: sz, crc: crc,
             track: trks[i] ? +trks[i] : 0, ext: ex, ntrk: ntrk, digest: dig });
         }
-      });
+      }
     } else {
       var data = JSON.parse(new TextDecoder().decode(bytes));
       this.version = data.version;
@@ -1449,63 +1455,97 @@ async function identifyJob(job, onStatus, onProvisional) {
    its cue sheet or GDI aside, is among them. */
 var Dats = {
   list: [],         // [{id, name, description, version, games, roms}]
-  data: new Map(),  // id -> {meta, games: [{name, roms: [{name, size, crc}]}]}
-  bySize: new Map(), // size -> [{dat, game, rom}]
-  loaded: false,
-  add: function (dat) {
-    // the same list again (name and version) replaces the one kept
-    var same = this.list.find(function (d) { return d.name === dat.meta.name && d.version === dat.meta.version; });
-    if (same) this.remove(same.id, true);
-    this.data.set(dat.meta.id, dat);
-    this.list.push(dat.meta);
-    this.index(dat);
-    return same;
-  },
-  index: function (dat) {
-    var self = this;
-    dat.games.forEach(function (g) {
+  data: new Map(),  // id -> size -> [{dat, game, rom}]
+  // Construct each index privately. Readers see the old catalog until the swap.
+  add: async function (dat, canceled, restoring) {
+    var index = new Map(), deadline = performance.now() + 7;
+    for (var i = 0; i < dat.games.length; i++) {
+      if (!(i % 128) && performance.now() >= deadline) {
+        await yieldMain();
+        if (canceled && canceled()) return;
+        deadline = performance.now() + 7;
+      }
+      var g = dat.games[i];
       g.roms.forEach(function (r) {
-        var l = self.bySize.get(r.size);
-        if (!l) self.bySize.set(r.size, l = []);
+        var l = index.get(r.size);
+        if (!l) index.set(r.size, l = []);
         l.push({ dat: dat.meta, game: g, rom: r });
       });
-    });
+    }
+    var same = this.list.find(function (d) { return d.name === dat.meta.name && d.version === dat.meta.version; });
+    if (same && restoring) return;
+    if (same) this.remove(same.id);
+    this.data.set(dat.meta.id, index);
+    this.list.push(dat.meta);
+    return same;
   },
-  remove: function (id, quiet) {
+  remove: function (id) {
     this.data.delete(id);
     this.list = this.list.filter(function (d) { return d.id !== id; });
-    this.bySize = new Map();
-    var self = this;
-    this.data.forEach(function (d) { self.index(d); });
   },
-  size: function (n) { return this.bySize.get(n) || []; }
+  size: function (n) {
+    var hits = [];
+    this.data.forEach(function (index) {
+      var rows = index.get(n);
+      if (rows) hits = hits.concat(rows);
+    });
+    return hits;
+  }
 };
 function datCrc(v) { return ('00000000' + String(v || '').trim().replace(/^0x/i, '')).slice(-8).toUpperCase(); }
 // a DAT file's text: {meta, games} or null if it isn't one
-function parseDat(text) {
+async function parseDat(text, canceled) {
+  var deadline = performance.now() + 7;
   var head = text.slice(0, 65536), games = [], meta = { name: '', description: '', version: '' };
   if (/<datafile[\s>]/.test(head)) {
-    var doc = new DOMParser().parseFromString(text, 'application/xml');
-    if (doc.getElementsByTagName('parsererror').length) return null;
-    var hd = doc.getElementsByTagName('header')[0], hv = function (t) { var n = hd && hd.getElementsByTagName(t)[0]; return n ? n.textContent.trim() : ''; };
-    meta.name = hv('name'); meta.description = hv('description'); meta.version = hv('version');
-    var root = doc.documentElement, nodes = root.children;
-    for (var i = 0; i < nodes.length; i++) {
-      var g = nodes[i];
-      if (g.tagName !== 'game' && g.tagName !== 'machine') continue;
-      var roms = [], rl = g.getElementsByTagName('rom');
-      for (var j = 0; j < rl.length; j++) {
-        var r = rl[j], size = r.getAttribute('size'), crc = r.getAttribute('crc');
-        if (size && crc) roms.push({ name: r.getAttribute('name') || '', size: +size, crc: datCrc(crc) });
+    // Split ordinary flat Logiqx lists at complete game boundaries. Leave XML
+    // with namespaces, comments, CDATA or internal declarations to the full parser.
+    var split = text.length > 131072 && /<datafile>/.test(head) &&
+      !/<![^D]|<!DOCTYPE[^>]*\[|xmlns|<\?[^x]/.test(text);
+    var offset = 0;
+    do {
+      var end = split ? text.indexOf('</game>', offset + 65536) : -1;
+      if (end < 0) split = false;
+      var chunk = (offset ? '<datafile>' : '') +
+        (split ? text.slice(offset, end + 7) + '</datafile>' : text.slice(offset));
+      offset = end + 7;
+      var doc = new DOMParser().parseFromString(chunk, 'application/xml');
+      if (doc.getElementsByTagName('parsererror').length) return null;
+      var hd = doc.getElementsByTagName('header')[0], hv = function (t) { var n = hd && hd.getElementsByTagName(t)[0]; return n ? n.textContent.trim() : ''; };
+      if (hd) { meta.name = hv('name'); meta.description = hv('description'); meta.version = hv('version'); }
+      var root = doc.documentElement, nodes = root.children;
+      for (var i = 0; i < nodes.length; i++) {
+        if (!(i % 128) && performance.now() >= deadline) {
+          await yieldMain();
+          if (canceled()) return null;
+          deadline = performance.now() + 7;
+        }
+        var g = nodes[i];
+        if (g.tagName !== 'game' && g.tagName !== 'machine') continue;
+        var roms = [], rl = g.getElementsByTagName('rom');
+        for (var j = 0; j < rl.length; j++) {
+          var r = rl[j], size = r.getAttribute('size'), crc = r.getAttribute('crc');
+          if (size && crc) roms.push({ name: r.getAttribute('name') || '', size: +size, crc: datCrc(crc) });
+        }
+        if (roms.length) games.push({ name: g.getAttribute('name') || '', roms: roms });
       }
-      if (roms.length) games.push({ name: g.getAttribute('name') || '', roms: roms });
-    }
+      if (split) {
+        await yieldMain();
+        if (canceled()) return null;
+        deadline = performance.now() + 7;
+      }
+    } while (split);
   } else if (/^\s*clrmamepro\s*\(/m.test(head)) {
     // clrmamepro's format: key value pairs in nested parentheses, strings in double quotes;
     // skip # and // comments outside quotes, unescape \" and \\, and recognize unary flags
     var UNARY = { baddump: 1, nodump: 1, verified: 1, good: 1 };
     var lines = text.split(/\r?\n/), cleanLines = [];
     for (var li = 0; li < lines.length; li++) {
+      if (performance.now() >= deadline) {
+        await yieldMain();
+        if (canceled()) return null;
+        deadline = performance.now() + 7;
+      }
       var ln = lines[li], inQ = false, esc = false, cut = ln.length;
       for (var ci = 0; ci < ln.length; ci++) {
         var ch = ln[ci];
@@ -1519,6 +1559,11 @@ function parseDat(text) {
     var src = cleanLines.join('\n');
     var re = /"((?:[^"\\]|\\.)*)"|([()])|([^\s()"]+)/g, m, stack = [], cur = null, key = null;
     while ((m = re.exec(src))) {
+      if (performance.now() >= deadline) {
+        await yieldMain();
+        if (canceled()) return null;
+        deadline = performance.now() + 7;
+      }
       var quoted = m[1] != null;
       var tok = quoted ? m[1].replace(/\\(.)/g, '$1') : m[2] || m[3];
       if (!quoted && m[2] === '(') {
