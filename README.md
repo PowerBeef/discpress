@@ -246,6 +246,8 @@ For engine changes, use the pinned **Emscripten 6.0.10** toolchain, Python 3 and
 
 Follow the [test setup](tests/README.md) to install Playwright, generate synthetic fixtures and build both native references. Run `npm --prefix tests run smoke` for the dev page or `npm --prefix tests run verify` for the assembled file.
 
+On a Mac, use [XCUITest on a physical iPhone or iPad](tests/ios/README.md) with `npm --prefix tests run test:ios`. A temporary app loads the same offline HTML and checks synthetic conversions against native chdman.
+
 The [release workflow](.github/workflows/release.yml) publishes the same HTML as the offline download and the [Pages site](web/README.md). To compare the live files and their published checksums, run `./scripts/check-release.sh latest`.
 
 </details>

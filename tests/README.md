@@ -2,7 +2,8 @@
 
 End-to-end UI tests and conversion benchmarks that drive the real single-file app
 (`dist/discpress.html`, or a page freshly assembled from `app/`) in headless Chromium
-with [Playwright](https://playwright.dev). Nothing here is part of the app.
+with [Playwright](https://playwright.dev). For physical iPhones and iPads, the default is
+[XCUITest with a temporary WKWebView host](ios/README.md). Nothing here is part of the app.
 
 ## Setup
 
@@ -29,7 +30,7 @@ See the [environment setup guide](../.agents/skills/discpress-env-setup/SKILL.md
 Emscripten, and setup diagnostics.
 
 In Codex, the [local environment](../.codex/environments/environment.toml) provides
-**Check environment**, **Preview**, **Smoke test** and **Verify dist**. New worktree setup assembles
+**Check environment**, **Preview**, **Smoke test**, **Verify dist** and **Test physical iPhone or iPad**. New worktree setup assembles
 the dev page offline. Test dependencies and native builds are separate steps.
 
 ## Running
@@ -42,6 +43,7 @@ Playwright runs in the same checkout because they share reports and temporary fi
 | `npm run preview` | assemble and serve the dev page on port 4174 |
 | `npm run smoke` | run `smoke.spec.js` on the freshly assembled dev page, including file URL and emulated phones |
 | `npm run verify` | check dist, engine diff (if upstream sources exist), licenses and the full suite on dist with both native builds required and focused tests forbidden |
+| `npm run test:ios` | [physical iPhone or iPad](ios/README.md) on a Mac with Xcode and XcodeGen. Run CD, DVD recovery and mixed queue tests, compare native hashes and remove the test apps |
 | `npm run fixtures` | generate synthetic test discs into `.cache/fixtures/` (uses repo-local `.venv/` when present; pass `-- --bench` or `-- --force` as needed) |
 | `npm run native` | build the engine's native `chdman` reference (`build/chdman-native`) |
 | `npm run dev-page` | extract wasm from `dist/discpress.html` if stale and assemble `build/discpress-dev.html` |

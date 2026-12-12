@@ -41,7 +41,7 @@ Each release ships that one file twice, byte for byte: as the GitHub Release dow
 
 Start with `git status -sb`. Keep existing work intact. Inspect source files and targeted diffs instead of reading generated HTML, base64 data or the entire MAME patch into context. Use `git diff --stat` and the artifact checks for generated files.
 
-Run these commands from the repository root. The first four correspond to the actions in `.codex/environments/environment.toml`. Worktree setup only assembles an ignored dev page from the committed wasm. The optional `.codex/hooks.json` startup check reports missing local files. Both work without installing packages or fetching anything.
+Run these commands from the repository root. The first five correspond to the actions in `.codex/environments/environment.toml`. Worktree setup only assembles an ignored dev page from the committed wasm. The optional `.codex/hooks.json` startup check reports missing local files. Both work without installing packages or fetching anything.
 
 | Task | Command |
 |---|---|
@@ -49,6 +49,7 @@ Run these commands from the repository root. The first four correspond to the ac
 | Preview the current UI at `http://127.0.0.1:4174/` | `npm --prefix tests run preview` |
 | Smoke test the dev page across desktop, file URL and emulated phones | `npm --prefix tests run smoke` |
 | Verify dist, licenses and the full Playwright suite with both native references | `npm --prefix tests run verify` |
+| Run physical iPhone or iPad tests with XCUITest | `npm --prefix tests run test:ios` |
 | Reassemble the dev page after edits, then reload | `npm --prefix tests run dev-page` |
 | Target a dev test | `npm --prefix tests run test:dev -- ui/convert.spec.js -g ps2 --project=desktop` |
 | Benchmark a dev change | `npm --prefix tests run bench:dev -- --quick --compare latest` |
@@ -57,6 +58,7 @@ Run these commands from the repository root. The first four correspond to the ac
 | Rebuild wasm after engine changes | `source ~/emsdk/emsdk_env.sh && ./build.sh`, then `./scripts/check-dist.sh` |
 
 - **Browser.** Use the in-app browser for interactive checks. Keep Playwright on its own port (4173 by default) for conversions, offline assertions, screenshots and traces. See `tests/AGENTS.md` for test selection. Report the page and projects exercised, skips, and any missing references.
+- **Physical iOS and iPadOS.** Default to [XCUITest on the paired device](tests/ios/README.md). Bundle the exact `dist/discpress.html` in the temporary signed WKWebView host. Use synthetic inputs, compare against native chdman and verify removal of the host and runner. Use Safari separately for Safari-specific behavior. Keep the hardware run separate from Playwright emulation, standard verification and CI.
 - **GitHub.** Use the GitHub plugin for PRs, checks, job logs and artifacts. Match runs to the exact commit and trigger event. Keep release operations in `discpress-release`. No separate hosting service is needed.
 - **Fresh checkout.** Use `discpress-env-setup` for missing prerequisites. Keep build products, virtual environments and test caches local to each checkout. A dev page reuses existing wasm and cannot validate C++ changes until rebuilt.
 

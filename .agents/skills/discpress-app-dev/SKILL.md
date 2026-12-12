@@ -48,3 +48,9 @@ python3 scripts/assemble.py
 ```
 
 Use `npm --prefix tests run verify` for full local verification with both native references. Commit `dist/discpress.html` alongside the corresponding `app/`, `db/` or `VERSION` changes.
+
+## Physical iOS and iPadOS
+
+For on-device tests, default to the [XCUITest workflow](../../../tests/ios/README.md). Use the paired physical device when available. After assembling and verifying dist, run `npm --prefix tests run test:ios`. The temporary signed WKWebView host runs the exact offline HTML with synthetic discs. Check both native comparisons, relaunch recovery, queue screenshots, and removal of the host and runner. Keep the local signing team and device selection out of tracked files.
+
+Use `npm --prefix tests run test:ios -- --build-only` to check the harness on a Mac without a device. Report that separately from a physical test. Safari Web Inspector is unnecessary for the default method. Test Safari, installed web apps and system sharing separately for those specific behaviors.

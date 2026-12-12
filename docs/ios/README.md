@@ -7,6 +7,10 @@ Originally researched 2026-09-28 (iOS 26/27, Safari 27.0); **living status updat
 - [hosting.md](hosting.md): serving Discpress over https (GitHub Pages and others) and as a home-screen web app.
 - [apps-and-native.md](apps-and-native.md): HTML viewer apps, a-Shell, a native wrapper app, a native chdman.
 
+## Testing on a physical device
+
+The default is [XCUITest with the bundled offline page](../../tests/ios/README.md). Run `npm --prefix tests run test:ios` from the repository root on a Mac. The temporary WKWebView host exercises real iOS WebKit, conversion, private storage and downloads. Use Safari or the installed web app separately for browser-specific and Home Screen behavior. The test host is never distributed.
+
 ## What happened
 
 A user converted Crisis Core (PSP, a 1.6 GB `.iso`) on an iPhone in Sitecase, an App Store app that shows local HTML files in a web view. The page reported "Large files OK" (it has private disk storage there), identified the game by its checksum and made a 1.03 GB CHD in 1 min 42 s. Then the result could not leave the app:

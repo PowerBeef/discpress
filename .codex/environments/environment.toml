@@ -24,3 +24,8 @@ command = "npm --prefix tests run smoke"
 name = "Verify dist"
 icon = "test"
 command = "npm --prefix tests run verify"
+
+[[actions]]
+name = "Test physical iPhone or iPad"
+icon = "test"
+command = "npm --prefix tests run test:ios"

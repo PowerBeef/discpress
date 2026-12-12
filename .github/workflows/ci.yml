@@ -82,8 +82,8 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           if [ '${{ steps.pwcache.outputs.cache-hit }}' = 'true' ]; then npx playwright install-deps chromium; else npx playwright install --with-deps chromium; fi
-      - name: Benchmark comparison checks
-        run: node --test tests/bench/checks.test.js
+      - name: Benchmark and iOS runner unit tests (no device)
+        run: node --test tests/bench/checks.test.js tests/ios/validation.test.js
       - name: Synthetic test discs
         run: python3 tests/fixtures/make_fixtures.py
       - name: UI tests

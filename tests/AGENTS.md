@@ -24,6 +24,12 @@ Run npm commands from `tests/`, or use `npm --prefix tests` from the root. See `
 
 Inspect layout images in `.cache/screens/<size>/<theme>-<screen>.png`. Phone projects emulate devices using Chromium. With WebKit installed, run `EXTRA_BROWSERS=1 npm run test:dev -- ui/smoke.spec.js --project=webkit --project=iphone-webkit` for a second engine. Hardware-specific iOS behavior still needs a real device.
 
+### Physical iOS and iPadOS
+
+Use `npm run test:ios` by default for on-device tests. Follow [the device guide](ios/README.md). With the paired device available for automation, run the temporary XCUITest host against a fresh, checked `dist/discpress.html`. Wireless pairing is supported. There is no Safari Web Inspector prerequisite. Keep signing configuration and test evidence local. Report the device, OS, HTML hash, native comparisons, recovery and cleanup status. A Mac-only build, simulator or Playwright run cannot satisfy a request for physical validation.
+
+Keep WKWebView findings separate from Safari, Home Screen and system picker or share-sheet results. Use the appropriate surface when that is what needs testing.
+
 Use `npm run bench:dev -- --quick --compare latest` when there is a comparable baseline. Keep timing runs separate from other CPU-heavy tests.
 
 ## Correctness & Oracle Rules
