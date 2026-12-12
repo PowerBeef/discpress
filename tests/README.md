@@ -173,3 +173,16 @@ with the page's own clock) and the same work with native chdman. Options:
 Each run writes `.cache/bench/<time>-<label>.json` and `.md`: seconds (median), throughput,
 compression ratio, peak memory of the browser, time relative to native chdman, change against a
 previous run, and whether the output was byte-identical to native chdman.
+
+## Interaction benchmark
+
+From the project root, generate the synthetic inputs and measure the committed page.
+
+```sh
+npm --prefix tests run fixtures -- --bench --cd-mb 64 --dvd-mb 128
+npm --prefix tests run bench:ui -- 3
+```
+
+The argument is the repeat count. Run this separately from the conversion benchmarks on an idle machine. Use the same fixture sizes and browser version for comparisons. The default loopback port is 4187. Set `PORT` or `DISCPRESS_HTML` to change the server port or page. The fixture and test cache must share a filesystem for temporary hard links.
+
+Each run writes a new `.cache/interactions-*/measurements.jsonl` with page and fixture hashes, CPU, browser version and individual observations in milliseconds. The queue test records the first mutation, identity labels, element count, summary rewrites, long tasks and frame gaps. Target dispatch and two-frame measurements are synthetic. The narrow layout runs in Chromium with 4× CPU throttling. It does not measure iOS hardware. Conversion samples cover cold and cached profiles, including a separate calibration if the short desktop path skipped it. The same-tab sample reruns the cached job using the same source, verifies the output and waits for a successful browser download. Worker sizes are reported wasm heap sizes on return. Process RSS is measured separately by the conversion benchmark. No measurements leave the test browser and local harness.
