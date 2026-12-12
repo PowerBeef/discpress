@@ -36,6 +36,16 @@ test('a completed worker whose final message was lost leaves a usable checkpoint
   if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
 });
 
+test('a short Advanced conversion also skips calibration', async ({ app, page }) => {
+  await app.open({ tuned: false });
+  await page.click('.tab[data-tab=cli]');
+  await app.add(['twine.cue', 'twine.bin'], { via: '#cliAdd' });
+  await expect(page.locator('#cliPreview')).toContainText('createcd');
+  await page.click('#cliRun');
+  await expect(page.locator('#cliConsole')).toContainText('[exit code 0]');
+  expect(await page.evaluate(() => localStorage.getItem('chdman-web-tuning'))).toBeNull();
+});
+
 test('a narrow queue links to the current target through Settings', async ({ app, page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await app.open();
@@ -49,4 +59,23 @@ test('a narrow queue links to the current target through Settings', async ({ app
   await page.click('#settingsClose');
   await expect(button).toContainText('Fast');
   await expect(app.job('agent').locator('code.cmd')).toContainText('--codecplan');
+});
+
+test('automatic calibration considers the total size of the ready batch', async ({ app, page }) => {
+  await app.open({ tuned: false });
+  // Six distinct browser Files over a single immutable synthetic ISO exceed 128 MiB.
+  await page.evaluate(() => {
+    document.addEventListener('change', function duplicate(e) {
+      if (e.target.type !== 'file') return;
+      document.removeEventListener('change', duplicate, true);
+      const input = e.target.files[0], transfer = new DataTransfer();
+      for (let i = 0; i < 6; i++) transfer.items.add(new File([input], 'Batch' + i + '.iso'));
+      e.target.files = transfer.files;
+    }, true);
+  });
+  await app.add(['agent.iso']);
+  await expect(app.jobs()).toHaveCount(6);
+  await page.click('#startAll');
+  await expect(app.jobs().first().locator('.ptext')).toContainText('Measuring this device');
+  await expect(page.locator('.job[data-state=queued]')).toHaveCount(5);
 });

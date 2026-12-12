@@ -42,6 +42,8 @@
 
 In batches of three or more, **Options** expands a compact game row. Use the missing-file shortcut to find an incomplete game. The batch summary counts games waiting to be saved separately from finished games.
 
+With automatic threads, desktop batches up to 128 MiB can start without a speed test. Larger batches and mobile devices use a speed test when needed. A saved measurement or a manual thread count takes precedence.
+
 > **Upgrading to [v2.0.2](https://github.com/PowerBeef/discpress/releases/tag/v2.0.2)?** Download a fresh copy if you use Discpress offline. Restart unfinished jobs from older versions with the original files. Before resuming, Discpress now checks every source file and the conversion settings.
 
 <p align="center">

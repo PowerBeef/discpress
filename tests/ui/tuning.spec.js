@@ -5,7 +5,22 @@ import { info, nativeChdman, reference, sameVersion, sha1File } from '../support
 
 const tuning = page => page.evaluate(() => JSON.parse(localStorage.getItem('chdman-web-tuning') || 'null'));
 
-test('the first conversion measures the device once, then uses the result', async ({ app, page }) => {
+test('short desktop conversions skip calibration without caching a guess', async ({ app, page }) => {
+  await app.open({ tuned: false });
+  await app.add(fixture('ps2-dvd').add);
+  const card = app.jobs().first();
+  await app.settled(card);
+  await app.run(card);
+  expect(await tuning(page)).toBeNull();
+  const [out] = await app.downloads(card);
+  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+});
+
+test('a touch device measures once and reuses the result', async ({ app, page }) => {
+  await page.addInitScript(() => {
+    const match = window.matchMedia.bind(window);
+    window.matchMedia = query => query === '(pointer: coarse)' ? { matches: true } : match(query);
+  });
   await app.open({ tuned: false });
   await expect(page.locator('#chipThreads')).toHaveText(/^Auto · /);
   expect(await tuning(page)).toBeNull();

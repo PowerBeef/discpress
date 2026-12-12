@@ -5206,7 +5206,16 @@ function readHelpers() {
   var nt = threadCount();
   return nt > 1 ? Math.max(1, Math.min(nt, cores - 1)) : 0;
 }
-// before a compressing job in automatic mode: measure the device once
+// A short desktop job can finish sooner than a full calibration. Never persist a guess.
+function needsCalibration(bytes) {
+  return settings.threads === 'auto' && !Tuning.result &&
+    (isMobile || !(bytes > 0 && bytes <= 128 * 1048576));
+}
+function queuedImageBytes(job) {
+  return queue.reduce(function (sum, j) {
+    return j.kind === 'create' && j.disc !== 'ld' && j.opts.preset !== 'none' ? sum + jobImageBytes(j) : sum;
+  }, jobImageBytes(job));
+}
 async function ensureTuned(report) {
   if (settings.threads !== 'auto' || Tuning.result) return;
   try {
@@ -11186,8 +11195,8 @@ async function runJobNow(job) {
     if (await stopped(Tuning.running.catch(function () {}))) return;
     if (job.state !== 'running') return;
   }
-  // automatic thread count: measure this device once, before its first compression
-  if (job.kind === 'create' && job.opts.preset !== 'none' && job.disc !== 'ld' && settings.threads === 'auto' && !Tuning.result) {
+  // Measure once for substantial compression workloads.
+  if (job.kind === 'create' && job.opts.preset !== 'none' && job.disc !== 'ld' && settings.threads === 'auto' && !Tuning.result && needsCalibration(queuedImageBytes(job))) {
     setProgress(job, null, 'Measuring this device\u2019s speed (only once)\u2026');
     if (await stopped(ensureTuned(function (n, rate) {
       if (!job.aborted) setProgress(job, null, 'Measuring this device\u2019s speed (only once)\u2026', [plural(n, 'thread') + ': ' + rate.toFixed(1) + ' MB/s']);
@@ -12892,7 +12901,7 @@ async function cliRun() {
     var ci = args.indexOf('-c');
     if (ci < 0) ci = args.indexOf('--compression');
     var comp = ci >= 0 ? args[ci + 1] : '';
-    if (Tuning.running || (isCreate && comp !== 'none' && settings.threads === 'auto' && !Tuning.result)) {
+    if (Tuning.running || (isCreate && comp !== 'none' && needsCalibration(inputs.reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0)))) {
       ptext.textContent = 'Measuring this device\u2019s speed (only once)\u2026';
       await Promise.race([(Tuning.running ? Tuning.running.catch(function () {}) : ensureTuned()), cliAborted]);
       if (cli.canceled) { var ce1 = new Error('Canceled'); ce1.canceled = true; throw ce1; }
@@ -13658,7 +13667,8 @@ function updateChips() {
   if (ti) {
     ti.textContent = !auto ? '' : Tuning.result
       ? 'Measured on this device: ' + plural(Tuning.result.threads, 'thread') + ' (about ' + Tuning.result.rate.toFixed(1) + ' MB/s of test data).'
-      : 'Discpress measures this device the first time it creates a CHD (a few seconds, once).';
+      : isMobile ? 'Discpress measures this device before its first compression.'
+      : 'Up to 128 MiB, start immediately with ' + plural(nt, 'thread') + '. Larger batches measure this device once. You can measure now.';
     rr.hidden = !auto;
   }
   if (settings.storage === 'folder') setChip('chipStore', outDir ? 'Saving to \u201c' + outDir.name + '\u201d' : savedOutDir ? 'Folder \u201c' + savedOutDir.name + '\u201d (reconnect)' : 'Output folder not chosen', outDir ? 'ok' : 'warn');
