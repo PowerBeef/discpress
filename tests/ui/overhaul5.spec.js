@@ -70,7 +70,10 @@ test('Target Environment selector switches profiles cleanly across PS2, Saturn, 
     'homebrew.iso'
   ]);
   const ps2 = app.job('agent'), sat = app.job('albert odyssey'), dc = app.job('aerowings'), pc = app.job('homebrew');
-  for (const c of [ps2, sat, dc, pc]) await app.settled(c);
+  for (const c of [ps2, sat, dc, pc]) {
+    await app.settled(c);
+    if (await c.locator('.row-options').isVisible()) await c.locator('.row-options').click();
+  }
 
   // Universal default
   await expect(page.locator('#targetSelect')).toHaveValue('universal');

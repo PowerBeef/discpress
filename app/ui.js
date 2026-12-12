@@ -2632,14 +2632,28 @@ async function addEntriesNow(entries) {
 
   // a PS1 disc's LibCrypt data (.sbi) goes next to its CHD, named after it: emulators look for
   // it by name (DuckStation, Beetle PSX, SwanStation, PCSX ReARMed, MiSTer)
+  updateTabCount();
   var made = new Set(created), freshSet = new Set(fresh);
   pairLooseSbi(created.concat(jobs), made, freshSet, ignored);
-  created.forEach(function (job) {
-    if (job.kind === 'create' && !job.missing.length) finalizeCreateJob(job);
-    renderJob(job, true);
-    if (job.kind === 'chd') probeChd(job);
-    else scheduleIdentify(job);
-  });
+  // Pair files before exposing any row. A bulk action can only claim rows
+  // already attached and scheduled, never a half-initialized job.
+  var deadline = performance.now() + 7;
+  var reading = el('div', { class: 'small muted', role: 'status' });
+  try {
+    for (var ri = 0; ri < created.length; ri++) {
+      var row = created[ri];
+      if (row.kind === 'create' && !row.missing.length) finalizeCreateJob(row);
+      if (row.kind !== 'chd') scheduleIdentify(row);
+      renderJob(row, true);
+      if (row.kind === 'chd') probeChd(row);
+      if (ri + 1 < created.length && performance.now() >= deadline) {
+        reading.textContent = 'Reading ' + (ri + 1) + ' of ' + created.length + '…';
+        if (!reading.parentNode) $('#jobs').before(reading);
+        await yieldMain();
+        deadline = performance.now() + 7;
+      }
+    }
+  } finally { reading.remove(); }
   // (the new ones were drawn just now)
   jobs.forEach(function (job) { if (job.el && !made.has(job)) refreshJob(job); });
   linkParents();
@@ -3320,7 +3334,13 @@ function renderJob(job, append) {
   var h3 = el('h3');
   var sub = el('p', { class: 'sub' });
   var rm = el('button', { class: 'icon-btn', 'aria-label': 'Remove ' + job.title, title: 'Remove', onclick: function () { removeJob(job); } }, icon('i-x'));
-  card.append(el('div', { class: 'job-head' }, badge, el('div', { class: 'job-title' }, h3, sub), rm));
+  var expand = el('button', { class: 'btn sm row-options', hidden: true, onclick: function () {
+    job.expanded = !job.expanded;
+    job.ui.optsOpen = job.expanded;
+    job.ui.disclosure = null;
+    refreshJob(job, true);
+  } }, 'Options');
+  card.append(el('div', { class: 'job-head' }, badge, el('div', { class: 'job-title' }, h3, sub), expand, rm));
   var body = el('div', { class: 'job-body' });
   var controls = el('div', { class: 'controls', style: 'display:grid;gap:12px' });
   var notes = el('div', { style: 'display:grid;gap:8px' });
@@ -3333,7 +3353,7 @@ function renderJob(job, append) {
   body.append(notes, controls, prog, result, log);
   var foot = el('div', { class: 'job-foot' });
   card.append(body, foot);
-  job.ui = { badge: badge, h3: h3, sub: sub, rm: rm, controls: controls, notes: notes, prog: prog, bar: prog.querySelector('i'), ptext: prog.querySelector('.ptext'), result: result, logPre: logPre, cmd: cmd, foot: foot, log: log };
+  job.ui = { expand: expand, body: body, badge: badge, h3: h3, sub: sub, rm: rm, controls: controls, notes: notes, prog: prog, bar: prog.querySelector('i'), ptext: prog.querySelector('.ptext'), result: result, logPre: logPre, cmd: cmd, foot: foot, log: log };
   if (append) jobsBox.appendChild(card);
   refreshJob(job, true);
 }
@@ -3370,15 +3390,49 @@ function refreshJob(job, full) {
   }
   ui.said = job.state;
   var busy = job.state === 'running' || job.state === 'queued';
-  if (full) renderControls(job);
+  // The browser queues toggle events. A change can rebuild the panel first.
+  if (ui.disclosure) ui.optsOpen = ui.disclosure.open;
+  // Keep warnings, identification, state and actions mounted. Only the editor
+  // and log are lazy. Never collapse a user-edited or ambiguous conversion.
+  var simple = jobs.length >= 3 && job.kind === 'create' && (job.state === 'ready' || job.state === 'queued') &&
+    !job.resumeFrom && !job.invalid && !job.sbi && !job.sbiDetached && !job.subNote && !job.subFile &&
+    !job.fromMds && !job.fromCdi && !iosHomeApp && !job.opts.outFmt &&
+    (!job.choices || job.choices.length < 2 || job.discBySystem || job.identState === 'pending' || job.identState === 'running') &&
+    !job.presetEdited && !job.discEdited && !job.outEdited && !job.hunkEdited && !job.outFmtEdited &&
+    job.opts.preset !== 'mister' && (!ui.optsOpen || job.expanded) && !ui.log.open && !ui.body.contains(document.activeElement);
+  var compact = simple && !job.expanded;
+  ui.expand.hidden = !simple;
+  ui.expand.textContent = compact ? 'Options' : 'Collapse';
+  ui.expand.setAttribute('aria-expanded', String(!compact));
+  ui.expand.setAttribute('aria-label', (compact ? 'Show options for ' : 'Collapse options for ') + (game || job.title));
+  job.el.classList.toggle('compact-job', compact);
+  if (compact) {
+    ui.controls.remove();
+    ui.log.remove();
+    ui.result.remove();
+    ui.prog.remove();
+    renderNotes(job);
+    renderFoot(job);
+    ui.compact = true;
+    return;
+  }
+  if (ui.compact) {
+    ui.body.append(ui.controls, ui.prog, ui.result, ui.log);
+    ui.compact = false;
+    full = true;
+  }
+  var preview = null;
+  if (job.state !== 'probing' && job.state !== 'blocked' && !job.invalid) {
+    try { preview = buildJob(job); } catch (e) { /* incomplete input */ }
+  }
+  if (full) renderControls(job, preview);
   else $$('input,select,button', ui.controls).forEach(function (x) { x.disabled = busy; });
   renderNotes(job);
-  ui.cmd.textContent = job.state === 'probing' || job.state === 'blocked' || job.invalid ? '' : safeCmd(job);
+  ui.cmd.textContent = preview ? preview.cmdline : '';
   ui.prog.hidden = !(job.state === 'running' || job.state === 'queued');
   if (job.state === 'queued') setProgress(job, null, 'Waiting in queue…');
   renderResult(job);
   renderFoot(job);
-  updateTabCount();
 }
 function safeCmd(job) {
   try { return buildJob(job).cmdline; } catch (e) { return ''; }
@@ -3473,7 +3527,7 @@ function textField(label, value, onchange, opts) {
   return el('label', { class: 'field' + (opts.wide ? ' wide' : '') }, el('span', null, label), i, hint);
 }
 
-function renderControls(job) {
+function renderControls(job, preview) {
   var ui = job.ui, box = ui.controls, o = job.opts;
   var busy = job.state === 'running' || job.state === 'queued';
   preserveFocus(box, function () {
@@ -3484,8 +3538,7 @@ function renderControls(job) {
 
     if (job.kind === 'create') {
       if (!job.resumeFrom && job.state === 'ready') {
-        var eligible = false;
-        try { eligible = !!canCheckpoint(job, buildJob(job)); } catch (e) { /* incomplete input */ }
+        var eligible = preview && canCheckpoint(job, preview);
         box.append(el('div', { class: 'small muted recovery-mode' }, eligible
           ? 'Recovery available after the first checkpoint. Keep all original files unchanged.'
           : 'This output cannot resume after a reload. Keep this page open.'));
@@ -3588,7 +3641,7 @@ function renderControls(job) {
       fields.append(textField('Output name', o.out, function (v) { o.out = v; job.outEdited = true; soft(); }, { hint: function () { return 'Saved as ' + outBase(job) + outSuffix; }, disabled: busy, wide: true }));
       var det = el('details', { class: 'opts' }, el('summary', null, 'Options'), fields);
       if (job.ui.optsOpen) det.open = true;
-      det.addEventListener('toggle', function () { job.ui.optsOpen = det.open; });
+      job.ui.disclosure = det;
       box.append(det);
       if (job.sbiDetached && !job.sbi) box.append(el('p', { class: 'small muted sbi-note', style: 'margin:0' }, job.sbiDetached + ' isn\u2019t saved with this CHD: it holds LibCrypt data for PlayStation discs, and this is a ' + sysName(job.ident.sys) + ' disc.'));
       if (job.sbi) box.append(el('p', { class: 'small muted sbi-note', style: 'margin:0' }, job.sbi.fromSub
@@ -4013,7 +4066,7 @@ function outputRow(job, out) {
   btns.append(saveButton([out], function () { saveOutput(job, out); }));
   var tooBig = useShareSheet && !viaShare([out]);
   var host = HOSTED_URL.replace(/^https:\/\//, '');
-  var note = out.downloaded ? ' · downloaded' : !tooBig ? '' : iosWebView ? ' · too large for the share sheet; if this app can\u2019t download it, use Discpress online in Safari: ' + host
+  var note = out.savedTo ? ' · ' + out.savedTo : out.downloadStartedAt ? ' · Download started' : out.downloaded ? ' · Shared' : !tooBig ? '' : iosWebView ? ' · too large for the share sheet; if this app can\u2019t download it, use Discpress online in Safari: ' + host
     : iosHomeApp ? ' · too large for the share sheet, so it downloads; if nothing happens, open ' + host + ' in Safari itself' : ' · too large for the share sheet, so it downloads';
   return el('div', { class: 'out' }, el('div', { class: 'nm' }, out.name, el('small', null, fmtBytes(out.size) + note)), btns);
 }
@@ -4022,6 +4075,8 @@ function renderFoot(job) {
   var f = job.ui.foot;
   f.replaceChildren();
   var st = { ready: ['', 'Ready'], blocked: ['warn', 'Waiting for files'], probing: ['run', 'Reading…'], queued: ['run', 'Queued'], running: ['run', 'Working…'], done: ['ok', 'Finished'], error: ['err', 'Failed'], canceled: ['warn', 'Canceled'] }[job.state];
+  if (unsaved(job)) st = ['ok', 'Ready to save'];
+  else if (job.state === 'done' && job.outputs.length && job.outputs.every(function (o) { return o.kind === 'disk' || o.savedTo === 'Saved to folder'; })) st = ['ok', 'Saved to folder'];
   if (job.invalid) st = ['err', 'Can\u2019t convert'];
   f.append(el('span', { class: 'state' }, el('span', { class: 'dot ' + st[0] }), st[1]));
   if (job.state === 'ready') {
@@ -4059,6 +4114,7 @@ function renderFoot(job) {
 function setProgress(job, pct, text, extra) {
   var ui = job.ui;
   if (!ui) return;
+  if (job === current) $('#dockBar i').style.width = (pct || 0) + '%';
   var barBox = ui.bar.parentNode;
   if (pct == null) { barBox.classList.add('indet'); ui.bar.style.width = ''; barBox.removeAttribute('aria-valuenow'); }
   else {
@@ -4147,15 +4203,18 @@ async function enqueueChecked(job) {
   if (!(await ensureFolder())) { toast('Choose an output folder first (Settings).', 'err'); return; }
   enqueue(job);
 }
-function enqueue(job, approval) {
-  if (job.state !== 'ready') return;
+function enqueue(job, approval, defer) {
+  if (job.state !== 'ready' || (!defer && jobs.indexOf(job) < 0)) return false;
   job.approval = approval || null;
   job.state = 'queued';
   job.errorText = '';
   queue.push(job);
-  refreshJob(job);
-  updateDock();
-  pump();
+  if (job.ui.compact && !job.ui.notes.querySelector('input, select, button')) {
+    job.el.setAttribute('data-state', job.state);
+    renderFoot(job);
+  } else refreshJob(job);
+  if (!defer) pump();
+  return true;
 }
 function showCollisionDialog(existingNames, folderName) {
   var dlg = $('#collisionDlg');
@@ -4195,7 +4254,7 @@ function folderNames(job, spec, base) {
 }
 async function startAll() {
   if (!(await ensureFolder())) { toast('Choose an output folder first (Settings).', 'err'); return; }
-  var ready = jobs.filter(function (j) { return j.state === 'ready'; });
+  var ready = jobs.filter(function (j) { return j.el && j.state === 'ready'; });
   if (!ready.length) { toast('Nothing ready to start.'); return; }
   // Pre-flight batch collision check when 2+ jobs write straight to a folder
   var skipSet = new Set(), approvals = new Map(), root = outDir;
@@ -4228,7 +4287,11 @@ async function startAll() {
     }
   }
   var n = 0;
-  ready.forEach(function (j) { if (!skipSet.has(j)) { enqueue(j, approvals.get(j)); n++; } });
+  var present = new Set(jobs);
+  ready.forEach(function (j) {
+    if (present.has(j) && !skipSet.has(j) && enqueue(j, approvals.get(j), true)) n++;
+  });
+  if (n) pump();
   if (skipSet.size) toast('Skipped ' + plural(skipSet.size, 'existing file') + '.');
   else if (!n) toast('Nothing ready to start.');
 }
@@ -4276,7 +4339,7 @@ function unsaved(job) {
   return job.state === 'done' && job.outputs.some(function (o) { return !o.downloaded && o.kind !== 'disk' && !o.input; });
 }
 // silent: don't ask; keepFiles: its files moved to another job, so they stay known (no re-adding them)
-function removeJob(job, silent, keepFiles) {
+function removeJob(job, silent, keepFiles, defer) {
   if (!silent && job.state === 'running' && !confirm('Stop and remove "' + job.title + '"?')) return;
   if (!silent && unsaved(job) && !confirm('Remove "' + job.title + '"? Its results haven\u2019t been saved and will be deleted.')) return;
   abortStart(job);
@@ -4334,6 +4397,8 @@ function removeJob(job, silent, keepFiles) {
     if (zips.size) Unzip.prune();
   }
   jobs.forEach(function (o) { if (o.parentJob === job) { o.parentJob = null; refreshJob(o); } });
+  if (defer) return;
+  if (jobs.length < 3) jobs.forEach(function (j) { if (j.ui && (j.ui.compact || !j.ui.expand.hidden)) refreshJob(j, true); });
   if (job.state === 'done') refreshDiscSets();
   renderChdAudit();
   updateDock();
@@ -4363,7 +4428,6 @@ async function pump() {
       document.title = 'Discpress';
       if (document.hidden) notifyDone();
     }
-    updateDock();
     pump();
   }
 }
@@ -4377,7 +4441,8 @@ async function runJobNow(job) {
   job.approval = null;
   job.state = 'running';
   job.aborted = false;
-  job.progressPct = null; // the dock's bar: not the last run's until this one reports
+  job.progressPct = null;
+  updateDock(); // the dock's bar: not the last run's until this one reports
   var aborted = new Promise(function (resolve) { job.abortResolve = resolve; });
   // wait for p, or until the job is canceled or removed; true when it was
   async function stopped(p) {
@@ -4647,7 +4712,6 @@ async function runJobNow(job) {
       if (isFinite(eta)) bits.push(fmtDur(eta) + ' left');
       setProgress(job, pct, phase + ' ' + pct.toFixed(1) + '%', bits);
       if (job === current) document.title = Math.floor(pct) + '% · ' + job.title + ' · Discpress';
-      updateDock();
     },
     onCkpt: function (m) {
       job.ckptPct = m.pct;
@@ -4666,7 +4730,6 @@ async function runJobNow(job) {
       hiddenAt = document.hidden ? phaseStart : 0;
       appendLog(job, 'Resumed from checkpoint at ' + m.pct.toFixed(1) + '% (hunk ' + m.nextHunk + ' of ' + m.hunkCount + ').');
       setProgress(job, m.pct, 'Resuming ' + m.pct.toFixed(1) + '%');
-      updateDock();
     },
     onProgress: function (t) {
       if (stalledProgress(t)) { if (!job.stalled) { job.stalled = true; job.run.cancel(); } return; }
@@ -4687,7 +4750,6 @@ async function runJobNow(job) {
       if (isFinite(eta)) bits.push(fmtDur(eta) + ' left');
       setProgress(job, pct, phase + ' ' + pct.toFixed(1) + '%', bits);
       if (job === current) document.title = Math.floor(pct) + '% · ' + job.title + ' · Discpress';
-      updateDock();
     },
     onNotice: function (m) {
       if (m.level !== 'debug') appendLog(job, m.message);
@@ -5474,10 +5536,15 @@ function renderEarlier() {
 /* ============================================================
    outputs: download / share / save to folder
    ============================================================ */
+var saveFrame = 0;
 function markSaved(job, out) {
   out.downloaded = true;
   if (out.kind === 'opfs' || out.kind === 'blob') Recovery.saved(job, out);
   syncUnloadGuard();
+  if (job.el && job.state === 'done') {
+    renderFoot(job);
+    if (!saveFrame) saveFrame = requestAnimationFrame(function () { saveFrame = 0; updateDock(); });
+  }
 }
 async function outputFile(job, out, raw) {
   if (out.savedHandle && typeof out.savedHandle.getFile === 'function') {
@@ -5515,6 +5582,7 @@ async function savePicked(job, out) {
   try {
     var f = await outputFile(job, out, true), w = await handle.createWritable();
     await f.stream().pipeTo(w);
+    out.savedTo = 'Saved to file';
     markSaved(job, out);
     tryFreeSavedOpfs(job, out, handle);
     toast('Saved \u201c' + handle.name + '\u201d.');
@@ -5678,6 +5746,7 @@ async function writeFolder(list) {
         w = await fh.createWritable();
         await f.stream().pipeTo(w);
         w = null;
+        out.savedTo = 'Saved to folder';
         markSaved(job, out);
         if (k === 0) saved.set(job, { rootDir: dir, dir: targetDir, segs: segs, name: out.name });
         tryFreeSavedOpfs(job, out, fh);
@@ -5746,10 +5815,17 @@ function estimateJobSec(job) {
 function updateDock() {
   var dock = $('#dock');
   if (!dock) return;
-  var counts = { ready: 0, queued: 0, running: 0, done: 0, error: 0, cant: 0 };
+  var counts = { ready: 0, queued: 0, running: 0, done: 0, error: 0, cant: 0, blocked: 0, probing: 0, canceled: 0 };
+  var allOut = [], pending = 0, clearable = false;
   var readyCreateIn = 0, readyOutEst = 0, readySecEst = 0;
   // a job whose files can't be converted never ran: not "failed"
   jobs.forEach(function (j) {
+    if (!j.el) return;
+    if (j.state === 'done') {
+      if (unsaved(j)) pending++;
+      j.outputs.forEach(function (o) { if (o.kind !== 'disk') allOut.push(o); });
+    }
+    if (j.state === 'done' || j.state === 'error' || j.state === 'canceled') clearable = true;
     if (j.invalid) counts.cant++;
     else if (counts[j.state] != null) counts[j.state]++;
     if (j.state === 'ready' && !j.invalid) {
@@ -5773,7 +5849,18 @@ function updateDock() {
     }
     parts.push(rStr);
   }
-  if (counts.done) parts.push(counts.done + ' done');
+  var missing = $('#queueMissing');
+  missing.hidden = !counts.blocked || jobs.length < 2;
+  if (!missing.hidden) {
+    var blocked = jobs.find(function (j) { return j.el && !j.invalid && j.state === 'blocked'; });
+    missing.textContent = blocked.missing.length ? 'Missing ' + base(blocked.missing[0]) : 'Find missing files';
+  }
+  updateQueueTools();
+  if (counts.blocked) parts.push(counts.blocked + ' need' + (counts.blocked === 1 ? 's' : '') + ' files');
+  if (counts.probing) parts.push(counts.probing + ' reading');
+  if (counts.canceled) parts.push(counts.canceled + ' canceled');
+  if (counts.done > pending) parts.push((counts.done - pending) + ' done');
+  if (pending) parts.push(pending + ' to save');
   if (counts.error) parts.push(counts.error + ' failed');
   if (counts.cant) parts.push(counts.cant + ' can\u2019t convert');
   // Warn in dock if summed ready output exceeds cached OPFS free quota
@@ -5799,21 +5886,17 @@ function updateDock() {
   var bar = $('#dockBar');
   bar.hidden = !current;
   if (current) bar.querySelector('i').style.width = (current.progressPct ? current.progressPct() : 0) + '%';
-  // with a single job the card's own button is enough
-  $('#startAll').hidden = counts.ready < 2;
-  $('#startAll').lastChild.textContent = 'Start all (' + counts.ready + ')';
-  var withOut = jobs.filter(function (j) { return j.state === 'done' && j.outputs.length; });
-  var nOut = withOut.reduce(function (s, j) { return s + j.outputs.filter(function (o) { return o.kind !== 'disk'; }).length; }, 0);
-  $('#dlAll').hidden = nOut < 2;
-  var allOut = [];
-  withOut.forEach(function (j) { j.outputs.forEach(function (o) { if (o.kind !== 'disk') allOut.push(o); }); });
-  $('#dlAll').lastChild.textContent = (viaShare(allOut) ? 'Save all to Files' : 'Download all') + ' (' + nOut + ')';
+  var nOut = allOut.length, single = jobs.length === 1;
+  $('#startAll').hidden = single || !counts.ready;
+  $('#startAll').lastChild.textContent = counts.ready === 1 ? 'Start 1 game' : 'Start all (' + counts.ready + ')';
+  $('#dlAll').hidden = !nOut || (nOut === 1 && (single || !pending || counts.ready > 0));
+  $('#dlAll').lastChild.textContent = nOut === 1 ? (viaShare(allOut) ? 'Save to Files' : 'Download') : (viaShare(allOut) ? 'Save all to Files' : 'Download all') + ' (' + nOut + ')';
   $('#saveAll').hidden = !window.showDirectoryPicker || nOut < 2;
   // one primary action at a time: start what's ready, then, once nothing is left to do, save the results
   var settledAll = !counts.ready && !counts.queued && !counts.running;
   $('#dlAll').className = 'btn' + (settledAll ? ' primary' : ' sm');
   $('#saveAll').className = 'btn' + (settledAll ? '' : ' sm');
-  $('#clearDone').hidden = !jobs.some(function (j) { return j.state === 'done' || j.state === 'canceled' || j.state === 'error'; });
+  $('#clearDone').hidden = !clearable;
   syncUnloadGuard();
 }
 
@@ -6304,7 +6387,13 @@ function updateScrollHint() {
 function initViewport() {
   window.addEventListener('resize', queueMeasure);
   // the status line's own width: window resizes, and also a scrollbar appearing or fonts loading
-  if (window.ResizeObserver) new ResizeObserver(function () { fitChips(); }).observe($('#chips'));
+  if (window.ResizeObserver) {
+    new ResizeObserver(function () { fitChips(); }).observe($('#chips'));
+    new ResizeObserver(function (entries) {
+      var dock = entries[0].target;
+      if (!dock.hidden) rootEl.style.setProperty('--dock-space', (dock.offsetHeight + 28) + 'px');
+    }).observe($('#dock'));
+  }
   else window.addEventListener('resize', fitChips);
   window.addEventListener('orientationchange', settleMeasure);
   window.addEventListener('pageshow', settleMeasure);
@@ -6455,6 +6544,12 @@ function setChip(id, text, cls) {
   fitChips();
 }
 // the status line stays on one line: threads gives way first, then target on very narrow screens
+function updateQueueTools() {
+  var target = $('#queueTarget');
+  target.hidden = !$('#chipTarget').classList.contains('squeezed');
+  target.textContent = 'Target · ' + targetProfile().short;
+  $('#queueTools').hidden = !jobs.length || (target.hidden && $('#queueMissing').hidden);
+}
 function fitChips() {
   var box = document.getElementById('chips');
   if (!box) return;
@@ -6472,6 +6567,7 @@ function fitChips() {
     var c = order[i];
     if (c && anyCut()) c.classList.add('squeezed');
   }
+  updateQueueTools();
 }
 
 async function refreshStorageInfo() {
@@ -6560,13 +6656,34 @@ function init() {
     } else if (entries.length) addEntries(entries);
   });
 
+  $('#queueTarget').addEventListener('click', function () {
+    $('#settingsBtn').click();
+    $('#setTarget').focus();
+  });
+  $('#queueMissing').addEventListener('click', function () {
+    var blocked = jobs.find(function (j) { return j.el && !j.invalid && j.state === 'blocked'; });
+    if (!blocked || !blocked.el) return;
+    blocked.el.scrollIntoView({ block: 'center' });
+    var action = blocked.ui.notes.querySelector('button') || $('#addFiles');
+    action.focus({ preventScroll: true });
+  });
   // dock
-  $('#startAll').addEventListener('click', function () { startAll().catch(function (e) { toast('Could not check the destination folder. ' + e.message, 'err'); }); });
+  $('#startAll').addEventListener('click', async function () {
+    if (this.disabled) return;
+    this.disabled = true;
+    try { await startAll(); }
+    catch (e) { toast('Could not check the destination folder. ' + e.message, 'err'); }
+    finally { this.disabled = false; }
+  });
   $('#clearDone').addEventListener('click', function () {
     var done = jobs.filter(function (j) { return j.state === 'done' || j.state === 'canceled' || j.state === 'error'; });
     var n = done.filter(unsaved).length;
     if (n && !confirm(plural(n, 'finished job') + ' ha' + (n > 1 ? 've' : 's') + ' results that haven\u2019t been saved. Remove ' + (n > 1 ? 'them' : 'it') + ' and delete the results?')) return;
-    done.forEach(function (j) { removeJob(j, true); });
+    done.forEach(function (j) { removeJob(j, true, false, true); });
+    if (jobs.length < 3) jobs.forEach(function (j) { refreshJob(j, true); });
+    renderChdAudit();
+    updateTabCount();
+    updateDock();
   });
   $('#dlAll').addEventListener('click', function () { downloadMany(jobs.filter(function (j) { return j.state === 'done'; })); });
   $('#saveAll').addEventListener('click', function () { saveToFolder(jobs.filter(function (j) { return j.state === 'done' && j.outputs.length; })); });
@@ -6595,7 +6712,7 @@ function init() {
       }
     });
     renderChdAudit();
-    fitChips();
+    requestAnimationFrame(fitChips);
     updateDock();
   }
   if ($('#targetSelect')) {

@@ -107,6 +107,10 @@
     <div class="note warn" id="iosTip" hidden><b>Big games: use Discpress online, in Safari.</b> Apps like this one usually can't download files, and the share sheet can't take files over 512 MB, so most DVD, PSP and PS2 results can't be saved here. Open <a id="hostedLink" href="https://powerbeef.github.io/discpress/" target="_blank" rel="noopener">powerbeef.github.io/discpress/</a> in Safari: it's the same app with nothing to download, results of any size download to Files there, and it works offline once opened. <button class="btn sm" id="copyHosted">Copy link</button> <button class="btn sm" id="iosTipOk">OK</button></div>
     <div id="earlier" hidden></div>
     <div id="chdAudit" hidden></div>
+    <div class="queue-tools" id="queueTools" hidden>
+      <button class="btn sm" id="queueTarget" hidden></button>
+      <button class="btn sm" id="queueMissing" hidden></button>
+    </div>
     <div class="jobs" id="jobs"></div>
   </section>
 
@@ -163,12 +167,12 @@
   <div class="dbody">
     <label class="field"><span>Target environment</span>
       <select id="setTarget">
-        <option value="universal">Universal (default — byte-identical to MAME 0.289)</option>
-        <option value="fast-universal">Fast Universal (~1.7× faster, same checksums)</option>
+        <option value="universal">Universal (default)</option>
+        <option value="fast-universal">Fast Universal</option>
         <option value="esde-modern">ES-DE / RetroDECK / PC</option>
-        <option value="handheld-linux">Handheld (muOS / Knulli / Batocera / Android)</option>
+        <option value="handheld-linux">Handheld</option>
         <option value="mister">MiSTer FPGA</option>
-        <option value="legacy">Legacy / Older emulators</option>
+        <option value="legacy">Legacy</option>
       </select>
       <span class="hint" id="targetInfo">Byte-identical to MAME 0.289 chdman. Works in every modern emulator.</span>
     </label>

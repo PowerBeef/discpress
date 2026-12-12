@@ -250,15 +250,10 @@ h2, h3 { font-family: var(--display); letter-spacing: -.01em; }
 @media (hover: none) and (pointer: coarse) { .drop.compact .drop-hint { display: none; } }
 
 @media (min-width: 1040px) {
-  #tab-convert.has-jobs { grid-template-columns: 330px minmax(0, 1fr); }
-  #tab-convert.has-jobs .drop { position: sticky; top: 12px; grid-row: span 3; }
-  html.mode-doc #tab-convert.has-jobs .drop { top: calc(var(--top-h-real, 72px) + 16px); }
-  #tab-convert.has-jobs .drop.compact .drop-art { display: block; width: 88px; height: 88px; margin: 4px auto 8px; }
-  #tab-convert.has-jobs .drop.compact { text-align: center; padding: 20px; }
-  #tab-convert.has-jobs .drop.compact .row { justify-content: center; flex-direction: column; }
-  #tab-convert.has-jobs .drop.compact .systems { display: flex; margin-top: 16px; }
-  #tab-convert.has-jobs .drop.compact .drop-foot { display: block; }
-  #tab-convert.has-jobs #memTip, #tab-convert.has-jobs #iosTip, #tab-convert.has-jobs #earlier, #tab-convert.has-jobs #chdAudit, #tab-convert.has-jobs .jobs { grid-column: 2; }
+  #tab-convert.has-jobs { max-width: 980px; margin-inline: auto; }
+  .drop.compact { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .drop.compact .row { margin: 0 0 0 auto; }
+  .drop.compact .drop-hint { margin: 0; }
 }
 @media (min-width: 720px) and (max-width: 1039px) {
   .drop.compact { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
@@ -584,7 +579,7 @@ dialog { max-height: min(calc(var(--app-h, 100vh) * .88), 760px); }
     column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0) + 24px);
   }
   #tab-convert .drop { grid-row: span 3; position: sticky; top: 12px; margin: 0; max-width: none; }
-  #tab-convert .jobs, #tab-convert #memTip, #tab-convert #iosTip, #tab-convert #earlier, #tab-convert #chdAudit { grid-column: 2; }
+  #tab-convert .queue-tools, #tab-convert .jobs, #tab-convert #memTip, #tab-convert #iosTip, #tab-convert #earlier, #tab-convert #chdAudit { grid-column: 2; }
 }
 @media (vertical-viewport-segments: 2) {
   html.mode-shell .scroller { scroll-padding-top: calc(env(viewport-segment-top 0 1) - env(viewport-segment-top 0 0) + 12px); }
@@ -605,3 +600,55 @@ body { overflow-x: clip; }
 .badge { width: clamp(52px, 3.6rem, 84px); height: clamp(52px, 3.6rem, 84px); font-size: min(0.875rem, 20px); }
 .badge small { font-size: min(0.6875rem, 14px); }
 .sysbadge { font-size: min(0.6563rem, 14px); }
+
+/* Batch rows retain their identity and warnings while the editor is closed. */
+.queue-tools { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.queue-tools .btn { white-space: normal; overflow-wrap: anywhere; min-height: 44px; }
+#queueMissing { background: var(--warn-soft); color: var(--warn); }
+.row-options { flex: none; }
+.job.compact-job { box-shadow: var(--shadow); animation: none; }
+.compact-job .job-head { align-items: center; padding: 10px 8px 6px 16px; gap: 10px; }
+.compact-job .badge { width: 46px; height: 46px; }
+.compact-job .job-body { padding: 2px 16px 8px; }
+.compact-job .job-foot { padding: 8px 16px; border-top: 1px solid var(--line); }
+.compact-job .sysbadge { display: none; }
+.compact-job .ident-head { gap: 4px 8px; }
+.compact-job .job-title h3 { font-size: 1rem; }
+@media (max-width: 719px) {
+  #tab-convert.has-jobs { gap: 10px; }
+  .drop.compact { padding: 0; border: 0; background: none; box-shadow: none; }
+  .drop.compact::before, .drop.compact h2 { display: none; }
+  .drop.compact .row { margin: 0; }
+  .drop.compact .btn { min-height: 44px; }
+  .compact-job .badge { display: none; }
+  .compact-job .job-head { flex-wrap: wrap; gap: 6px; }
+  .compact-job .job-title { flex-basis: 120px; }
+  .job-head .row-options { min-height: 44px; }
+  .compact-job .job-foot .btn { flex: 0 1 auto; }
+  .compact-job .job-body { padding-inline: 14px; }
+  .dock .summary { overflow-wrap: anywhere; }
+}
+
+html.mode-doc.has-dock, html.mode-shell.has-dock .scroller {
+  scroll-padding-bottom: calc(var(--dock-space, 140px) + var(--sa-bottom));
+}
+html.mode-doc body.has-dock .scroller, html.mode-shell body.has-dock .scroller {
+  padding-bottom: calc(var(--dock-space, 150px) + var(--sa-bottom));
+}
+.dock { max-height: 45vh; overflow-y: auto; }
+@media (min-width: 720px) {
+  .compact-job { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .compact-job .job-foot { grid-column: 2; grid-row: 1 / 3; border: 0; flex-direction: column; }
+  .compact-job .job-foot .state { margin: 0; }
+  .compact-job .job-body { grid-column: 1; min-width: 0; }
+}
+@media (max-width: 560px) {
+  .drop.compact { overflow: visible; }
+  .drop.compact .btn, .queue-tools .btn { flex: 1 1 auto; }
+  .dock .wrap { gap: 6px; }
+  .dock #clearDone { padding-inline: 5px; font-size: .8rem; box-shadow: none; }
+  .dock .btn.primary { min-height: 44px; padding-inline: 10px; }
+  .queue-tools .btn { min-width: 0; font-size: .8rem; padding-inline: 8px; }
+  .queue-tools #queueMissing { flex-basis: 130px; }
+  .queue-tools #queueTarget { flex-basis: 105px; }
+}

@@ -59,7 +59,10 @@ for (const [size, device] of Object.entries(SIZES)) {
         await app.add([...fixture('ps1-single').add, 'ax101.cue', 'ax101.bin', ...fixture('ps1-multitrack').add]);
         await app.settled(app.job('twine'));
         await app.settled(app.job('mgs disc1'));
-        await app.job('mgs disc1').locator('details.opts summary').click();
+        const editor = app.job('mgs disc1');
+        if (await editor.locator('.row-options').isVisible()) await editor.locator('.row-options').click();
+        else await editor.locator('details.opts summary').click();
+        await expect(editor.locator('details.opts[open]')).toBeVisible();
         await app.run(app.job('twine'));
         await page.evaluate(() => document.scrollingElement.scrollTo(0, 0));
         await check(page, size, theme, '2-jobs', touch);

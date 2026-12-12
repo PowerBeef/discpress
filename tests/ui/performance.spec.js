@@ -35,3 +35,18 @@ test('a completed worker whose final message was lost leaves a usable checkpoint
   const [out] = await app.downloads(card);
   if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
 });
+
+test('a narrow queue links to the current target through Settings', async ({ app, page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await app.open();
+  await app.add(['agent.iso']);
+  await app.settled(app.job('agent'));
+  const button = page.locator('#queueTarget');
+  await expect(button).toContainText('Universal');
+  await button.click();
+  await expect(page.locator('#setTarget')).toBeFocused();
+  await page.selectOption('#setTarget', 'fast-universal');
+  await page.click('#settingsClose');
+  await expect(button).toContainText('Fast');
+  await expect(app.job('agent').locator('code.cmd')).toContainText('--codecplan');
+});

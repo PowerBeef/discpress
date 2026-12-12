@@ -21,6 +21,7 @@ test('with "keep the cue sheet" on, Saturn, Sega CD and PC Engine CD games leave
   const scd = await card(app, 'segacd', 'ax101');
   const pce = await card(app, 'pcecd-iso', 'pce iso');
   for (const c of [sat, scd, pce]) {
+    if (await c.locator('.row-options').isVisible()) await c.locator('.row-options').click();
     await expect(c.locator('code.cmd')).not.toContainText('--keepcue');
     await expect(c.locator('.compat-note[data-quirk="keepcue-strict"]')).toBeVisible();
   }
@@ -262,6 +263,7 @@ test('CloneCD v2 [Entry N] files parse into cues, ImgBurn .mds sidecars are skip
   const v2 = app.job('v2');
   await app.settled(v2);
   await expect(v2.locator('.sysbadge')).toHaveText('PS1');
+  if (await v2.locator('.row-options').isVisible()) await v2.locator('.row-options').click();
   await expect(v2.locator('code.cmd')).toContainText('chdman createcd');
   const hdi = app.job('pc98');
   await expect(hdi.locator('.note.err')).toContainText('4,096-byte header');

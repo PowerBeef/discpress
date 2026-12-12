@@ -40,6 +40,8 @@
 3. Select **Create CHD** for one disc or **Start all** for a batch. When a job finishes, choose **Download** or **Save to Files**, or check your selected output folder.
 4. Choose **Verify** to compare the CHD’s contents with its stored checksums when available. Keep the originals until you’ve checked the result.
 
+In batches of three or more, **Options** expands a compact game row. Use the missing-file shortcut to find an incomplete game. The batch summary counts games waiting to be saved separately from finished games.
+
 > **Upgrading to [v2.0.2](https://github.com/PowerBeef/discpress/releases/tag/v2.0.2)?** Download a fresh copy if you use Discpress offline. Restart unfinished jobs from older versions with the original files. Before resuming, Discpress now checks every source file and the conversion settings.
 
 <p align="center">
