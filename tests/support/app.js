@@ -80,6 +80,9 @@ export class App {
     await this.page.addInitScript(initScript, o);
     this.url = this.fileUrl ? pathToFileURL(pageUnderTest()).href : '/discpress.html' + (o.testdb ? '?testdb=1' : '');
     await this.page.goto(this.url);
+    // Only visual tests opt in. Keep the storage mode, status chip and
+    // fallback behavior intact, including the banner in recovery tests.
+    if (o.hideStorageWarning) await this.page.addStyleTag({ content: '#memTip { display: none !important; }' });
     await expect(this.page.locator('#chipEngine')).toContainText(/ready/i, { timeout: 60_000 });
     return this;
   }

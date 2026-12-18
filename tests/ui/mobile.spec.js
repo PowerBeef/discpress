@@ -3,8 +3,44 @@ import { nativeChdman, reference, sameVersion, sha1File } from '../support/nativ
 import { test, expect, fixture, App } from '../support/app.js';
 import { overflowReport } from '../support/layout.js';
 
+// An aria-hidden duplicate meter can still cover a button. Check the painted
+// elements as well as the accessibility tree, with the browser bars consuming
+// space and again after rotation.
+async function expectTappable(control) {
+  await control.scrollIntoViewIfNeeded();
+  await expect.poll(() => control.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return r.height >= 44 && [0.15, 0.5, 0.85].every(y =>
+      el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height * y)));
+  })).toBe(true);
+}
+
+test('one active meter and unobstructed controls across phone sizes', async ({ app, page }) => {
+  await page.setViewportSize({ width: 402, height: 700 });
+  await app.open({ theme: 'dark', hideStorageWarning: true, debug: { identDelay: 30000 } });
+  await app.add(['agent.iso']);
+  const card = app.job('agent');
+  await expect(page.locator('#toasts .toast')).toHaveCount(0);
+  await expectTappable(card.locator('.job-foot .primary'));
+  await card.locator('.job-foot .primary').click();
+  await app.waitState(card, 'running');
+  await expect(page.locator('#dock')).toBeHidden();
+  await expect(page.locator('.bar:visible')).toHaveCount(1);
+  await expect(card.getByRole('progressbar')).toBeVisible();
+  const cancel = card.getByRole('button', { name: 'Cancel' });
+  for (const [width, height] of [[402, 635], [320, 480], [844, 320]]) {
+    await page.setViewportSize({ width, height });
+    await expectTappable(card.locator('details.log summary'));
+    await expectTappable(cancel);
+    expect((await overflowReport(page)).offenders).toEqual([]);
+  }
+  await cancel.click();
+  await app.waitState(card, 'canceled');
+  await expect(page.locator('.bar:visible')).toHaveCount(0);
+});
+
 test('the phone layout fits the screen before and after converting', async ({ app, page }, testInfo) => {
-  await app.open();
+  await app.open({ hideStorageWarning: true });
   // iPhone lacks showDirectoryPicker (no folder picking); Android Chrome 132+ exposes showDirectoryPicker
   const hasDirPicker = await page.evaluate(() => typeof window.showDirectoryPicker === 'function');
   if (/iphone/.test(testInfo.project.name) || !hasDirPicker) await expect(page.locator('#addFolder')).toBeHidden();
@@ -19,6 +55,12 @@ test('the phone layout fits the screen before and after converting', async ({ ap
   expect((await overflowReport(page)).offenders).toEqual([]);
   const label = await card.locator('.result .out button').innerText();
   expect(['Download', 'Save to Files']).toContain(label.trim());
+  await expectTappable(card.locator('.result .out button'));
+  await expectTappable(card.locator('.verify-row button'));
+  await expectTappable(card.locator('.job-foot button'));
+  await expectTappable(page.locator('#clearDone'));
+  expect(await page.locator('#clearDone').evaluate(el =>
+    el.getBoundingClientRect().top >= document.querySelector('.job').getBoundingClientRect().bottom)).toBe(true);
 });
 
 test('the status line stays on one line, down to 320 pixels, and never cuts its words short', async ({ app, page }) => {
@@ -34,6 +76,23 @@ test('the status line stays on one line, down to 320 pixels, and never cuts its 
         cut: chips.filter(c => c.scrollWidth > c.clientWidth + 1).map(c => c.id), engine: chips.some(c => c.id === 'chipEngine'), fits: box.scrollWidth <= box.clientWidth + 1 };
     }), { message: `at ${width} px`, timeout: 5000 }).toEqual({ lines: 1, top: 1, cut: [], engine: true, fits: true });
   }
+});
+
+test('large text wraps the toolbar, warnings and job controls without clipping', async ({ app, page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await app.open({ settings: { scroll: 'shell' }, noOpfs: true, hideStorageWarning: true });
+  await expect(page.locator('#chipStore')).toHaveText('Results in memory');
+  await expect(page.locator('#memTip')).toBeHidden();
+  await app.add(['agent.iso']);
+  await app.settled(app.job('agent'));
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await expect.poll(() => page.evaluate(() =>
+    [...document.querySelectorAll('.top-row, .tabs, .tab, #scroller, main, #chips, .chip, .drop, .job, .job-body, .job-foot, .btn')]
+      .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
+      .map(el => el.id || el.className)
+  )).toEqual([]);
+  await expectTappable(page.locator('#settingsBtn'));
+  await expectTappable(page.locator('.job-foot .primary'));
 });
 
 // WebKit's LocalFrameView::fixedContainerEdges, for the top edge: from the element 4 px below the

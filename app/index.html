@@ -73,6 +73,7 @@
     </div>
     <div class="top-actions"><button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings"><svg aria-hidden="true"><use href="#i-gear"/></svg></button></div>
   </div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
   <div class="stripes" aria-hidden="true"></div>
 </header>
 
@@ -97,7 +98,8 @@
       <p class="lead">Turn <code>.cue</code>/<code>.bin</code>, <code>.gdi</code>, <code>.iso</code> and more into compact CHD files named after the real game, or unpack a <code>.chd</code> again. Pick every file of a game together.</p>
       <div class="row">
         <button class="btn primary" id="addFiles"><svg aria-hidden="true"><use href="#i-upload"/></svg>Choose files</button>
-        <button class="btn" id="addFolder" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg>Choose folder</button>
+        <button class="btn" id="addFolder" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg><span>Choose folder</span></button>
+        <button class="btn sm" id="queueTarget" hidden></button>
       </div>
       <p class="drop-hint">Drop more files anywhere on this page.</p>
       <ul class="systems" aria-label="Supported systems"><li style="--sys:#c8c8d4;--sys-fg:#1c1733">PS1</li><li style="--sys:#2f5bd3;--sys-fg:#fff">PS2</li><li style="--sys:#26262e;--sys-fg:#fff">PSP</li><li style="--sys:#4a4f63;--sys-fg:#fff">Saturn</li><li style="--sys:#ff7a1a;--sys-fg:#1c1733">Dreamcast</li><li style="--sys:#1f4ea8;--sys-fg:#fff">Sega CD</li><li style="--sys:#f1ead6;--sys-fg:#1c1733">PC Engine CD</li><li style="--sys:#d9b23a;--sys-fg:#1c1733">Neo Geo CD</li><li style="--sys:#b01e2f;--sys-fg:#fff">3DO</li><li style="--sys:#1c6fb8;--sys-fg:#fff">CD-i</li><li style="--sys:#e11d48;--sys-fg:#fff">Amiga CD32</li><li style="--sys:#6a4fb8;--sys-fg:#fff">Arcade</li></ul>
@@ -108,8 +110,14 @@
     <div id="earlier" hidden></div>
     <div id="chdAudit" hidden></div>
     <div class="queue-tools" id="queueTools" hidden>
-      <button class="btn sm" id="queueTarget" hidden></button>
       <button class="btn sm" id="queueMissing" hidden></button>
+    </div>
+    <div class="dock" id="dock" role="region" aria-label="Batch actions" hidden>
+      <div class="summary" id="dockText"></div>
+      <button class="btn sm" id="saveAll" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg>Save all to folder</button>
+      <button class="btn sm" id="dlAll" hidden><svg aria-hidden="true"><use href="#i-download"/></svg>Download all</button>
+      <button class="btn primary" id="startAll"><svg aria-hidden="true"><use href="#i-play"/></svg>Start all</button>
+      <button class="btn sm ghost" id="clearDone" hidden>Clear finished</button>
     </div>
     <div class="jobs" id="jobs"></div>
   </section>
@@ -150,16 +158,6 @@
     <!--HELP-->
   </section>
 </main>
-</div>
-
-<div class="dock" id="dock" role="region" aria-label="Batch actions" hidden>
-  <div class="wrap">
-    <div class="summary"><div id="dockText"></div><div class="bar" id="dockBar" aria-hidden="true" hidden><i></i></div></div>
-    <button class="btn sm" id="saveAll" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg>Save all to folder</button>
-    <button class="btn sm" id="dlAll" hidden><svg aria-hidden="true"><use href="#i-download"/></svg>Download all</button>
-    <button class="btn primary" id="startAll"><svg aria-hidden="true"><use href="#i-play"/></svg>Start all</button>
-    <button class="btn sm ghost" id="clearDone" hidden>Clear finished</button>
-  </div>
 </div>
 
 <dialog id="settings" aria-labelledby="settingsTitle">
@@ -262,7 +260,6 @@
   </form>
 </dialog>
 
-<div class="toasts" id="toasts" aria-live="polite"></div>
 <div class="sr-only" id="announce" role="status"></div>
 <div id="probes" aria-hidden="true" style="position:fixed;left:0;top:0;width:0;visibility:hidden;pointer-events:none">
   <div data-p="vh" style="position:absolute;height:100vh"></div><div data-p="dvh" style="position:absolute;height:100dvh"></div>

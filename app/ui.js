@@ -2671,9 +2671,10 @@ async function addEntriesNow(entries) {
     var nChd = created.filter(function (j) { return j.kind === 'chd'; }).length, nDisc = created.length - nChd;
     var m = 'Added ' + [nDisc ? plural(nDisc, 'disc') : '', nChd ? plural(nChd, 'CHD') : ''].filter(Boolean).join(' and ');
     if (ignored.length) m += ' · ignored ' + plural(ignored.length, 'file') + ' (' + ignored.slice(0, 3).join(', ') + (ignored.length > 3 ? '…' : '') + ')';
-    toast(m);
+    if (ignored.length) toast(m);
+    else announce(m);
     var first = created[0].el;
-    if (first && first.scrollIntoView) setTimeout(function () { first.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' }); }, 60);
+    if (created.length < jobs.length && first && first.scrollIntoView) setTimeout(function () { first.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' }); }, 60);
   } else if (ignored.length) {
     toast('Nothing to convert in ' + plural(ignored.length, 'file') + '. Add .cue/.bin, .gdi, .iso or .chd files.', 'err');
   } else if (already) {
@@ -3351,17 +3352,18 @@ function renderJob(job, append) {
   } }, 'Options');
   card.append(el('div', { class: 'job-head' }, badge, el('div', { class: 'job-title' }, h3, sub), expand, rm));
   var body = el('div', { class: 'job-body' });
-  var controls = el('div', { class: 'controls', style: 'display:grid;gap:12px' });
-  var notes = el('div', { style: 'display:grid;gap:8px' });
+  var controls = el('div', { class: 'controls' });
+  var notes = el('div', { class: 'job-notes' });
   var prog = el('div', { class: 'prog', hidden: true }, el('div', { class: 'bar', role: 'progressbar', 'aria-label': 'Progress', 'aria-valuemin': '0', 'aria-valuemax': '100' }, el('i')), el('div', { class: 'ptext' }));
   var result = el('div', { class: 'result', hidden: true });
   var logPre = el('pre', { class: 'logtext' });
   var cmd = el('code', { class: 'cmd' });
   var log = el('details', { class: 'log' }, el('summary', null, 'Details'), el('div', { style: 'margin-top:8px' }, cmd, logPre));
   // what the disc is (identification, missing files, errors) before how to convert it
-  body.append(notes, controls, prog, result, log);
-  var foot = el('div', { class: 'job-foot' });
-  card.append(body, foot);
+  body.append(notes, controls, prog, result);
+  // Keep the disclosure mounted when a status update replaces the action buttons.
+  var foot = el('div', { class: 'job-actions' });
+  card.append(body, el('div', { class: 'job-foot' }, log, foot));
   job.ui = { expand: expand, body: body, badge: badge, h3: h3, sub: sub, rm: rm, controls: controls, notes: notes, prog: prog, bar: prog.querySelector('i'), ptext: prog.querySelector('.ptext'), result: result, logPre: logPre, cmd: cmd, foot: foot, log: log };
   if (append) jobsBox.appendChild(card);
   refreshJob(job, true);
@@ -3421,12 +3423,13 @@ function refreshJob(job, full) {
     ui.result.remove();
     ui.prog.remove();
     renderNotes(job);
-    renderFoot(job);
     ui.compact = true;
+    renderFoot(job);
     return;
   }
   if (ui.compact) {
-    ui.body.append(ui.controls, ui.prog, ui.result, ui.log);
+    ui.body.append(ui.controls, ui.prog, ui.result);
+    ui.foot.before(ui.log);
     ui.compact = false;
     full = true;
   }
@@ -3438,8 +3441,7 @@ function refreshJob(job, full) {
   else $$('input,select,button', ui.controls).forEach(function (x) { x.disabled = busy; });
   renderNotes(job);
   ui.cmd.textContent = preview ? preview.cmdline : '';
-  ui.prog.hidden = !(job.state === 'running' || job.state === 'queued');
-  if (job.state === 'queued') setProgress(job, null, 'Waiting in queue…');
+  ui.prog.hidden = job.state !== 'running';
   renderResult(job);
   renderFoot(job);
 }
@@ -3648,7 +3650,11 @@ function renderControls(job, preview) {
       }
       var outSuffix = o.outFmt === 'xiso' ? '.xiso.iso' : o.outFmt === 'zso' ? '.zso' : (o.outFmt === 'cso1' || o.outFmt === 'cso2') ? '.cso' : o.outFmt === 'cdi-extract' ? '.cue + .bin' : '.chd';
       fields.append(textField('Output name', o.out, function (v) { o.out = v; job.outEdited = true; soft(); }, { hint: function () { return 'Saved as ' + outBase(job) + outSuffix; }, disabled: busy, wide: true }));
-      var det = el('details', { class: 'opts' }, el('summary', null, 'Options'), fields);
+      var summary = el('summary', null, 'Options');
+      if (job.state === 'ready' && !o.outFmt && jobImageBytes(job) >= 16 * 1048576) {
+        summary.append(el('span', { class: 'estimate' }, formatEstimate(estimateJobOut(job), estimateJobSec(job))));
+      }
+      var det = el('details', { class: 'opts' }, summary, fields);
       if (job.ui.optsOpen) det.open = true;
       job.ui.disclosure = det;
       box.append(det);
@@ -3781,7 +3787,7 @@ function renderResult(job) {
       } else if (job.opts.outFmt === 'cdi-extract') {
         box.append(el('div', { class: 'note ok' }, el('b', null, 'Extracted ' + plural(job.outputs.length, 'file') + ' from .cdi. '), 'Keep the .cue and track .bin files together in one folder.'));
       } else {
-        box.append(el('div', { class: 'note ok' }, el('b', null, 'Done. '), fmtBytes(job.outputs[0].size) + ' — ' + pct + '% of the original ' + fmtBytes(inBytes) + (job.elapsed ? ', in ' + fmtDur(job.elapsed / 1000) : '') + '.'));
+        box.append(el('div', { class: 'completion' }, el('b', null, 'Done. '), pct + '% of the original' + (job.elapsed ? ' · ' + fmtDur(job.elapsed / 1000) : '')));
       }
     } else if (job.kind === 'chd' && job.action === 'rename') {
       box.append(el('div', { class: 'note ok' }, el('b', null, 'Renamed copy ready. '), 'Delete the old file after saving this one.'));
@@ -4087,7 +4093,7 @@ function renderFoot(job) {
   if (unsaved(job)) st = ['ok', 'Ready to save'];
   else if (job.state === 'done' && job.outputs.length && job.outputs.every(function (o) { return o.kind === 'disk' || o.savedTo === 'Saved to folder'; })) st = ['ok', 'Saved to folder'];
   if (job.invalid) st = ['err', 'Can\u2019t convert'];
-  f.append(el('span', { class: 'state' }, el('span', { class: 'dot ' + st[0] }), st[1]));
+  if (job.invalid || job.ui.compact || (job.state !== 'ready' && job.state !== 'running')) f.append(el('span', { class: 'state' }, el('span', { class: 'dot ' + st[0] }), st[1]));
   if (job.state === 'ready') {
     var resumeReady = false;
     if (job.resumeFrom) {
@@ -4123,7 +4129,6 @@ function renderFoot(job) {
 function setProgress(job, pct, text, extra) {
   var ui = job.ui;
   if (!ui) return;
-  if (job === current) $('#dockBar i').style.width = (pct || 0) + '%';
   var barBox = ui.bar.parentNode;
   if (pct == null) { barBox.classList.add('indet'); ui.bar.style.width = ''; barBox.removeAttribute('aria-valuenow'); }
   else {
@@ -4131,7 +4136,7 @@ function setProgress(job, pct, text, extra) {
     ui.bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
     barBox.setAttribute('aria-valuenow', Math.round(Math.max(0, Math.min(100, pct))));
   }
-  barBox.setAttribute('aria-valuetext', text + (pct == null ? '' : ', ' + Math.round(pct) + '%'));
+  barBox.setAttribute('aria-valuetext', text + (pct == null || text.indexOf('%') >= 0 ? '' : ', ' + Math.round(pct) + '%'));
   ui.ptext.replaceChildren(el('b', null, text));
   (extra || []).forEach(function (x) { if (x) ui.ptext.append(el('span', null, x)); });
 }
@@ -4156,7 +4161,10 @@ function updateTabCount() {
     // touch screens have nothing to drop from
     var touch = window.matchMedia && matchMedia('(hover: none) and (pointer: coarse)').matches;
     d.querySelector('h2').textContent = jobs.length ? 'Add more games' : touch ? 'Choose your games' : 'Drop your games here';
-    $('#addFiles').lastChild.textContent = jobs.length ? 'Add more files' : 'Choose files';
+    $('#addFiles').classList.toggle('primary', !jobs.length);
+    $('#addFiles').lastChild.textContent = jobs.length ? 'Add files' : 'Choose files';
+    $('#addFolder').setAttribute('aria-label', jobs.length ? 'Add folder' : 'Choose folder');
+    $('#addFolder').querySelector('span').textContent = jobs.length ? 'Add folder' : 'Choose folder';
   }
 }
 
@@ -4450,8 +4458,7 @@ async function runJobNow(job) {
   job.approval = null;
   job.state = 'running';
   job.aborted = false;
-  job.progressPct = null;
-  updateDock(); // the dock's bar: not the last run's until this one reports
+  updateDock();
   var aborted = new Promise(function (resolve) { job.abortResolve = resolve; });
   // wait for p, or until the job is canceled or removed; true when it was
   async function stopped(p) {
@@ -4488,15 +4495,15 @@ async function runJobNow(job) {
   }
   // wait for any already-running speed test so conversions never race Tuning.measure()
   if (Tuning.running) {
-    setProgress(job, null, 'Measuring this device\u2019s speed (only once)\u2026');
+    setProgress(job, null, 'Measuring this device\u2019s speed\u2026');
     if (await stopped(Tuning.running.catch(function () {}))) return;
     if (job.state !== 'running') return;
   }
   // Measure once for substantial compression workloads.
   if (job.kind === 'create' && job.opts.preset !== 'none' && job.disc !== 'ld' && settings.threads === 'auto' && !Tuning.result && needsCalibration(queuedImageBytes(job))) {
-    setProgress(job, null, 'Measuring this device\u2019s speed (only once)\u2026');
+    setProgress(job, null, 'Measuring this device\u2019s speed\u2026');
     if (await stopped(ensureTuned(function (n, rate) {
-      if (!job.aborted) setProgress(job, null, 'Measuring this device\u2019s speed (only once)\u2026', [plural(n, 'thread') + ': ' + rate.toFixed(1) + ' MB/s']);
+      if (!job.aborted) setProgress(job, null, 'Measuring this device\u2019s speed\u2026', [plural(n, 'thread') + ': ' + rate.toFixed(1) + ' MB/s']);
     }))) return;
     if (job.state !== 'running') return;
   }
@@ -4684,7 +4691,7 @@ async function runJobNow(job) {
   job.storeId = storeId;
   job.storeSession = storeSess;
   var runDirPath = resumeInfo ? Store.dirPath(storeId, storeSess) : Store.claim(job.id);
-  var t0 = performance.now(), phaseStart = t0, lastPhase = '', lastPct = 0, resumeBasePct = 0, workerError = '';
+  var t0 = performance.now(), phaseStart = t0, lastPhase = '', resumeBasePct = 0, workerError = '';
   var hiddenAt = document.hidden ? performance.now() : 0, hiddenMs = 0;
   function onRunVis() {
     if (document.hidden) { if (!hiddenAt) hiddenAt = performance.now(); }
@@ -4712,7 +4719,6 @@ async function runJobNow(job) {
       if (!customWorker) return;
       var pct = Math.max(0, Math.min(100, m.done || 0));
       var phase = spec.xisoRepack ? 'Repacking XISO' : spec.cdiExtract ? 'Extracting .cdi' : 'Compressing';
-      lastPct = pct;
       var curHidden = hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0);
       var el2 = Math.max(0.1, (performance.now() - phaseStart - curHidden) / 1000);
       var eta = pct > 2 ? el2 * (100 - pct) / pct : NaN;
@@ -4733,7 +4739,6 @@ async function runJobNow(job) {
     onResumed: function (m) {
       job.resumedAt = m.pct;
       resumeBasePct = m.pct;
-      lastPct = m.pct;
       phaseStart = performance.now();
       hiddenMs = 0;
       hiddenAt = document.hidden ? phaseStart : 0;
@@ -4749,7 +4754,6 @@ async function runJobNow(job) {
         lastPhase = phase; phaseStart = performance.now(); hiddenMs = 0; hiddenAt = document.hidden ? phaseStart : 0;
         if (!/^Compressing/i.test(phase)) resumeBasePct = 0;
       }
-      lastPct = pct;
       var curHidden = hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0);
       var el2 = Math.max(0.1, (performance.now() - phaseStart - curHidden) / 1000);
       var deltaPct = pct - resumeBasePct;
@@ -4769,7 +4773,6 @@ async function runJobNow(job) {
     onStorage: storageGuard(spec.outMode, memoryNeed(Object.assign({}, spec, { outMode: 'mem' })))
   });
   if (cpuThrottle > 0 && job.run && job.run.setThrottle) job.run.setThrottle(cpuThrottle);
-  job.progressPct = function () { return lastPct; };
   try {
     var res = await job.run.promise;
     job.elapsed = performance.now() - t0;
@@ -4947,7 +4950,7 @@ function verifyRow(job) {
   var v = job.verify, row = el('div', { class: 'row verify-row' });
   if (!v) {
     row.append(el('button', { class: 'btn sm', onclick: function () { verifyResult(job); } }, icon('i-check'), 'Verify'),
-      el('span', { class: 'small muted' }, 'Read the CHD back and check it holds exactly the data it was made from.'));
+      el('span', { class: 'small muted' }, 'Read the CHD back to check for errors.'));
     return row;
   }
   if (v.state === 'running') {
@@ -5786,7 +5789,7 @@ async function writeFolder(list) {
 }
 
 /* ============================================================
-   dock (bottom bar) & conditional beforeunload (BFCache-safe)
+   queue summary & conditional beforeunload (BFCache-safe)
    ============================================================ */
 var unloadGuarded = false;
 function onBeforeUnload(e) {
@@ -5821,6 +5824,9 @@ function estimateJobSec(job) {
   var mult = job.kind === 'chd' ? 3.0 : p === 'none' ? 6.0 : (p === 'fast' || p === 'zstd' || p === 'mister') ? 2.2 : p === 'plan' ? 1.5 : p === 'ultra' ? 0.55 : 1.0;
   return sz / (1048576 * baseRate * mult);
 }
+function formatEstimate(bytes, seconds) {
+  return '~' + fmtBytes(bytes) + ' CHD' + (seconds >= 5 ? ' · ~' + fmtDur(seconds) : '');
+}
 function updateDock() {
   var dock = $('#dock');
   if (!dock) return;
@@ -5843,20 +5849,12 @@ function updateDock() {
       readySecEst += estimateJobSec(j);
     }
   });
-  dock.hidden = !jobs.length || activeTab !== 'convert';
-  document.body.classList.toggle('has-dock', !dock.hidden);
-  document.documentElement.classList.toggle('has-dock', !dock.hidden);
-  var parts = [];
-  if (counts.running) parts.push(el('b', null, current ? current.title : 'Working'));
+  var single = jobs.length === 1, parts = [];
+  if (counts.running) parts.push(counts.running + ' running');
   if (counts.queued) parts.push(counts.queued + ' queued');
   if (counts.ready) {
-    var rStr = counts.ready + ' ready';
-    if (readyCreateIn >= 16 * 1048576 && readyOutEst > 0) {
-      rStr += ' (~' + fmtBytes(readyOutEst) + ' CHD';
-      if (readySecEst >= 5) rStr += ' \u00b7 ~' + fmtDur(readySecEst);
-      rStr += ')';
-    }
-    parts.push(rStr);
+    parts.push(counts.ready + ' ready');
+    if (readyCreateIn >= 16 * 1048576 && readyOutEst > 0) parts.push(formatEstimate(readyOutEst, readySecEst));
   }
   var missing = $('#queueMissing');
   missing.hidden = !counts.blocked || jobs.length < 2;
@@ -5872,7 +5870,9 @@ function updateDock() {
   if (pending) parts.push(pending + ' to save');
   if (counts.error) parts.push(counts.error + ' failed');
   if (counts.cant) parts.push(counts.cant + ' can\u2019t convert');
-  // Warn in dock if summed ready output exceeds cached OPFS free quota
+  // A single card already shows its state, estimate and multi-output actions.
+  if (single) parts = [];
+  // Warn if summed ready output exceeds cached OPFS free quota
   if (readyOutEst > 0 && settings.storage !== 'folder' && Store.available) {
     var now = Date.now();
     if (now - cachedQuota.at > 10000) {
@@ -5892,15 +5892,20 @@ function updateDock() {
   var t = $('#dockText');
   t.replaceChildren();
   parts.forEach(function (p, i) { if (i) t.append(' · '); t.append(p); });
-  var bar = $('#dockBar');
-  bar.hidden = !current;
-  if (current) bar.querySelector('i').style.width = (current.progressPct ? current.progressPct() : 0) + '%';
-  var nOut = allOut.length, single = jobs.length === 1;
+  var nOut = allOut.length;
+  dock.hidden = !jobs.length || activeTab !== 'convert' || (single && !parts.length && !clearable);
+  dock.classList.toggle('single', single);
+  // Keep the same reading and focus order as the visual layout. Finishing
+  // one game must not insert a new row above it and shift the save button.
+  var list = $('#jobs');
+  if (single && clearable) {
+    if (list.nextElementSibling !== dock) list.after(dock);
+  } else if (list.previousElementSibling !== dock) list.before(dock);
   $('#startAll').hidden = single || !counts.ready;
   $('#startAll').lastChild.textContent = counts.ready === 1 ? 'Start 1 game' : 'Start all (' + counts.ready + ')';
-  $('#dlAll').hidden = !nOut || (nOut === 1 && (single || !pending || counts.ready > 0));
+  $('#dlAll').hidden = single || !nOut || (nOut === 1 && (!pending || counts.ready > 0));
   $('#dlAll').lastChild.textContent = nOut === 1 ? (viaShare(allOut) ? 'Save to Files' : 'Download') : (viaShare(allOut) ? 'Save all to Files' : 'Download all') + ' (' + nOut + ')';
-  $('#saveAll').hidden = !window.showDirectoryPicker || nOut < 2;
+  $('#saveAll').hidden = single || !window.showDirectoryPicker || nOut < 2;
   // one primary action at a time: start what's ready, then, once nothing is left to do, save the results
   var settledAll = !counts.ready && !counts.queued && !counts.running;
   $('#dlAll').className = 'btn' + (settledAll ? ' primary' : ' sm');
@@ -6199,7 +6204,7 @@ async function cliRun() {
     if (ci < 0) ci = args.indexOf('--compression');
     var comp = ci >= 0 ? args[ci + 1] : '';
     if (Tuning.running || (isCreate && comp !== 'none' && needsCalibration(inputs.reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0)))) {
-      ptext.textContent = 'Measuring this device\u2019s speed (only once)\u2026';
+      ptext.textContent = 'Measuring this device\u2019s speed\u2026';
       await Promise.race([(Tuning.running ? Tuning.running.catch(function () {}) : ensureTuned()), cliAborted]);
       if (cli.canceled) { var ce1 = new Error('Canceled'); ce1.canceled = true; throw ce1; }
       ptext.textContent = 'Running\u2026';
@@ -6398,10 +6403,6 @@ function initViewport() {
   // the status line's own width: window resizes, and also a scrollbar appearing or fonts loading
   if (window.ResizeObserver) {
     new ResizeObserver(function () { fitChips(); }).observe($('#chips'));
-    new ResizeObserver(function (entries) {
-      var dock = entries[0].target;
-      if (!dock.hidden) rootEl.style.setProperty('--dock-space', (dock.offsetHeight + 28) + 'px');
-    }).observe($('#dock'));
   }
   else window.addEventListener('resize', fitChips);
   window.addEventListener('orientationchange', settleMeasure);
@@ -6555,9 +6556,9 @@ function setChip(id, text, cls) {
 // the status line stays on one line: threads gives way first, then target on very narrow screens
 function updateQueueTools() {
   var target = $('#queueTarget');
-  target.hidden = !$('#chipTarget').classList.contains('squeezed');
+  target.hidden = !jobs.length || !$('#chipTarget').classList.contains('squeezed');
   target.textContent = 'Target · ' + targetProfile().short;
-  $('#queueTools').hidden = !jobs.length || (target.hidden && $('#queueMissing').hidden);
+  $('#queueTools').hidden = !jobs.length || $('#queueMissing').hidden;
 }
 function fitChips() {
   var box = document.getElementById('chips');

@@ -26,13 +26,8 @@ const SIZES = {
 async function shot(page, size, theme, screen, touch) {
   const dir = path.join(CACHE, 'screens', size);
   fs.mkdirSync(dir, { recursive: true });
-  await page.evaluate(() => document.querySelectorAll('#toasts .toast').forEach(t => t.remove()));
-  // what the user sees (fixed header and dock included) ...
   await page.screenshot({ path: path.join(dir, `${theme}-${screen}.png`), animations: 'disabled' });
-  // ... and the whole page, without fixed overlays that would land mid-image
-  const style = await page.addStyleTag({ content: '#dock{display:none!important}' });
   await page.screenshot({ path: path.join(dir, `${theme}-${screen}-full.png`), fullPage: true, animations: 'disabled' });
-  await style.evaluate(n => n.remove());
   // a full-page screenshot turns Chromium's touch emulation off ((pointer: coarse) stops matching): turn it back on
   if (touch) await (await page.context().newCDPSession(page)).send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 }
@@ -52,7 +47,7 @@ for (const [size, device] of Object.entries(SIZES)) {
     for (const theme of ['light', 'dark']) {
       test(`${theme}`, async ({ app, page }) => {
         const touch = !!device.hasTouch;
-        await app.open({ theme });
+        await app.open({ theme, hideStorageWarning: true });
         await check(page, size, theme, '1-start', touch);
 
         // jobs in several states: finished, waiting for a file, and an ambiguous match

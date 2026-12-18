@@ -133,11 +133,8 @@ button, .tab, .seg button, .btn, summary { touch-action: manipulation; }
 /* ---- scrolling model: "doc" (the page scrolls, header is sticky) ---- */
 html.mode-doc { scroll-padding-top: calc(var(--top-h-real, 120px) + 12px); scrollbar-gutter: stable; }
 html.mode-doc .top { position: sticky; top: 0; }
-html.mode-doc .scroller { padding-bottom: calc(8px + var(--sa-bottom)); }
-html.mode-doc body.has-dock .scroller { padding-bottom: calc(120px + var(--sa-bottom)); }
-/* keyboard focus and scrolled-to cards stop above the floating dock */
-html.mode-doc.has-dock { scroll-padding-bottom: calc(110px + var(--sa-bottom)); }
-html.mode-shell.has-dock .scroller { scroll-padding-bottom: 110px; }
+html.mode-doc .scroller { padding-bottom: calc(24px + var(--sa-bottom)); }
+html.mode-doc, html.mode-shell .scroller { scroll-padding-bottom: calc(20px + var(--sa-bottom)); }
 
 /* ---- scrolling model: "shell" (fixed header, inner scroll area) ----
    The page is exactly as tall as the measured visible area (--app-h, set from
@@ -153,13 +150,7 @@ html.mode-shell .top { position: sticky; top: 0; flex: none; background: var(--b
 html.mode-shell .scroller {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
   -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-gutter: stable;
-  scroll-padding-top: 12px; padding-bottom: calc(8px + var(--sa-bottom));
-}
-html.mode-shell body.has-dock .scroller { padding-bottom: calc(120px + var(--sa-bottom)); }
-@media (max-width: 560px) {
-  html.mode-doc body.has-dock .scroller, html.mode-shell body.has-dock .scroller { padding-bottom: calc(150px + var(--sa-bottom)); }
-  html.mode-doc.has-dock { scroll-padding-bottom: calc(140px + var(--sa-bottom)); }
-  html.mode-shell.has-dock .scroller { scroll-padding-bottom: 140px; }
+  scroll-padding-top: 12px; padding-bottom: calc(24px + var(--sa-bottom));
 }
 /* retro-tinted scrollbars where supported */
 html, .scroller { scrollbar-color: var(--line) transparent; }
@@ -176,6 +167,7 @@ code { font-family: var(--mono); font-size: .92em; background: var(--surface-2);
 /* ---------- header ---------- */
 .top {
   z-index: 20;
+  container: header / inline-size;
   background: var(--bg);
   background: color-mix(in srgb, var(--bg) 90%, transparent);
   backdrop-filter: saturate(1.4) blur(12px); -webkit-backdrop-filter: saturate(1.4) blur(12px);
@@ -197,9 +189,7 @@ code { font-family: var(--mono); font-size: .92em; background: var(--surface-2);
 .tab .count { font: 800 0.6875rem/1 var(--mono); background: var(--text); color: var(--surface); border-radius: 999px; padding: 3px 6px; }
 .tab[aria-selected="true"] .count { background: var(--on-accent); color: var(--accent); }
 @media (max-width: 719px) {
-  .top-row { padding-top: 6px; padding-bottom: 10px; gap: 10px; }
-  .tabs { order: 3; width: 100%; }
-  .tab { flex: 1; justify-content: center; padding: 8px 6px; }
+  .tab { justify-content: center; }
 }
 @media (min-width: 720px) {
   .tabs { margin-left: 18px; }
@@ -207,8 +197,10 @@ code { font-family: var(--mono); font-size: .92em; background: var(--surface-2);
 
 /* status line */
 .chips { display: flex; align-items: center; min-width: 0; padding: 12px 0 2px; font: 600 0.75rem/1.4 var(--body); color: var(--muted); white-space: nowrap; }
-/* one line, whatever the width: the threads item gives way first (it leaves rather than be cut short: fitChips),
-   then a storage item that is fine; the engine item and warnings never */
+/* fitChips yields threads and target first. With large type, let the
+   remaining warnings take a second line instead of clipping them. */
+.chips:has(.chip-target.squeezed) { flex-wrap: wrap; row-gap: 4px; }
+.chips:has(.chip-target.squeezed) .chip { white-space: normal; overflow-wrap: anywhere; }
 .chip { display: block; flex: 0 0 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chip + .chip { margin-left: 9px; padding-left: 9px; border-left: 1.5px solid var(--line); }
 #chipThreads { flex-shrink: 100; }
@@ -267,7 +259,7 @@ h2, h3 { font-family: var(--display); letter-spacing: -.01em; }
 .card h2 { margin: 0 0 8px; font-size: 1.1875rem; }
 
 /* ---------- convert: drop zone ---------- */
-#tab-convert { display: grid; gap: 16px; align-items: start; }
+#tab-convert { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 #tab-convert > * + * { margin-top: 0; }
 .drop {
   position: relative; background: var(--surface); border: 2px solid var(--edge); border-radius: 22px; box-shadow: var(--shadow-lg);
@@ -316,14 +308,11 @@ h2, h3 { font-family: var(--display); letter-spacing: -.01em; }
 .earlier .out + .out, .earlier .note + h2, .earlier .note + .note { margin-top: 10px; }
 
 /* ---------- job cards ---------- */
-.jobs { display: grid; gap: 16px; }
-.job { position: relative; background: var(--surface); border: 2px solid var(--edge); border-radius: var(--radius); box-shadow: var(--shadow-lg); overflow: hidden; animation: pop .22s ease-out; }
-@keyframes pop { from { opacity: 0; transform: translateY(6px); } }
-.job::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: var(--line); }
-.job[data-state="running"]::before, .job[data-state="queued"]::before { background: linear-gradient(var(--accent), var(--accent-2), var(--accent-3)); }
-.job[data-state="done"]::before { background: var(--ok); }
-.job[data-state="error"]::before { background: var(--err); }
-.job[data-state="blocked"]::before { background: var(--warn); }
+.jobs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.job { position: relative; background: var(--surface); border: 2px solid var(--edge); border-radius: var(--radius); box-shadow: var(--shadow-lg); overflow: hidden; }
+.job[data-state="running"] { border-color: var(--accent); }
+.job[data-state="error"] { border-color: var(--err); }
+.job[data-state="blocked"] { border-color: var(--warn); }
 .job-head { display: flex; align-items: flex-start; gap: 14px; padding: 16px 10px 0 20px; }
 .badge {
   flex: none; width: 58px; height: 58px; border-radius: 13px; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -335,7 +324,13 @@ h2, h3 { font-family: var(--display); letter-spacing: -.01em; }
 .job-title { flex: 1; min-width: 0; padding-top: 3px; }
 .job-title h3 { margin: 0; font-size: 1.0625rem; line-height: 1.25; font-weight: 800; overflow-wrap: anywhere; }
 .job-title .sub { margin: 4px 0 0; font-size: 0.8125rem; color: var(--muted); overflow-wrap: anywhere; }
-.job-body { padding: 14px 18px 16px 20px; display: grid; gap: 12px; }
+.job-body { padding: 14px 18px 16px 20px; display: grid; gap: 14px; overflow-wrap: anywhere; }
+.job-notes, .controls { display: grid; gap: 8px; }
+.job-notes:empty, .controls:empty, .job:not([data-state="ready"]) .recovery-mode { display: none; }
+.job:is([data-state="running"], [data-state="queued"], [data-state="done"]) .controls { display: contents; }
+.job[data-state="queued"] .row-options,
+.job:is([data-state="running"], [data-state="queued"]) .controls > :is(.opts, .row, .fields, .resume-note),
+.job[data-state="done"] .controls > .opts { display: none; }
 
 .seg { display: inline-flex; flex-wrap: wrap; background: var(--surface-2); border: 2px solid var(--edge); border-radius: 12px; padding: 3px; gap: 3px; }
 .seg button { appearance: none; border: 0; background: transparent; border-radius: 8px; padding: 7px 13px; min-height: 34px; font: 800 0.8438rem/1 var(--display); color: var(--muted); cursor: pointer; }
@@ -372,10 +367,13 @@ details.opts > summary, details.log > summary { cursor: pointer; font: 800 0.812
 details > summary::-webkit-details-marker { display: none; }
 details > summary::before { content: ""; width: 0; height: 0; border-left: 6px solid currentColor; border-top: 5px solid transparent; border-bottom: 5px solid transparent; transition: transform .15s; }
 details[open] > summary::before { transform: rotate(90deg); }
+details.opts > summary { display: flex; }
+.estimate { margin-left: auto; font: 600 .8125rem/1.4 var(--body); text-transform: none; letter-spacing: 0; text-align: right; }
+.job:not(:only-child) .estimate { display: none; }
 details.opts[open] > .fields { margin-top: 10px; }
 @media (hover: hover) { details > summary:hover { color: var(--text); } }
 
-.note { border-radius: 12px; padding: 11px 14px; font-size: 0.875rem; background: var(--surface-2); border: 1.5px solid var(--line); }
+.note { overflow-wrap: anywhere; border-radius: 12px; padding: 11px 14px; font-size: 0.875rem; background: var(--surface-2); border: 1.5px solid var(--line); }
 .note.warn { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
 .note.err { background: var(--err-soft); color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, transparent); }
 .note.ok { background: var(--ok-soft); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
@@ -412,16 +410,21 @@ details.opts[open] > .fields { margin-top: 10px; }
   position: absolute; left: 2px; top: 2px; bottom: 2px; width: 0; max-width: calc(100% - 4px); border-radius: 2px;
   background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--accent-3));
   -webkit-mask: repeating-linear-gradient(90deg, #000 0 9px, transparent 9px 12px); mask: repeating-linear-gradient(90deg, #000 0 9px, transparent 9px 12px);
-  transition: width .35s steps(6, end);
+  transition: width .16s linear;
 }
 .bar.indet i { left: 0; width: 30%; animation: indet 1.3s infinite linear; }
 /* moved, not re-laid out: a transform runs off the main thread */
 @keyframes indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(340%); } }
-.ptext { display: flex; flex-wrap: wrap; gap: 4px 14px; font: 600 0.7812rem/1.4 var(--mono); color: var(--muted); }
-.ptext b { color: var(--text); font-weight: 800; }
+.ptext { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font: 600 .8125rem/1.4 var(--body); font-variant-numeric: tabular-nums; color: var(--muted); }
+.ptext b { margin-right: auto; font-size: .9375rem; color: var(--text); font-weight: 800; }
+.job .ptext { align-content: start; min-height: calc(2.45rem + 4px); }
+.job .ptext b { flex-basis: 100%; }
+.job .ptext span + span { margin-left: auto; }
 
 /* results */
-.result { display: grid; gap: 8px; }
+.result { display: grid; gap: 10px; }
+.completion { font-weight: 600; font-size: .9375rem; color: var(--ok); }
+.verify-row .small { flex: 1 1 9rem; }
 .outs { display: grid; gap: 8px; }
 .out { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 14px; border: 2px solid var(--edge); border-radius: 12px; background: var(--surface-2); }
 .out .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 700; font-size: 0.9062rem; }
@@ -433,8 +436,11 @@ details.opts[open] > .fields { margin-top: 10px; }
 pre.logtext, pre.console { margin: 8px 0 0; background: #0f0c22; color: #c9f7d8; border: 2px solid var(--edge); border-radius: 12px; padding: 12px 14px; font: 0.75rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; }
 pre.console { min-height: 110px; }
 code.cmd { display: block; font: 0.7812rem/1.55 var(--mono); background: var(--surface-2); padding: 9px 12px; border-radius: 10px; border: 1.5px dashed var(--line); overflow-wrap: anywhere; white-space: pre-wrap; }
-.job-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; padding: 12px 18px 16px 20px; border-top: 2px dashed var(--line); }
-.job-foot .btn.fit { flex: 0 0 auto; }
+.job-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; padding: 12px 18px 16px 20px; border-top: 1px solid var(--line); }
+.job-actions { display: contents; }
+.job-foot .log { min-width: 0; margin-right: auto; }
+.job-foot .log[open] { flex-basis: 100%; }
+.job-foot .btn.fit { flex: 0 0 auto; min-height: 44px; }
 .job-foot .state { margin-right: auto; font: 700 0.75rem/1 var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
 .dot { width: 9px; height: 9px; border-radius: 2px; background: var(--muted); display: inline-block; }
 .dot.run { background: var(--accent); animation: blink 1s steps(2, start) infinite; }
@@ -443,23 +449,13 @@ code.cmd { display: block; font: 0.7812rem/1.55 var(--mono); background: var(--s
 .dot.warn { background: var(--warn); }
 @keyframes blink { to { visibility: hidden; } }
 
-/* ---------- floating dock ---------- */
-.dock {
-  position: fixed; z-index: 15; left: 50%; transform: translateX(-50%);
-  bottom: calc(14px + var(--sa-bottom)); width: min(760px, calc(100vw - max(24px, env(safe-area-inset-left) + env(safe-area-inset-right) + 16px)));
-  background: var(--surface); border: 2px solid var(--edge); border-radius: 18px; box-shadow: var(--shadow-lg); padding: 10px 10px 10px 16px;
-}
-.dock .wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0; max-width: none; }
-.dock .summary { flex: 1 1 150px; min-width: 0; font: 700 0.75rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-.dock .summary b { color: var(--text); text-transform: none; font: 800 0.875rem/1.3 var(--display); letter-spacing: 0; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
-.dock .bar { margin-top: 6px; height: 12px; }
-@media (max-width: 560px) {
-  /* one compact row on phones: the summary beside the one action that matters now */
-  .dock { padding: 8px 8px 8px 12px; border-radius: 16px; }
-  .dock .summary { flex: 1 1 110px; }
-  .dock .btn.primary { flex: 0 1 auto; }
-  .dock .btn.ghost { padding-inline: 8px; }
-}
+/* Batch actions share the queue's scroll area, even with Safari's toolbar open. */
+.dock { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.dock .summary { flex: 1 1 12rem; font: 700 .875rem/1.45 var(--body); overflow-wrap: anywhere; }
+.dock .summary:empty { display: none; }
+.dock.single { color: var(--muted); justify-content: flex-end; }
+.dock .btn { min-width: 0; min-height: 44px; white-space: normal; text-align: center; }
+.dock #clearDone { box-shadow: none; }
 
 /* ---------- help ---------- */
 .help { max-width: 860px; margin: 0 auto; overflow-wrap: break-word; }
@@ -497,7 +493,10 @@ dialog .dbody > * { min-width: 0; }
 }
 
 /* ---------- toasts ---------- */
-.toasts { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(100px + var(--sa-bottom)); z-index: 30; display: grid; gap: 8px; width: min(520px, calc(100vw - 32px)); pointer-events: none; }
+.toasts:not(:empty) {
+  display: grid; gap: 8px; max-height: 25vh; overflow: auto; overflow-wrap: anywhere;
+  max-width: 600px; margin: 0 auto; padding: 6px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+}
 .toast { background: var(--toast-bg); color: var(--toast-fg); border: 2px solid var(--edge); padding: 11px 15px; border-radius: 12px; font-size: 0.875rem; font-weight: 600; box-shadow: 3px 3px 0 var(--accent); animation: tin .2s ease; pointer-events: auto; }
 .toast.err { background: var(--toast-err-bg); color: var(--toast-err-fg); border-color: var(--err); box-shadow: 3px 3px 0 var(--ink); }
 @keyframes tin { from { opacity: 0; transform: translateY(8px); } }
@@ -562,7 +561,7 @@ dialog .dbody > * { min-width: 0; }
 }
 /* touch screens get roomier targets, mouse/trackpad a little denser UI */
 @media (pointer: coarse) {
-  .btn.sm { min-height: 42px; }
+  .btn.sm { min-height: 44px; }
   .seg button { min-height: 44px; }
   .icon-btn { width: 44px; height: 44px; }
   details.opts > summary, details.log > summary, details.compat-notes > summary { min-height: 44px; }
@@ -583,40 +582,36 @@ dialog .dbody > * { min-width: 0; }
 @media (max-height: 520px) {
   .top-row { min-height: 50px; padding-top: 4px; padding-bottom: 4px; }
   .chips { padding-top: 6px; }
-  .dock { padding: 6px 8px 6px 12px; }
-  .dock .bar { display: none; }
   .drop { padding-top: 16px; }
   .drop-art { width: 64px; height: 64px; }
 }
-/* small phones in portrait (iPhone SE, 13 mini, 1st-gen SE): slimmer header */
-@media (max-width: 719px) and (max-height: 740px) {
-  .top-row { min-height: 0; padding-top: 4px; padding-bottom: 7px; gap: 7px; }
-  .logo { width: 32px; height: 32px; }
-  .wordmark { font-size: 1.25rem; }
-  .top .icon-btn { width: 40px; height: 40px; }
-  .tab { min-height: 36px; padding-top: 6px; padding-bottom: 6px; }
-  .tabs { padding: 3px; border-radius: 12px; }
-  .stripes { height: 4px; }
-  .chips { padding-top: 8px; }
+/* Compact navigation on phones. Give the tabs their own row at large text sizes. */
+@media (max-width: 719px) {
+  .top-row { min-height: 0; padding-block: 6px 9px; gap: 6px; }
+  .brand { min-width: 44px; min-height: 44px; justify-content: center; }
+  .tabs { flex: 1 1 auto; padding: 3px; gap: 2px; }
+  .top .tab { flex: 1 0 auto; padding: 6px; min-height: 44px; gap: 4px; }
+  .top .icon-btn { width: 44px; height: 44px; }
+  .chips { padding-block: 6px 10px; }
 }
-/* phones in landscape: brand, tabs and settings on a single row */
-@media (min-width: 520px) and (max-width: 719px) and (max-height: 520px) {
-  .top-row { padding-top: 4px; padding-bottom: 4px; }
-  .tabs { order: 0; width: auto; flex: 1 1 250px; margin-left: 8px; }
-  .top .icon-btn { width: 40px; height: 40px; }
-  .tab { min-height: 30px; }
+@container header (max-width: 35rem) {
+  .wordmark { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .top .tab { padding-inline: 4px; }
+  .logo { width: 36px; height: 36px; }
 }
-@media (min-width: 720px) and (max-height: 520px) {
-  .logo { width: 32px; height: 32px; }
-  .tab { min-height: 30px; }
+@container header (width < 20rem) {
+  .top-row .tabs { order: 3; flex-basis: 100%; justify-content: space-between; margin-left: 0; }
+  .top-row .wordmark { position: static; width: auto; height: auto; clip-path: none; font-size: min(1.25rem, 24px); }
+  .top-row .tab { font-size: min(1rem, 5.2vw); flex: 1 1 auto; justify-content: center; }
+}
+@media (max-width: 380px) {
+  .top .count { display: none; }
 }
 /* phones in landscape: the start screen's button in view without scrolling (the picture goes) */
 @media (max-height: 440px) and (orientation: landscape) { #tab-convert:not(.has-jobs) .drop-art { display: none; } }
 /* landscape phones: the slim tabs and header icon button stay comfortable to tap */
 @media (pointer: coarse) and (max-height: 520px) { .tab { min-height: 36px; } }
 @media (pointer: coarse) { .top .icon-btn { width: 44px; height: 44px; } }
-/* hide the floating bar while typing on touch devices so it never covers the field */
-html.kb-open .dock { display: none; }
 dialog { max-height: min(calc(var(--app-h, 100vh) * .88), 760px); }
 
 /* foldables and dual-screen devices: put the panes on either side of the hinge */
@@ -627,7 +622,7 @@ dialog { max-height: min(calc(var(--app-h, 100vh) * .88), 760px); }
     column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0) + 24px);
   }
   #tab-convert .drop { grid-row: span 3; position: sticky; top: 12px; margin: 0; max-width: none; }
-  #tab-convert .queue-tools, #tab-convert .jobs, #tab-convert #memTip, #tab-convert #iosTip, #tab-convert #earlier, #tab-convert #chdAudit { grid-column: 2; }
+  #tab-convert .dock, #tab-convert .queue-tools, #tab-convert .jobs, #tab-convert #memTip, #tab-convert #iosTip, #tab-convert #earlier, #tab-convert #chdAudit { grid-column: 2; }
 }
 @media (vertical-viewport-segments: 2) {
   html.mode-shell .scroller { scroll-padding-top: calc(env(viewport-segment-top 0 1) - env(viewport-segment-top 0 0) + 12px); }
@@ -637,10 +632,7 @@ dialog { max-height: min(calc(var(--app-h, 100vh) * .88), 760px); }
 body { overflow-x: clip; }
 .tab { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tabs { min-width: 0; }
-.dock .wrap > * { min-width: 0; }
-.dock .btn { min-width: 0; white-space: normal; text-align: center; }
 .btn { max-width: 100%; }
-@media (max-width: 719px) { .tab { flex: 1 1 0; } }
 
 /* keep fixed-size UI chrome readable when the user's text size is very large */
 .tab { font-size: max(0.75rem, min(0.9063rem, 3.6vw)); }
@@ -654,12 +646,12 @@ body { overflow-x: clip; }
 .queue-tools .btn { white-space: normal; overflow-wrap: anywhere; min-height: 44px; }
 #queueMissing { background: var(--warn-soft); color: var(--warn); }
 .row-options { flex: none; }
-.job.compact-job { box-shadow: var(--shadow); animation: none; }
+.job.compact-job { box-shadow: var(--shadow); }
 .compact-job .job-head { align-items: center; padding: 10px 8px 6px 16px; gap: 10px; }
 .compact-job .badge { width: 46px; height: 46px; }
 .compact-job .job-body { padding: 2px 16px 8px; }
 .compact-job .job-foot { padding: 8px 16px; border-top: 1px solid var(--line); }
-.compact-job .sysbadge { display: none; }
+.job .sysbadge { display: none; }
 .compact-job .ident-head { gap: 4px 8px; }
 .compact-job .job-title h3 { font-size: 1rem; }
 @media (max-width: 719px) {
@@ -667,23 +659,23 @@ body { overflow-x: clip; }
   .drop.compact { padding: 0; border: 0; background: none; box-shadow: none; }
   .drop.compact::before, .drop.compact h2 { display: none; }
   .drop.compact .row { margin: 0; }
-  .drop.compact .btn { min-height: 44px; }
+  .drop.compact .btn { min-height: 44px; padding-inline: 8px; font-size: .875rem; box-shadow: none; }
+  .drop.compact #addFolder { flex: none; width: 44px; }
+  .drop.compact #addFolder span { display: none; }
+  .drop.compact #queueTarget { color: var(--muted); border-color: var(--line); }
+  .job-body { gap: 12px; }
+  .job-foot { padding-block: 10px; }
+  .job .log > summary, .job .opts > summary { text-transform: none; letter-spacing: 0; font-size: .9375rem; }
   .compact-job .badge { display: none; }
   .compact-job .job-head { flex-wrap: wrap; gap: 6px; }
   .compact-job .job-title { flex-basis: 120px; }
   .job-head .row-options { min-height: 44px; }
   .compact-job .job-foot .btn { flex: 0 1 auto; }
   .compact-job .job-body { padding-inline: 14px; }
-  .dock .summary { overflow-wrap: anywhere; }
+  .dock:not(.single) .summary { flex-basis: 100%; }
+  .dock:not(.single) .btn { flex: 1 1 auto; padding-inline: 10px; }
 }
 
-html.mode-doc.has-dock, html.mode-shell.has-dock .scroller {
-  scroll-padding-bottom: calc(var(--dock-space, 140px) + var(--sa-bottom));
-}
-html.mode-doc body.has-dock .scroller, html.mode-shell body.has-dock .scroller {
-  padding-bottom: calc(var(--dock-space, 150px) + var(--sa-bottom));
-}
-.dock { max-height: 45vh; overflow-y: auto; }
 @media (min-width: 720px) {
   .compact-job { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .compact-job .job-foot { grid-column: 2; grid-row: 1 / 3; border: 0; flex-direction: column; }
@@ -693,12 +685,8 @@ html.mode-doc body.has-dock .scroller, html.mode-shell body.has-dock .scroller {
 @media (max-width: 560px) {
   .drop.compact { overflow: visible; }
   .drop.compact .btn, .queue-tools .btn { flex: 1 1 auto; }
-  .dock .wrap { gap: 6px; }
-  .dock #clearDone { padding-inline: 5px; font-size: .8rem; box-shadow: none; }
-  .dock .btn.primary { min-height: 44px; padding-inline: 10px; }
   .queue-tools .btn { min-width: 0; font-size: .8rem; padding-inline: 8px; }
   .queue-tools #queueMissing { flex-basis: 130px; }
-  .queue-tools #queueTarget { flex-basis: 105px; }
 }
 
 </style>
@@ -727,6 +715,7 @@ html.mode-doc body.has-dock .scroller, html.mode-shell body.has-dock .scroller {
     </div>
     <div class="top-actions"><button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings"><svg aria-hidden="true"><use href="#i-gear"/></svg></button></div>
   </div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
   <div class="stripes" aria-hidden="true"></div>
 </header>
 
@@ -751,7 +740,8 @@ html.mode-doc body.has-dock .scroller, html.mode-shell body.has-dock .scroller {
       <p class="lead">Turn <code>.cue</code>/<code>.bin</code>, <code>.gdi</code>, <code>.iso</code> and more into compact CHD files named after the real game, or unpack a <code>.chd</code> again. Pick every file of a game together.</p>
       <div class="row">
         <button class="btn primary" id="addFiles"><svg aria-hidden="true"><use href="#i-upload"/></svg>Choose files</button>
-        <button class="btn" id="addFolder" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg>Choose folder</button>
+        <button class="btn" id="addFolder" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg><span>Choose folder</span></button>
+        <button class="btn sm" id="queueTarget" hidden></button>
       </div>
       <p class="drop-hint">Drop more files anywhere on this page.</p>
       <ul class="systems" aria-label="Supported systems"><li style="--sys:#c8c8d4;--sys-fg:#1c1733">PS1</li><li style="--sys:#2f5bd3;--sys-fg:#fff">PS2</li><li style="--sys:#26262e;--sys-fg:#fff">PSP</li><li style="--sys:#4a4f63;--sys-fg:#fff">Saturn</li><li style="--sys:#ff7a1a;--sys-fg:#1c1733">Dreamcast</li><li style="--sys:#1f4ea8;--sys-fg:#fff">Sega CD</li><li style="--sys:#f1ead6;--sys-fg:#1c1733">PC Engine CD</li><li style="--sys:#d9b23a;--sys-fg:#1c1733">Neo Geo CD</li><li style="--sys:#b01e2f;--sys-fg:#fff">3DO</li><li style="--sys:#1c6fb8;--sys-fg:#fff">CD-i</li><li style="--sys:#e11d48;--sys-fg:#fff">Amiga CD32</li><li style="--sys:#6a4fb8;--sys-fg:#fff">Arcade</li></ul>
@@ -762,8 +752,14 @@ html.mode-doc body.has-dock .scroller, html.mode-shell body.has-dock .scroller {
     <div id="earlier" hidden></div>
     <div id="chdAudit" hidden></div>
     <div class="queue-tools" id="queueTools" hidden>
-      <button class="btn sm" id="queueTarget" hidden></button>
       <button class="btn sm" id="queueMissing" hidden></button>
+    </div>
+    <div class="dock" id="dock" role="region" aria-label="Batch actions" hidden>
+      <div class="summary" id="dockText"></div>
+      <button class="btn sm" id="saveAll" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg>Save all to folder</button>
+      <button class="btn sm" id="dlAll" hidden><svg aria-hidden="true"><use href="#i-download"/></svg>Download all</button>
+      <button class="btn primary" id="startAll"><svg aria-hidden="true"><use href="#i-play"/></svg>Start all</button>
+      <button class="btn sm ghost" id="clearDone" hidden>Clear finished</button>
     </div>
     <div class="jobs" id="jobs"></div>
   </section>
@@ -998,16 +994,6 @@ See https://llvm.org/LICENSE.txt for license information. Under the LLVM Excepti
 </main>
 </div>
 
-<div class="dock" id="dock" role="region" aria-label="Batch actions" hidden>
-  <div class="wrap">
-    <div class="summary"><div id="dockText"></div><div class="bar" id="dockBar" aria-hidden="true" hidden><i></i></div></div>
-    <button class="btn sm" id="saveAll" hidden><svg aria-hidden="true"><use href="#i-folder"/></svg>Save all to folder</button>
-    <button class="btn sm" id="dlAll" hidden><svg aria-hidden="true"><use href="#i-download"/></svg>Download all</button>
-    <button class="btn primary" id="startAll"><svg aria-hidden="true"><use href="#i-play"/></svg>Start all</button>
-    <button class="btn sm ghost" id="clearDone" hidden>Clear finished</button>
-  </div>
-</div>
-
 <dialog id="settings" aria-labelledby="settingsTitle">
   <div class="dhead"><h2 id="settingsTitle">Settings</h2><button type="button" class="icon-btn" id="settingsClose" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="dbody">
@@ -1108,7 +1094,6 @@ See https://llvm.org/LICENSE.txt for license information. Under the LLVM Excepti
   </form>
 </dialog>
 
-<div class="toasts" id="toasts" aria-live="polite"></div>
 <div class="sr-only" id="announce" role="status"></div>
 <div id="probes" aria-hidden="true" style="position:fixed;left:0;top:0;width:0;visibility:hidden;pointer-events:none">
   <div data-p="vh" style="position:absolute;height:100vh"></div><div data-p="dvh" style="position:absolute;height:100dvh"></div>
@@ -9374,9 +9359,10 @@ async function addEntriesNow(entries) {
     var nChd = created.filter(function (j) { return j.kind === 'chd'; }).length, nDisc = created.length - nChd;
     var m = 'Added ' + [nDisc ? plural(nDisc, 'disc') : '', nChd ? plural(nChd, 'CHD') : ''].filter(Boolean).join(' and ');
     if (ignored.length) m += ' · ignored ' + plural(ignored.length, 'file') + ' (' + ignored.slice(0, 3).join(', ') + (ignored.length > 3 ? '…' : '') + ')';
-    toast(m);
+    if (ignored.length) toast(m);
+    else announce(m);
     var first = created[0].el;
-    if (first && first.scrollIntoView) setTimeout(function () { first.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' }); }, 60);
+    if (created.length < jobs.length && first && first.scrollIntoView) setTimeout(function () { first.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' }); }, 60);
   } else if (ignored.length) {
     toast('Nothing to convert in ' + plural(ignored.length, 'file') + '. Add .cue/.bin, .gdi, .iso or .chd files.', 'err');
   } else if (already) {
@@ -10054,17 +10040,18 @@ function renderJob(job, append) {
   } }, 'Options');
   card.append(el('div', { class: 'job-head' }, badge, el('div', { class: 'job-title' }, h3, sub), expand, rm));
   var body = el('div', { class: 'job-body' });
-  var controls = el('div', { class: 'controls', style: 'display:grid;gap:12px' });
-  var notes = el('div', { style: 'display:grid;gap:8px' });
+  var controls = el('div', { class: 'controls' });
+  var notes = el('div', { class: 'job-notes' });
   var prog = el('div', { class: 'prog', hidden: true }, el('div', { class: 'bar', role: 'progressbar', 'aria-label': 'Progress', 'aria-valuemin': '0', 'aria-valuemax': '100' }, el('i')), el('div', { class: 'ptext' }));
   var result = el('div', { class: 'result', hidden: true });
   var logPre = el('pre', { class: 'logtext' });
   var cmd = el('code', { class: 'cmd' });
   var log = el('details', { class: 'log' }, el('summary', null, 'Details'), el('div', { style: 'margin-top:8px' }, cmd, logPre));
   // what the disc is (identification, missing files, errors) before how to convert it
-  body.append(notes, controls, prog, result, log);
-  var foot = el('div', { class: 'job-foot' });
-  card.append(body, foot);
+  body.append(notes, controls, prog, result);
+  // Keep the disclosure mounted when a status update replaces the action buttons.
+  var foot = el('div', { class: 'job-actions' });
+  card.append(body, el('div', { class: 'job-foot' }, log, foot));
   job.ui = { expand: expand, body: body, badge: badge, h3: h3, sub: sub, rm: rm, controls: controls, notes: notes, prog: prog, bar: prog.querySelector('i'), ptext: prog.querySelector('.ptext'), result: result, logPre: logPre, cmd: cmd, foot: foot, log: log };
   if (append) jobsBox.appendChild(card);
   refreshJob(job, true);
@@ -10124,12 +10111,13 @@ function refreshJob(job, full) {
     ui.result.remove();
     ui.prog.remove();
     renderNotes(job);
-    renderFoot(job);
     ui.compact = true;
+    renderFoot(job);
     return;
   }
   if (ui.compact) {
-    ui.body.append(ui.controls, ui.prog, ui.result, ui.log);
+    ui.body.append(ui.controls, ui.prog, ui.result);
+    ui.foot.before(ui.log);
     ui.compact = false;
     full = true;
   }
@@ -10141,8 +10129,7 @@ function refreshJob(job, full) {
   else $$('input,select,button', ui.controls).forEach(function (x) { x.disabled = busy; });
   renderNotes(job);
   ui.cmd.textContent = preview ? preview.cmdline : '';
-  ui.prog.hidden = !(job.state === 'running' || job.state === 'queued');
-  if (job.state === 'queued') setProgress(job, null, 'Waiting in queue…');
+  ui.prog.hidden = job.state !== 'running';
   renderResult(job);
   renderFoot(job);
 }
@@ -10351,7 +10338,11 @@ function renderControls(job, preview) {
       }
       var outSuffix = o.outFmt === 'xiso' ? '.xiso.iso' : o.outFmt === 'zso' ? '.zso' : (o.outFmt === 'cso1' || o.outFmt === 'cso2') ? '.cso' : o.outFmt === 'cdi-extract' ? '.cue + .bin' : '.chd';
       fields.append(textField('Output name', o.out, function (v) { o.out = v; job.outEdited = true; soft(); }, { hint: function () { return 'Saved as ' + outBase(job) + outSuffix; }, disabled: busy, wide: true }));
-      var det = el('details', { class: 'opts' }, el('summary', null, 'Options'), fields);
+      var summary = el('summary', null, 'Options');
+      if (job.state === 'ready' && !o.outFmt && jobImageBytes(job) >= 16 * 1048576) {
+        summary.append(el('span', { class: 'estimate' }, formatEstimate(estimateJobOut(job), estimateJobSec(job))));
+      }
+      var det = el('details', { class: 'opts' }, summary, fields);
       if (job.ui.optsOpen) det.open = true;
       job.ui.disclosure = det;
       box.append(det);
@@ -10484,7 +10475,7 @@ function renderResult(job) {
       } else if (job.opts.outFmt === 'cdi-extract') {
         box.append(el('div', { class: 'note ok' }, el('b', null, 'Extracted ' + plural(job.outputs.length, 'file') + ' from .cdi. '), 'Keep the .cue and track .bin files together in one folder.'));
       } else {
-        box.append(el('div', { class: 'note ok' }, el('b', null, 'Done. '), fmtBytes(job.outputs[0].size) + ' — ' + pct + '% of the original ' + fmtBytes(inBytes) + (job.elapsed ? ', in ' + fmtDur(job.elapsed / 1000) : '') + '.'));
+        box.append(el('div', { class: 'completion' }, el('b', null, 'Done. '), pct + '% of the original' + (job.elapsed ? ' · ' + fmtDur(job.elapsed / 1000) : '')));
       }
     } else if (job.kind === 'chd' && job.action === 'rename') {
       box.append(el('div', { class: 'note ok' }, el('b', null, 'Renamed copy ready. '), 'Delete the old file after saving this one.'));
@@ -10790,7 +10781,7 @@ function renderFoot(job) {
   if (unsaved(job)) st = ['ok', 'Ready to save'];
   else if (job.state === 'done' && job.outputs.length && job.outputs.every(function (o) { return o.kind === 'disk' || o.savedTo === 'Saved to folder'; })) st = ['ok', 'Saved to folder'];
   if (job.invalid) st = ['err', 'Can\u2019t convert'];
-  f.append(el('span', { class: 'state' }, el('span', { class: 'dot ' + st[0] }), st[1]));
+  if (job.invalid || job.ui.compact || (job.state !== 'ready' && job.state !== 'running')) f.append(el('span', { class: 'state' }, el('span', { class: 'dot ' + st[0] }), st[1]));
   if (job.state === 'ready') {
     var resumeReady = false;
     if (job.resumeFrom) {
@@ -10826,7 +10817,6 @@ function renderFoot(job) {
 function setProgress(job, pct, text, extra) {
   var ui = job.ui;
   if (!ui) return;
-  if (job === current) $('#dockBar i').style.width = (pct || 0) + '%';
   var barBox = ui.bar.parentNode;
   if (pct == null) { barBox.classList.add('indet'); ui.bar.style.width = ''; barBox.removeAttribute('aria-valuenow'); }
   else {
@@ -10834,7 +10824,7 @@ function setProgress(job, pct, text, extra) {
     ui.bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
     barBox.setAttribute('aria-valuenow', Math.round(Math.max(0, Math.min(100, pct))));
   }
-  barBox.setAttribute('aria-valuetext', text + (pct == null ? '' : ', ' + Math.round(pct) + '%'));
+  barBox.setAttribute('aria-valuetext', text + (pct == null || text.indexOf('%') >= 0 ? '' : ', ' + Math.round(pct) + '%'));
   ui.ptext.replaceChildren(el('b', null, text));
   (extra || []).forEach(function (x) { if (x) ui.ptext.append(el('span', null, x)); });
 }
@@ -10859,7 +10849,10 @@ function updateTabCount() {
     // touch screens have nothing to drop from
     var touch = window.matchMedia && matchMedia('(hover: none) and (pointer: coarse)').matches;
     d.querySelector('h2').textContent = jobs.length ? 'Add more games' : touch ? 'Choose your games' : 'Drop your games here';
-    $('#addFiles').lastChild.textContent = jobs.length ? 'Add more files' : 'Choose files';
+    $('#addFiles').classList.toggle('primary', !jobs.length);
+    $('#addFiles').lastChild.textContent = jobs.length ? 'Add files' : 'Choose files';
+    $('#addFolder').setAttribute('aria-label', jobs.length ? 'Add folder' : 'Choose folder');
+    $('#addFolder').querySelector('span').textContent = jobs.length ? 'Add folder' : 'Choose folder';
   }
 }
 
@@ -11153,8 +11146,7 @@ async function runJobNow(job) {
   job.approval = null;
   job.state = 'running';
   job.aborted = false;
-  job.progressPct = null;
-  updateDock(); // the dock's bar: not the last run's until this one reports
+  updateDock();
   var aborted = new Promise(function (resolve) { job.abortResolve = resolve; });
   // wait for p, or until the job is canceled or removed; true when it was
   async function stopped(p) {
@@ -11191,15 +11183,15 @@ async function runJobNow(job) {
   }
   // wait for any already-running speed test so conversions never race Tuning.measure()
   if (Tuning.running) {
-    setProgress(job, null, 'Measuring this device\u2019s speed (only once)\u2026');
+    setProgress(job, null, 'Measuring this device\u2019s speed\u2026');
     if (await stopped(Tuning.running.catch(function () {}))) return;
     if (job.state !== 'running') return;
   }
   // Measure once for substantial compression workloads.
   if (job.kind === 'create' && job.opts.preset !== 'none' && job.disc !== 'ld' && settings.threads === 'auto' && !Tuning.result && needsCalibration(queuedImageBytes(job))) {
-    setProgress(job, null, 'Measuring this device\u2019s speed (only once)\u2026');
+    setProgress(job, null, 'Measuring this device\u2019s speed\u2026');
     if (await stopped(ensureTuned(function (n, rate) {
-      if (!job.aborted) setProgress(job, null, 'Measuring this device\u2019s speed (only once)\u2026', [plural(n, 'thread') + ': ' + rate.toFixed(1) + ' MB/s']);
+      if (!job.aborted) setProgress(job, null, 'Measuring this device\u2019s speed\u2026', [plural(n, 'thread') + ': ' + rate.toFixed(1) + ' MB/s']);
     }))) return;
     if (job.state !== 'running') return;
   }
@@ -11387,7 +11379,7 @@ async function runJobNow(job) {
   job.storeId = storeId;
   job.storeSession = storeSess;
   var runDirPath = resumeInfo ? Store.dirPath(storeId, storeSess) : Store.claim(job.id);
-  var t0 = performance.now(), phaseStart = t0, lastPhase = '', lastPct = 0, resumeBasePct = 0, workerError = '';
+  var t0 = performance.now(), phaseStart = t0, lastPhase = '', resumeBasePct = 0, workerError = '';
   var hiddenAt = document.hidden ? performance.now() : 0, hiddenMs = 0;
   function onRunVis() {
     if (document.hidden) { if (!hiddenAt) hiddenAt = performance.now(); }
@@ -11415,7 +11407,6 @@ async function runJobNow(job) {
       if (!customWorker) return;
       var pct = Math.max(0, Math.min(100, m.done || 0));
       var phase = spec.xisoRepack ? 'Repacking XISO' : spec.cdiExtract ? 'Extracting .cdi' : 'Compressing';
-      lastPct = pct;
       var curHidden = hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0);
       var el2 = Math.max(0.1, (performance.now() - phaseStart - curHidden) / 1000);
       var eta = pct > 2 ? el2 * (100 - pct) / pct : NaN;
@@ -11436,7 +11427,6 @@ async function runJobNow(job) {
     onResumed: function (m) {
       job.resumedAt = m.pct;
       resumeBasePct = m.pct;
-      lastPct = m.pct;
       phaseStart = performance.now();
       hiddenMs = 0;
       hiddenAt = document.hidden ? phaseStart : 0;
@@ -11452,7 +11442,6 @@ async function runJobNow(job) {
         lastPhase = phase; phaseStart = performance.now(); hiddenMs = 0; hiddenAt = document.hidden ? phaseStart : 0;
         if (!/^Compressing/i.test(phase)) resumeBasePct = 0;
       }
-      lastPct = pct;
       var curHidden = hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0);
       var el2 = Math.max(0.1, (performance.now() - phaseStart - curHidden) / 1000);
       var deltaPct = pct - resumeBasePct;
@@ -11472,7 +11461,6 @@ async function runJobNow(job) {
     onStorage: storageGuard(spec.outMode, memoryNeed(Object.assign({}, spec, { outMode: 'mem' })))
   });
   if (cpuThrottle > 0 && job.run && job.run.setThrottle) job.run.setThrottle(cpuThrottle);
-  job.progressPct = function () { return lastPct; };
   try {
     var res = await job.run.promise;
     job.elapsed = performance.now() - t0;
@@ -11650,7 +11638,7 @@ function verifyRow(job) {
   var v = job.verify, row = el('div', { class: 'row verify-row' });
   if (!v) {
     row.append(el('button', { class: 'btn sm', onclick: function () { verifyResult(job); } }, icon('i-check'), 'Verify'),
-      el('span', { class: 'small muted' }, 'Read the CHD back and check it holds exactly the data it was made from.'));
+      el('span', { class: 'small muted' }, 'Read the CHD back to check for errors.'));
     return row;
   }
   if (v.state === 'running') {
@@ -12489,7 +12477,7 @@ async function writeFolder(list) {
 }
 
 /* ============================================================
-   dock (bottom bar) & conditional beforeunload (BFCache-safe)
+   queue summary & conditional beforeunload (BFCache-safe)
    ============================================================ */
 var unloadGuarded = false;
 function onBeforeUnload(e) {
@@ -12524,6 +12512,9 @@ function estimateJobSec(job) {
   var mult = job.kind === 'chd' ? 3.0 : p === 'none' ? 6.0 : (p === 'fast' || p === 'zstd' || p === 'mister') ? 2.2 : p === 'plan' ? 1.5 : p === 'ultra' ? 0.55 : 1.0;
   return sz / (1048576 * baseRate * mult);
 }
+function formatEstimate(bytes, seconds) {
+  return '~' + fmtBytes(bytes) + ' CHD' + (seconds >= 5 ? ' · ~' + fmtDur(seconds) : '');
+}
 function updateDock() {
   var dock = $('#dock');
   if (!dock) return;
@@ -12546,20 +12537,12 @@ function updateDock() {
       readySecEst += estimateJobSec(j);
     }
   });
-  dock.hidden = !jobs.length || activeTab !== 'convert';
-  document.body.classList.toggle('has-dock', !dock.hidden);
-  document.documentElement.classList.toggle('has-dock', !dock.hidden);
-  var parts = [];
-  if (counts.running) parts.push(el('b', null, current ? current.title : 'Working'));
+  var single = jobs.length === 1, parts = [];
+  if (counts.running) parts.push(counts.running + ' running');
   if (counts.queued) parts.push(counts.queued + ' queued');
   if (counts.ready) {
-    var rStr = counts.ready + ' ready';
-    if (readyCreateIn >= 16 * 1048576 && readyOutEst > 0) {
-      rStr += ' (~' + fmtBytes(readyOutEst) + ' CHD';
-      if (readySecEst >= 5) rStr += ' \u00b7 ~' + fmtDur(readySecEst);
-      rStr += ')';
-    }
-    parts.push(rStr);
+    parts.push(counts.ready + ' ready');
+    if (readyCreateIn >= 16 * 1048576 && readyOutEst > 0) parts.push(formatEstimate(readyOutEst, readySecEst));
   }
   var missing = $('#queueMissing');
   missing.hidden = !counts.blocked || jobs.length < 2;
@@ -12575,7 +12558,9 @@ function updateDock() {
   if (pending) parts.push(pending + ' to save');
   if (counts.error) parts.push(counts.error + ' failed');
   if (counts.cant) parts.push(counts.cant + ' can\u2019t convert');
-  // Warn in dock if summed ready output exceeds cached OPFS free quota
+  // A single card already shows its state, estimate and multi-output actions.
+  if (single) parts = [];
+  // Warn if summed ready output exceeds cached OPFS free quota
   if (readyOutEst > 0 && settings.storage !== 'folder' && Store.available) {
     var now = Date.now();
     if (now - cachedQuota.at > 10000) {
@@ -12595,15 +12580,20 @@ function updateDock() {
   var t = $('#dockText');
   t.replaceChildren();
   parts.forEach(function (p, i) { if (i) t.append(' · '); t.append(p); });
-  var bar = $('#dockBar');
-  bar.hidden = !current;
-  if (current) bar.querySelector('i').style.width = (current.progressPct ? current.progressPct() : 0) + '%';
-  var nOut = allOut.length, single = jobs.length === 1;
+  var nOut = allOut.length;
+  dock.hidden = !jobs.length || activeTab !== 'convert' || (single && !parts.length && !clearable);
+  dock.classList.toggle('single', single);
+  // Keep the same reading and focus order as the visual layout. Finishing
+  // one game must not insert a new row above it and shift the save button.
+  var list = $('#jobs');
+  if (single && clearable) {
+    if (list.nextElementSibling !== dock) list.after(dock);
+  } else if (list.previousElementSibling !== dock) list.before(dock);
   $('#startAll').hidden = single || !counts.ready;
   $('#startAll').lastChild.textContent = counts.ready === 1 ? 'Start 1 game' : 'Start all (' + counts.ready + ')';
-  $('#dlAll').hidden = !nOut || (nOut === 1 && (single || !pending || counts.ready > 0));
+  $('#dlAll').hidden = single || !nOut || (nOut === 1 && (!pending || counts.ready > 0));
   $('#dlAll').lastChild.textContent = nOut === 1 ? (viaShare(allOut) ? 'Save to Files' : 'Download') : (viaShare(allOut) ? 'Save all to Files' : 'Download all') + ' (' + nOut + ')';
-  $('#saveAll').hidden = !window.showDirectoryPicker || nOut < 2;
+  $('#saveAll').hidden = single || !window.showDirectoryPicker || nOut < 2;
   // one primary action at a time: start what's ready, then, once nothing is left to do, save the results
   var settledAll = !counts.ready && !counts.queued && !counts.running;
   $('#dlAll').className = 'btn' + (settledAll ? ' primary' : ' sm');
@@ -12902,7 +12892,7 @@ async function cliRun() {
     if (ci < 0) ci = args.indexOf('--compression');
     var comp = ci >= 0 ? args[ci + 1] : '';
     if (Tuning.running || (isCreate && comp !== 'none' && needsCalibration(inputs.reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0)))) {
-      ptext.textContent = 'Measuring this device\u2019s speed (only once)\u2026';
+      ptext.textContent = 'Measuring this device\u2019s speed\u2026';
       await Promise.race([(Tuning.running ? Tuning.running.catch(function () {}) : ensureTuned()), cliAborted]);
       if (cli.canceled) { var ce1 = new Error('Canceled'); ce1.canceled = true; throw ce1; }
       ptext.textContent = 'Running\u2026';
@@ -13101,10 +13091,6 @@ function initViewport() {
   // the status line's own width: window resizes, and also a scrollbar appearing or fonts loading
   if (window.ResizeObserver) {
     new ResizeObserver(function () { fitChips(); }).observe($('#chips'));
-    new ResizeObserver(function (entries) {
-      var dock = entries[0].target;
-      if (!dock.hidden) rootEl.style.setProperty('--dock-space', (dock.offsetHeight + 28) + 'px');
-    }).observe($('#dock'));
   }
   else window.addEventListener('resize', fitChips);
   window.addEventListener('orientationchange', settleMeasure);
@@ -13258,9 +13244,9 @@ function setChip(id, text, cls) {
 // the status line stays on one line: threads gives way first, then target on very narrow screens
 function updateQueueTools() {
   var target = $('#queueTarget');
-  target.hidden = !$('#chipTarget').classList.contains('squeezed');
+  target.hidden = !jobs.length || !$('#chipTarget').classList.contains('squeezed');
   target.textContent = 'Target · ' + targetProfile().short;
-  $('#queueTools').hidden = !jobs.length || (target.hidden && $('#queueMissing').hidden);
+  $('#queueTools').hidden = !jobs.length || $('#queueMissing').hidden;
 }
 function fitChips() {
   var box = document.getElementById('chips');
