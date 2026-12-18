@@ -4,32 +4,28 @@
 Needs Playwright with Chromium (pip install playwright && playwright install chromium) and the
 synthetic test discs (python3 tests/fixtures/make_fixtures.py). Then run render.py.
 
-- desktop-<theme>.png: 1280x800 at 2x, three games added, the first converted
-- phone-start-<theme>.png: 390x844 at 3x, the empty start screen
-- phone-ident-<theme>.png: 390x844 at 3x, a PlayStation disc identified, with its version picker
+- desktop-<theme>.png: 1060x900 at 2x, two compact rows and a verified CHD ready to save
+- phone-start-<theme>.png: 390x680 at 3x, the empty start screen
+- phone-ident-<theme>.png: 390x680 at 3x, a PlayStation disc identified, with its version picker
+- phone-progress-<theme>.png: 390x680 at 3x, a live PSP conversion
+- phone-queue-<theme>.png: 390x876 at 3x, one ready, one missing a track and one to save
 """
 import functools, http.server, os, sys, threading
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..', '..')
 DIST = os.path.abspath(os.path.join(ROOT, 'dist'))
 FIX = os.path.abspath(os.path.join(ROOT, 'tests', '.cache', 'fixtures'))
 OUT = os.path.join(ROOT, 'docs', 'screenshots')
-SATURN = ['albert odyssey.cue', 'albert odyssey.bin']
+DREAMCAST = ['aerowings.gdi', 'track01.bin', 'track02.raw', 'track03.bin']
+PS1 = ['twine.cue', 'twine.bin']
 MGS = ['mgs disc1.cue', 'mgs disc1 (Track 1).bin', 'mgs disc1 (Track 2).bin']
 PS2 = ['agent.iso']
+MISSING = ['ax101.cue', 'ax101.bin']  # deliberately leave out ax101 audio.bin
 if not os.path.exists(os.path.join(FIX, 'agent.iso')):
     sys.exit('no test discs in %s: run tests/fixtures/make_fixtures.py first' % FIX)
 
-# settings, and a stored speed test (4 threads) so the page doesn't measure the device first
-SEED = '''t => {
-  localStorage.clear();
-  localStorage.setItem('chdman-web-settings', JSON.stringify({ theme: t }));
-  const cores = navigator.hardwareConcurrency || 4;
-  localStorage.setItem('chdman-web-tuning', JSON.stringify({ key: cores + '|' + navigator.userAgent,
-    threads: 4, rate: 1, steps: [[1, 1]], cores, date: Date.now() }));
-}'''
 SETTLED = '''n => {
   const cards = [...document.querySelectorAll('#jobs article.job')];
   return cards.length === n && cards.every(c => /^(ready|blocked|done)$/.test(c.dataset.state) &&
@@ -38,25 +34,69 @@ SETTLED = '''n => {
 
 
 def open_page(browser, theme, phone):
-    ctx = browser.new_context(viewport={'width': 390, 'height': 844} if phone else {'width': 1280, 'height': 800},
-                              device_scale_factor=3 if phone else 2, is_mobile=phone, has_touch=phone, color_scheme=theme)
+    ctx = browser.new_context(viewport={'width': 390, 'height': 680} if phone else {'width': 1060, 'height': 900},
+                              device_scale_factor=3 if phone else 2, is_mobile=phone, has_touch=phone, color_scheme=theme,
+                              user_agent=phone_agent if phone else None)
     pg = ctx.new_page()
-    pg.goto(PAGE)
-    pg.evaluate(SEED, theme)
     pg.goto(PAGE)
     pg.wait_for_function("/ready/i.test(document.querySelector('#chipEngine').textContent)", timeout=60000)
     return ctx, pg
 
 
 def add(pg, names):
+    count = pg.locator('#jobs article.job').count()
     with pg.expect_file_chooser() as fc:
         pg.click('#addFiles')
     fc.value.set_files([os.path.join(FIX, n) for n in names])
+    pg.wait_for_function(SETTLED, arg=count + 1, timeout=120000)
+
+
+def queue(pg, phone):
+    # Add separately to keep the same order even if identification finishes out of order.
+    for files in (DREAMCAST, MISSING if phone else PS2, PS1):
+        add(pg, files)
+    game = pg.locator('#jobs article.job').last
+    game.get_by_role('button', name='Create CHD', exact=True).click()
+    expect(game).to_have_attribute('data-state', 'done', timeout=120000)
+    expect(pg.locator('.compact-job .row-options')).to_have_count(1 if phone else 2)
+    if phone:
+        expect(pg.locator('#queueTarget')).to_be_visible()
+        expect(pg.locator('#queueMissing')).to_have_text('Missing ax101 audio.bin')
+        expect(pg.locator('#startAll')).to_have_text('Start 1 game')
+        expect(pg.locator('#dockText')).to_have_text('1 ready · 1 needs files · 1 to save')
+    else:
+        game.get_by_role('button', name='Verify', exact=True).click()
+        expect(game.locator('.verify-note.ok')).to_be_visible(timeout=30000)
+        expect(pg.locator('#startAll')).to_have_text('Start all (2)')
+        expect(pg.locator('#dockText')).to_contain_text('1 to save')
+
+
+def live_conversion(pg, theme):
+    # Repeat the synthetic disc in a Blob so even a fast machine has time
+    # to capture the actual compressor and its real progress messages.
+    pg.evaluate("""() => document.addEventListener('change', e => {
+        const input = e.target, disc = input.files[0], files = new DataTransfer();
+        files.items.add(new File(Array(20).fill(disc), disc.name));
+        input.files = files.files;
+    }, {capture: true, once: true})""")
+    add(pg, ['frwl.iso'])
+    pg.get_by_role('button', name='Create CHD', exact=True).click()
+    pg.wait_for_function("""() => {
+        const meter = document.querySelector('.job .bar');
+        return meter && +meter.getAttribute('aria-valuenow') >= 35 &&
+          meter.getAttribute('aria-valuetext').startsWith('Compressing');
+    }""")
+    shot(pg, 'phone-progress-%s.png' % theme)
+    expect(pg.locator('.bar:visible')).to_have_count(1, timeout=1000)
+    expect(pg.locator('.job')).to_have_attribute('data-state', 'done', timeout=60000)
 
 
 def shot(pg, name):
-    pg.evaluate("document.querySelectorAll('#toasts .toast').forEach(t => t.remove())")
-    pg.wait_for_timeout(300)
+    # Let notifications expire and return to the top after the last click.
+    pg.wait_for_function("!document.querySelector('#toasts .toast')")
+    pg.mouse.move(2, 2)
+    pg.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+    pg.evaluate("document.fonts.ready")
     pg.screenshot(path=os.path.join(OUT, name), animations='disabled')
     print(name)
 
@@ -71,28 +111,28 @@ PAGE = 'http://127.0.0.1:%d/discpress.html' % srv.server_address[1]
 
 os.makedirs(OUT, exist_ok=True)
 with sync_playwright() as p:
+    phone_agent = p.devices['iPhone 13']['user_agent']
     b = p.chromium.launch()
     for theme in ('light', 'dark'):
         ctx, pg = open_page(b, theme, phone=False)
-        n = 0
-        for names in (SATURN, MGS, PS2):  # one at a time, so the cards keep this order
-            add(pg, names)
-            n += 1
-            pg.wait_for_function(SETTLED, arg=n, timeout=120000)
-        first = pg.locator('#jobs article.job').first
-        first.locator('.job-foot button.primary').click()
-        pg.wait_for_function("/^(done|error)$/.test(document.querySelector('#jobs article.job').dataset.state)", timeout=120000)
-        if pg.evaluate("document.querySelector('#jobs article.job').dataset.state") != 'done':
-            sys.exit('first job failed while taking desktop-%s.png' % theme)
-        pg.evaluate('window.scrollTo(0, 0)')
+        queue(pg, phone=False)
         shot(pg, 'desktop-%s.png' % theme)
         ctx.close()
 
         ctx, pg = open_page(b, theme, phone=True)
         shot(pg, 'phone-start-%s.png' % theme)
         add(pg, MGS)
-        pg.wait_for_function(SETTLED, arg=1, timeout=120000)
         shot(pg, 'phone-ident-%s.png' % theme)
+        ctx.close()
+
+        ctx, pg = open_page(b, theme, phone=True)
+        live_conversion(pg, theme)
+        ctx.close()
+
+        ctx, pg = open_page(b, theme, phone=True)
+        pg.set_viewport_size({'width': 390, 'height': 876})
+        queue(pg, phone=True)
+        shot(pg, 'phone-queue-%s.png' % theme)
         ctx.close()
     b.close()
 srv.shutdown()

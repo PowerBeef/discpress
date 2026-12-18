@@ -3,7 +3,7 @@
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/brand/hero-mobile-dark.png">
     <source media="(max-width: 600px)" srcset="docs/brand/hero-mobile-light.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/hero-dark.png">
-    <img src="docs/brand/hero-light.png" width="100%" alt="Discpress — convert and verify retro disc images in your browser">
+    <img src="docs/brand/hero-light.png" width="100%" alt="Discpress converts and verifies disc images in your browser. One offline HTML file supports CHD, CSO, ZSO and XISO.">
   </picture>
 </p>
 
@@ -19,8 +19,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PowerBeef/discpress/releases/tag/v2.1.0"><b>v2.1.0</b></a> &nbsp;·&nbsp;
-  <a href="#get-started">Quick start</a> &nbsp;·&nbsp;
+  <a href="#get-started"><b>Quick start</b></a> &nbsp;·&nbsp;
+  <a href="#conversion-queue">Queue</a> &nbsp;·&nbsp;
   <a href="#target-profiles">Targets</a> &nbsp;·&nbsp;
   <a href="#formats-and-hardware-outputs">Formats</a> &nbsp;·&nbsp;
   <a href="#supported-systems">Systems</a> &nbsp;·&nbsp;
@@ -29,42 +29,76 @@
   <a href="#under-the-hood">Developers</a>
 </p>
 
-**Discpress packs a game’s disc image and audio tracks into one compressed CHD file.** You can also unpack a CHD, verify it or prepare CSO, ZSO and Xbox XISO files. Your games stay on your device. Discpress runs in your browser and is free and [open source](LICENSE).
+**Discpress packs a disc image and its audio tracks into one compressed CHD file.** You can also extract and verify CHDs or prepare CSO, ZSO and Xbox XISO files. Your games stay on your device. Discpress is free and [open source](LICENSE).
+
+**[v2.1.1](https://github.com/PowerBeef/discpress/releases/tag/v2.1.1)** keeps progress, time remaining and **Cancel** together on the active game. Batch controls scroll with the queue so they stay clear of your results in Safari and other browsers.
 
 ## Get started
 
 [Download the offline app](https://github.com/PowerBeef/discpress/releases/latest/download/discpress.html) (one HTML file, 3.2 MiB) and open it in your browser, or [use the same app online](https://powerbeef.github.io/discpress/). **On iPhone and iPad, open the online version in Safari**, especially for large games.
 
-1. Click **Choose files** or drop files on the page. For a CD, select the `.cue` and **every** referenced track together. For a DVD, start with the `.iso`.
-2. **Check the title and target.** Leave **Universal** selected for a standard CHD. Review any warnings and use **Options** to change the output name or format.
-3. Select **Create CHD** for one disc or **Start all** for a batch. When a job finishes, choose **Download** or **Save to Files**, or check your selected output folder.
-4. Choose **Verify** to compare the CHD’s contents with its stored checksums when available. Keep the originals until you’ve checked the result.
+1. Drop files on the page or use **Choose files**. Add the `.cue` or `.gdi` with **every** track it references. For a DVD, start with the `.iso`.
+2. **Check the title and target.** Leave **Universal** selected for a standard CHD. Review any warnings. Use **Options** to change the output name or format.
+3. Choose **Create CHD** for one disc or **Start all** for the ready games in a batch.
+4. Use **Verify** to check the CHD against its stored checksums. Save it with **Download** or **Save to Files**. If you chose an output folder, look there. Keep your originals until you’ve checked the saved copy.
 
-In batches of three or more, **Options** expands a compact game row. Use the missing-file shortcut to find an incomplete game. The batch summary counts games waiting to be saved separately from finished games.
+> **Upgrading?** Finish conversions and save your results first. Download a fresh copy for offline use. The online app updates on your next connected visit. If a conversion was interrupted in an older version, add the original files and start over.
 
-With automatic threads, desktop batches up to 128 MiB can start without a speed test. Larger batches and mobile devices use a speed test when needed. A saved measurement or a manual thread count takes precedence.
+## Conversion queue
 
-> **Upgrading to [v2.1.0](https://github.com/PowerBeef/discpress/releases/tag/v2.1.0)?** Finish or save your work before switching versions. Offline users need to download a fresh copy. If a conversion was interrupted in an older version, restart it with the original files.
+For one game, start the conversion on its card. The progress bar shows how much work is complete. The percentage **of the original** compares the compressed size with the source size. Open **Details** to see the command and log.
+
+For a batch, the summary and actions sit above the games. Tap **Convert** again to return to the top. With three or more games, simple conversions use compact rows. Choose **Options** before starting a game to review its settings. Rows you edit stay expanded.
 
 <p align="center">
   <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/screenshots/phone-queue-dark.png">
+    <source media="(max-width: 600px)" srcset="docs/screenshots/phone-queue-light.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/showcase-dark.png">
-    <img src="docs/brand/showcase-light.png" width="100%" alt="Desktop conversion queue with a finished Saturn CHD and a PlayStation disc, alongside the phone file picker">
+    <img src="docs/brand/showcase-light.png" width="100%" alt="Discpress queue with AeroWings ready to convert, an Options button for the disc and a batch summary showing one result to save.">
   </picture>
 </p>
 
+<p align="center">
+  <sub>Captured with synthetic test discs &nbsp;·&nbsp; <a href="docs/screenshots/">All screenshots</a></sub>
+</p>
+
+- **Ready** counts games you can start now. If only one game in a batch is ready, **Start 1 game** runs it while the others wait.
+- **Needs files** means a track or companion file is missing. Select the missing filename above the queue to jump to the game, then choose **Add missing files**.
+- **To save** counts finished games with unsaved results. Even after **Verified** appears, choose **Download** or **Save to Files** before clearing the queue.
+
+<details>
+<summary><b>Phone screenshots</b> · Choose files, identify a disc and follow a conversion</summary>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-start-dark.png">
+    <img src="docs/screenshots/phone-start-light.png" width="260" alt="Choose files on the phone start screen.">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-ident-dark.png">
+    <img src="docs/screenshots/phone-ident-light.png" width="260" alt="A PlayStation disc matched by serial number, with a picker to choose the correct release.">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-progress-dark.png">
+    <img src="docs/screenshots/phone-progress-light.png" width="260" alt="A PSP image being compressed with one progress bar and the Details and Cancel controls below it.">
+  </picture>
+</p>
+
+</details>
+
 ## Target profiles
 
-Use **Target** at the top of the page to set defaults for the batch. For example, **Universal** keeps a PS2 DVD as a DVD CHD. **Legacy** writes it as a CD CHD for older emulators such as AetherSX2.
+Use **Target** at the top of the page to set defaults for the batch. On narrow screens, tap the current target above the queue, such as **Target · Universal**, or open **Settings → Target environment**.
 
 | Target | When to use it |
 | --- | --- |
-| **Universal** | Start here for standard MAME compression and the default disc layout. |
+| **Universal** | Start here for standard MAME compression. PS2 DVDs stay DVD CHDs. |
 | **Fast Universal** | Speed up a batch with the same standard codecs. Compressed file sizes can differ. |
 | **ES-DE / PC** | Group discs in `Game.m3u/` folders for ES-DE or RetroDECK and keep cue sheets where compatible. |
 | **Handheld** | Put discs in `_discs/` and use CD CHDs for PS2 DVDs on older Android emulators. |
-| **MiSTer FPGA** | Use four-sector Zstd/FLAC compression for supported CD cores. Other systems fall back to the fast preset. |
-| **Legacy** | Use CD CHDs for older PS2 emulators and uncompressed PC discs for DOSBox Pure. |
+| **MiSTer FPGA** | Use four-sector Zstd/FLAC compression for supported CD cores. Other systems fall back to Fast Universal. |
+| **Legacy** | Write PS2 DVDs as CD CHDs for older emulators such as AetherSX2. Use uncompressed PC CDs for DOSBox Pure. |
 
 <details>
 <summary><b>Choose a compression preset for one disc</b></summary>
@@ -164,7 +198,9 @@ Drop existing CHDs to inspect their headers, metadata and track layouts against 
 
 The bundled Redump catalog contains **33,312 entries** in 17 system groups (2026.08.01). A serial number can suggest a title even when the disc’s checksums differ.
 
-**To check every track**, add a matching Redump or No-Intro catalog (`.dat`, `.xml` or a ZIP containing either) under **Settings → Your DAT files**. Discpress compares supported source images before conversion and checks existing optical CHDs when you run **Verify**. If the browser can’t store your catalog, add it again on your next visit.
+**To check every track**, add a matching Redump or No-Intro catalog (`.dat`, `.xml` or a ZIP containing either) under **Settings → Your DAT files**. Discpress compares supported source images before conversion and checks existing optical CHDs when you run **Verify**.
+
+While a large catalog loads, you can choose **Cancel import** to keep the existing catalog. If the browser can’t store your catalog, add it again on your next visit.
 
 **To repair a CHD**, review its warning and select the offered fix. Some fixes copy or recompress the image. Others need temporary space to extract and rebuild it. Save to a separate location and verify the new file before replacing your original. For automatic checks, enable **Settings → Verify each new CHD after creating it**.
 
@@ -191,6 +227,15 @@ Storage availability depends on the browser, device and privacy settings. A down
 </details>
 
 <details>
+<summary><b>When does Discpress run a speed test?</b></summary>
+
+On **Automatic**, Discpress can run a speed test to choose the thread count for compression. Desktop conversions can skip the test when the total image size is known and at most **128 MiB**. **Start all** counts eligible games together. Larger batches, unknown sizes and mobile devices still use the test when needed. A saved measurement or manual thread count takes priority.
+
+In [three local Chromium runs](docs/performance-plan-2026-12-11.md#local-results), skipping the test cut the median first conversion of a synthetic 127 MiB DVD from **8.52 s to 1.95 s**. With a saved measurement, both versions took about 1.8 s.
+
+</details>
+
+<details>
 <summary><b>How should I save a large game?</b></summary>
 
 Check the storage indicator before starting. If it says **Results in memory**, save each result before closing or reloading the page.
@@ -204,9 +249,9 @@ Check the storage indicator before starting. If it says **Results in memory**, s
 <details>
 <summary><b>Can I resume an interrupted conversion?</b></summary>
 
-Compressed CHD creation can resume after the first checkpoint when the browser provides private storage (OPFS). Computing the recovery fingerprint requires reading all inputs, which adds startup time on large discs.
+Compressed CHD creation can resume after the first checkpoint when the browser provides private storage (OPFS). **Checking source files for recovery** shows how much of the input Discpress has read. This can take time on large discs. Discpress keeps the checkpoint until the page records the completed conversion.
 
-Reopen Discpress in the same browser and location. Under **Resume interrupted conversion**, select **Choose files to resume** and add the original files again. Matching inputs and settings enable **Resume CHD**. If they differ, the conversion starts over.
+Reopen the same version of Discpress in the same browser and location. Under **Resume interrupted conversion**, select **Choose files to resume** and add the original files again. Matching inputs and settings enable **Resume CHD**. If they differ, the conversion starts over.
 
 Direct folder writes, memory-only jobs, uncompressed creation, extraction, repairs and other output formats require a fresh start after a reload.
 
@@ -246,6 +291,8 @@ For engine changes, use the pinned **Emscripten 6.0.10** toolchain, Python 3 and
 
 Follow the [test setup](tests/README.md) to install Playwright, generate synthetic fixtures and build both native references. Run `npm --prefix tests run smoke` for the dev page or `npm --prefix tests run verify` for the assembled file.
 
+Use the [interaction benchmark](tests/README.md#interaction-benchmark) to measure queue responsiveness, DAT imports and first conversions. The [screenshot guide](.agents/skills/discpress-db-and-brand/SKILL.md#part-c-regenerating-readme-screenshots--brand-graphics) explains how to recapture the assembled app with synthetic discs.
+
 On a Mac, use [XCUITest on a physical iPhone or iPad](tests/ios/README.md) with `npm --prefix tests run test:ios`. A temporary app loads the same offline HTML and checks synthetic conversions against native chdman.
 
 The [release workflow](.github/workflows/release.yml) publishes the same HTML as the offline download and the [Pages site](web/README.md). To compare the live files and their published checksums, run `./scripts/check-release.sh latest`.
@@ -256,7 +303,7 @@ The [release workflow](.github/workflows/release.yml) publishes the same HTML as
 
 ## Credits and license
 
-Discpress is free and open source under the [BSD 3-Clause license](LICENSE). It builds on MAME’s `chdman` and `lib/util`. Game data comes from [Redump](https://redump.org) via [libretro-database](https://github.com/libretro/libretro-database). See [third-party notices](THIRD_PARTY_NOTICES.md) for contributors, codecs and licenses.
+Discpress is free and open source under the [BSD 3-Clause license](LICENSE). It builds on MAME’s `chdman` and `lib/util`. The game catalog comes from the [Redump DATs in libretro-database](https://github.com/libretro/libretro-database/tree/master/metadat/redump). See [third-party notices](THIRD_PARTY_NOTICES.md) for contributors, codecs and licenses.
 
 Discpress is independent of the MAME team, Redump and libretro.
 
