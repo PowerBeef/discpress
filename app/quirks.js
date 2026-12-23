@@ -360,7 +360,7 @@ var REPAIR_INFO = {
 function repairEnabled(job, key) {
   if (!key) return false;
   if (job.repairs && key in job.repairs) return !!job.repairs[key];
-  var tgt = typeof targetProfile === 'function' ? targetProfile() : null;
+  var tgt = typeof targetProfile === 'function' ? targetProfile(job) : null;
   return !!(tgt && tgt.repair);
 }
 function activeRepairs(job) {

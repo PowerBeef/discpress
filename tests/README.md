@@ -95,7 +95,7 @@ engine must still exit with code 1 and report the expected error for each input.
   either, the outputs must be **byte-identical**, for every compression preset made of chdman's own
   options, thread count, SIMD and non-SIMD build, and storage mode. With another chdman version only
   the data checksums are compared.
-  The engine's opt-in options that change a CHD's bytes but not its checksums (`--codecplan` and
+  The Automatic target can choose balanced compression. The engine options that change a CHD's bytes but not its checksums (`--codecplan` and
   `--libdeflate` in "Nearly as small, faster" and "Faster to create", `--ultra` and `--libdeflate` in
   "Smaller still", `--zstd-level 19` in "Faster to load (Zstd)" and "For MiSTer FPGA", and `--keepcue`)
   are checked against 0.289's checksums, and against `build/chdman-native`'s bytes when it is current.
@@ -134,7 +134,8 @@ game database when it is requested as `/discpress.html?testdb=1` (`app.open({ te
 |---|---|
 | `smoke` | loading, tabs, help, settings persistence, one conversion (also from `file://` and on phones) |
 | `device` | browser and OS labels, desktop-mode iPad, hidden hardware hints, automatic worker and memory limits, live CPU pressure, cache invalidation and manual overrides |
-| `convert` | every input type and console, identification, output naming, version choice, presets (including `Smaller still` `--ultra`, `Zstd` L19), thread counts, Start all / Download all |
+| `compression` | Automatic console and media selection, Universal fallbacks, identification timing, target changes, saved preferences and manual overrides |
+| `convert` | Universal reference bytes for every input type and console, identification, output naming, version choice, presets (including `Smaller still` `--ultra`, `Zstd` L19), thread counts, Start all / Download all |
 | `chd` | CHD inputs: identification from inside the CHD, extract (Redump's layout, which gives back the fixtures' own files; cue, split bins, toc, gdi, iso, img), verify (good and damaged, and compared with Redump), both with and without helper workers, info, rename, parent CHDs |
 | `identify` | checksum-verified identification (via extra database rows, above), also of the ISO inside a compressed ISO, conversions that start before the checksum finishes and are renamed after it, a version picked meanwhile is kept, starting while identification is still running, audio CDs not named after a game, CHDs matched by size or with Mode 2 data tracks, a reader worker that dies, Phase 2 detection (FM Towns, PC-98 `IPL1`, Nuon over `VIDEO_TS`, Dreamcast WinCE, Saturn 4 MB RAM cart, single-bin CUE track slicing) |
 | `tuning` | the automatic thread count: one-off speed test on the first conversion, reuse, not capped by the reported core count, manual override, Measure again |
@@ -179,7 +180,7 @@ bash tests/bench/check-huffman.sh
 
 Use `--fixtures` to select ordinary fixtures such as `psp-cso` or synthetic UMD images named `bench-psp-` followed by `96`, `512`, `1536`, `mixed`, `pcm`, `random` or `padding`. Large inputs need several GiB of free memory and disk space. They are generated on demand. For a short run use `--quick`. Other options include `--simd on,off`, `--html PATH`, `--label NAME`, `--compare FILE|latest`, `--no-native`, `--no-native-timing` and `--no-verify`. Extraction and verification require native input. Uncompressed CHDs lack the raw checksum required by the verify benchmark.
 
-The expected arguments come from the fixture and preset, independently of the page. PSP uses 2,048-byte hunks. Standard output is checked against upstream 0.289. Engine options require `build/chdman-native`. Extraction compares the file set including cue sheets, normalizing cue line endings. Verify checks both readers. `--adaptive --threads auto` enables a benchmark-only experiment that tries one fewer helper after three comparable slow windows and restores the original limit if throughput drops. It leaves product policy unchanged.
+The benchmark explicitly uses the Universal target so `--presets default` always measures MAME settings. The expected arguments come from the fixture and preset, independently of the page. PSP uses 2,048-byte hunks. Standard output is checked against upstream 0.289. Engine options require `build/chdman-native`. Extraction compares the file set including cue sheets, normalizing cue line endings. Verify checks both readers. `--adaptive --threads auto` enables a benchmark-only experiment that tries one fewer helper after three comparable slow windows and restores the original limit if throughput drops. It leaves product policy unchanged.
 
 Reports go to `tests/.cache/bench/`. JSON includes worker arguments, helper count, storage path, fallback and quota, progress milestones, worker timing, checkpoint and transfer counters, plus selection-to-ready and export timings. RSS is sampled across the browser process tree. Read it separately from WebAssembly heap sizes. Use a quiet machine and interleave candidate and baseline trials.
 

@@ -1,6 +1,7 @@
-import { nativeChdman, reference, sameVersion, sha1File } from '../support/native.js';
 // Phone-specific behaviour (runs in the emulated iphone and android projects).
 import { test, expect, fixture, App } from '../support/app.js';
+import { engineReference, sha1File } from '../support/native.js';
+import { expectBalanced } from '../support/compression.js';
 import { overflowReport } from '../support/layout.js';
 
 // An aria-hidden duplicate meter can still cover a button. Check the painted
@@ -14,6 +15,23 @@ async function expectTappable(control) {
       el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height * y)));
   })).toBe(true);
 }
+
+test('a PSP disc converts with Automatic and the first option shows its preset', async ({ app, page }) => {
+  await app.open({ debug: { shareMax: 1 }, tuning: { workload: 'psp-plan', threads: 2 }, cores: 4 });
+  await app.add(['frwl.iso']);
+  const card = app.job('frwl');
+  await app.settled(card);
+  const compression = card.locator('details.opts label.field', { hasText: 'Compression' }).locator('select');
+  await expect(compression).toBeHidden();
+  await card.locator('details.opts summary').click();
+  await expect(card.locator('details.opts select').first().locator('option:checked')).toHaveText('Automatic · Balanced');
+  await expectTappable(compression);
+  await card.locator('details.opts summary').click();
+  await app.run(card);
+  await expect(page.locator('#chipThreads')).toHaveText('Auto · 2 threads');
+  const [out] = await app.downloads(card);
+  expectBalanced(out.path, 'createdvd', 'frwl.iso', ['-hs', '2048']);
+});
 
 test('one active meter and unobstructed controls across phone sizes', async ({ app, page }) => {
   await page.setViewportSize({ width: 402, height: 700 });
@@ -322,7 +340,6 @@ test('iPhone shares the converted file with Files', async ({ app, page }, testIn
   await app.run(card);
   await card.locator('.result .out button').click();
   await expect.poll(() => page.evaluate(() => window.shared?.name)).toBe(fx.name + '.chd');
-  if (nativeChdman() && sameVersion()) {
-    expect(await page.evaluate(() => window.shared.hash)).toBe(sha1File(reference('createcd', 'twine.cue')));
-  }
+  const ref = engineReference('createcd', 'twine.cue', ['--codecplan', '--libdeflate']);
+  if (ref) expect(await page.evaluate(() => window.shared.hash)).toBe(sha1File(ref));
 });

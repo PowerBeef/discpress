@@ -19,7 +19,8 @@ const titleOf = fx => fx.title || inputOf(fx).replace(/\.[^.]+$/, '');
 
 for (const fx of manifest().filter(f => f.job === 'create' && !f.bench && !f.testdb)) {
   test(`create: ${fx.key}`, async ({ app }) => {
-    await app.open();
+    // This matrix is the Tier R byte-for-byte compatibility contract.
+    await app.open({ settings: { target: 'universal' } });
     await app.add(fx.add);
     await expect(app.jobs()).toHaveCount(1);
     const card = app.job(titleOf(fx));
@@ -138,7 +139,7 @@ for (const [label, codecs, ownByDisc] of PRESETS) {
 for (const threads of [1, 2, 4]) {
   test(`${threads} compression thread(s) give identical output`, async ({ app }) => {
     const fx = fixture('ps2-dvd');
-    await app.open({ settings: { threads } });
+    await app.open({ settings: { threads, target: 'universal' } });
     await expect(app.page.locator('#chipThreads')).toHaveText(threads > 1 ? `${threads} threads` : '1 thread');
     await app.add(fx.add);
     const card = app.jobs().first();

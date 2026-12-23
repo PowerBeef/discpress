@@ -7,7 +7,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { selectDevice, checkTrace } from './validation.js';
 import { CACHE, ROOT, TESTS, pythonBin } from '../support/paths.js';
-import { APP_CHDMAN_VERSION, chdman, nativeChdman, sameVersion } from '../support/native.js';
+import { APP_CHDMAN_VERSION, chdman, engineChdman, info, nativeChdman, sameVersion } from '../support/native.js';
 
 const cache = path.join(CACHE, 'ios');
 const html = path.join(ROOT, 'dist/discpress.html');
@@ -32,6 +32,8 @@ function prepare(project) {
   exec('./scripts/check-dist.sh', []);
   if (!sameVersion()) throw Error(`Need native chdman ${APP_CHDMAN_VERSION}. Run ./scripts/build-upstream.sh first.`);
   console.log(`Reference: ${nativeChdman().bin} ${nativeChdman().version}`);
+  const engine = engineChdman();
+  if (!engine) throw Error('Build a current native engine with ./scripts/build-native.sh for Automatic compression.');
   const input = path.join(cache, 'fixtures');
   // Don't resize the benchmark suite's fixtures or invalidate Playwright's cache.
   exec(pythonBin(), ['tests/fixtures/make_fixtures.py', '--out', input, '--bench', '--cd-mb', '64', '--dvd-mb', '128']);
@@ -50,7 +52,14 @@ function prepare(project) {
   const hashes = { html: sha(html) };
   for (const [kind, file] of [['cd', 'twine.cue'], ['dvd', 'bench-dvd.iso']]) {
     const output = path.join(project, kind + '.chd');
-    chdman(['create' + kind, '-i', file, '-o', output], { cwd: bundle });
+    // Both fixtures are identified PlayStation games. Exercise the real default.
+    const reference = path.join(project, kind + '-reference.chd');
+    chdman(['create' + kind, '-i', file, '-o', reference], { cwd: bundle });
+    exec(engine, ['create' + kind, '-i', file, '-o', output, '--codecplan', '--libdeflate'], bundle);
+    chdman(['verify', '-i', output]);
+    const balanced = info(output), stock = info(reference);
+    if (!balanced.sha1 || !balanced.dataSha1 || balanced.sha1 !== stock.sha1 || balanced.dataSha1 !== stock.dataSha1)
+      throw Error('Automatic compression differs from the reference disc checksums for ' + file);
     hashes[kind] = sha(output);
   }
   exec('xcodegen', ['generate'], project);

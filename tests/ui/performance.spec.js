@@ -1,5 +1,5 @@
 import { test, expect, fixture, hasOpfs } from '../support/app.js';
-import { nativeChdman, reference, sameVersion, sha1File } from '../support/native.js';
+import { expectBalanced } from '../support/compression.js';
 
 test('a completed worker whose final message was lost leaves a usable checkpoint', async ({ app, page }) => {
   await page.goto('/blank.html');
@@ -33,7 +33,7 @@ test('a completed worker whose final message was lost leaves a usable checkpoint
   await app.run(card);
   await expect(card.locator('pre.logtext')).toContainText('Resumed from checkpoint at');
   const [out] = await app.downloads(card);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+  expectBalanced(out.path, 'createdvd', 'agent.iso');
 });
 
 test('a short Advanced conversion also skips calibration', async ({ app, page }) => {
@@ -52,7 +52,7 @@ test('a narrow queue links to the current target through Settings', async ({ app
   await app.add(['agent.iso']);
   await app.settled(app.job('agent'));
   const button = page.locator('#queueTarget');
-  await expect(button).toContainText('Universal');
+  await expect(button).toContainText('Automatic');
   await button.click();
   await expect(page.locator('#setTarget')).toBeFocused();
   await page.selectOption('#setTarget', 'fast-universal');
@@ -81,23 +81,27 @@ test('automatic calibration considers the total size of the ready batch', async 
 });
 
 
-test('PSP speed choices are visible with Options closed and default to reference bytes', async ({ app, page }) => {
+test('PSP uses balanced compression and keeps manual overrides inside Options at 320px', async ({ app, page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await app.open({ settings: { threads: 4 } });
   await app.add(['frwl.iso']);
   const card = app.jobs().first();
   await app.settled(card);
   const speed = card.locator('label.field', { hasText: 'Compression' }).locator('select');
-  await expect(speed).toBeVisible();
   await expect(speed).toHaveCount(1);
-  await expect(speed).toHaveValue('default');
-  await speed.selectOption('plan');
+  await expect(speed).toBeHidden();
+  await card.locator('details.opts summary').click();
+  await expect(speed).toBeVisible();
+  await expect(speed).toHaveValue('auto');
+  await expect(speed.locator('option:checked')).toHaveText('Automatic · Balanced');
   await expect(card.locator('code.cmd')).toContainText('--codecplan');
   await speed.selectOption('fast');
   await expect(card.locator('code.cmd')).toContainText('-c zlib');
   await speed.selectOption('default');
   await expect(card.locator('code.cmd')).toContainText('-hs 2048');
   await expect(card.locator('code.cmd')).not.toContainText('--libdeflate');
+  await speed.selectOption('auto');
+  await expect(card.locator('code.cmd')).toContainText('--codecplan --libdeflate -hs 2048');
   expect(await card.evaluate(c => c.scrollWidth <= c.clientWidth + 1)).toBe(true);
   await page.evaluate(() => {
     const post = Worker.prototype.postMessage;
@@ -120,7 +124,7 @@ test('PSP speed choices are visible with Options closed and default to reference
   expect(stats.batches.length).toBe(4);
   expect(stats.storedBytes).toBeGreaterThan(0);
   const [out] = await app.downloads(card);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'frwl.iso', ['-hs', '2048'])));
+  expectBalanced(out.path, 'createdvd', 'frwl.iso', ['-hs', '2048']);
 });
 
 test('a silent helper is quarantined and its batches replayed exactly once', async ({ app, page }) => {
@@ -150,7 +154,7 @@ test('a silent helper is quarantined and its batches replayed exactly once', asy
   await expect(card.locator('pre.logtext')).not.toContainText('Converting again');
   expect(await page.evaluate(() => [window.dropped, window.quarantined, !!window.reused])).toEqual([1, 1, false]);
   const [out] = await app.downloads(card);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+  expectBalanced(out.path, 'createdvd', 'agent.iso');
 });
 
 test('a duplicate batch and a bad stored length cannot overwrite committed PSP hunks', async ({ app, page }) => {
@@ -185,7 +189,7 @@ test('a duplicate batch and a bad stored length cannot overwrite committed PSP h
   await expect(card.locator('pre.logtext')).toContainText('it answered for other hunks');
   await expect(card.locator('pre.logtext')).not.toContainText('Converting again');
   const [out] = await app.downloads(card);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'frwl.iso', ['-hs', '2048'])));
+  expectBalanced(out.path, 'createdvd', 'frwl.iso', ['-hs', '2048']);
 });
 
 test('partial helper calibration is discarded without replacing a valid result', async ({ app, page }) => {
@@ -255,7 +259,7 @@ test('a silent group after a checkpoint retries with fewer helpers and validates
   expect(await page.evaluate(() => window.starts)).toEqual([[4, false], [2, true]]);
   await expect(card.locator('pre.logtext')).toContainText('Resumed from checkpoint');
   const [out] = await app.downloads(card);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+  expectBalanced(out.path, 'createdvd', 'agent.iso');
 });
 
 test('hidden time does not consume either helper deadline', async ({ app, page }) => {

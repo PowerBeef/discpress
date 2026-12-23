@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect, fixture } from '../support/app.js';
 import { FIXTURES } from '../support/paths.js';
-import { engineReference, info, nativeChdman, reference, sameVersion, sha1File, sharedCopy } from '../support/native.js';
+import { expectBalanced } from '../support/compression.js';
+import { engineReference, nativeChdman, reference, sameVersion, sha1File, sharedCopy } from '../support/native.js';
 
 async function convertAgent(app) {
   await app.add(fixture('ps2-dvd').add);
@@ -11,11 +12,7 @@ async function convertAgent(app) {
   await app.settled(card);
   await app.run(card);
   const [out] = await app.downloads(card);
-  if (nativeChdman()) {
-    const ref = reference('createdvd', 'agent.iso');
-    if (sameVersion()) expect(sha1File(out.path)).toBe(sha1File(ref));
-    else expect(info(out.path).dataSha1).toBe(info(ref).dataSha1);
-  }
+  expectBalanced(out.path, 'createdvd', 'agent.iso');
   return card;
 }
 
@@ -100,7 +97,7 @@ test('a job canceled while its input is streamed to the worker stops, and runs a
   await card.locator('.job-foot button', { hasText: 'Try again' }).click();
   await app.run(card);
   const [out] = await app.downloads(card);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+  expectBalanced(out.path, 'createdvd', 'agent.iso');
 });
 
 test('a compressed ISO the worker cannot read directly is copied, then decompressed as usual', async ({ app }) => {
@@ -111,11 +108,7 @@ test('a compressed ISO the worker cannot read directly is copied, then decompres
   await app.run(card);
   await expect(card.locator('pre.logtext')).toContainText('is copied to private storage first');
   const [out] = await app.downloads(card);
-  if (nativeChdman()) {
-    const ref = reference('createdvd', 'umd.iso', ['-hs', '2048']);
-    if (sameVersion()) expect(sha1File(out.path)).toBe(sha1File(ref));
-    else expect(info(out.path).dataSha1).toBe(info(ref).dataSha1);
-  }
+  expectBalanced(out.path, 'createdvd', 'umd.iso', ['-hs', '2048']);
 });
 
 test('ECM images the worker cannot read directly are copied, then unpacked as usual', async ({ app }) => {
@@ -126,11 +119,7 @@ test('ECM images the worker cannot read directly are copied, then unpacked as us
   await app.run(card);
   await expect(card.locator('pre.logtext')).toContainText('is copied to private storage first');
   const [out] = await app.downloads(card);
-  if (nativeChdman()) {
-    const ref = reference('createcd', 'ax101.cue');
-    if (sameVersion()) expect(sha1File(out.path)).toBe(sha1File(ref));
-    else expect(info(out.path).dataSha1).toBe(info(ref).dataSha1);
-  }
+  expectBalanced(out.path, 'createcd', 'ax101.cue');
 });
 
 test('a single CPU core still converts (no helper workers)', async ({ app, page }) => {
@@ -278,7 +267,7 @@ test('warm worker pool reuses coordinator and helper workers across sequential j
   await app.settled(first);
   await app.run(first);
   const [out1] = await app.downloads(first);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out1.path)).toBe(sha1File(reference('createcd', 'twine.cue')));
+  expectBalanced(out1.path, 'createcd', 'twine.cue');
 
   // wait briefly for detach/park handshake on helpers
   await page.waitForTimeout(100);
@@ -291,7 +280,7 @@ test('warm worker pool reuses coordinator and helper workers across sequential j
   await app.settled(second);
   await app.run(second);
   const [out2] = await app.downloads(second);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out2.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+  expectBalanced(out2.path, 'createdvd', 'agent.iso');
 
   const afterSecond = await page.evaluate(() => ({ ...window.__w }));
   expect(afterSecond.runCount).toBe(2);

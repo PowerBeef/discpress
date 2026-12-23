@@ -79,7 +79,7 @@
 
 <div class="scroller" id="scroller">
 <main class="wrap">
-  <div class="chips" id="chips"><span class="chip" id="chipEngine"><i></i>Loading engine…</span><span class="chip chip-target" id="chipTarget"><label for="targetSelect">Target:</label><select id="targetSelect"><option value="universal">Universal</option><option value="fast-universal">Fast Universal</option><option value="esde-modern">ES-DE / PC</option><option value="handheld-linux">Handheld</option><option value="mister">MiSTer FPGA</option><option value="legacy">Legacy</option></select></span></div>
+  <div class="chips" id="chips"><span class="chip" id="chipEngine"><i></i>Loading engine…</span><span class="chip chip-target" id="chipTarget"><label for="targetSelect">Target:</label><select id="targetSelect"><option value="auto">Automatic</option><option value="universal">Universal</option><option value="fast-universal">Fast Universal</option><option value="esde-modern">ES-DE / PC</option><option value="handheld-linux">Handheld</option><option value="mister">MiSTer FPGA</option><option value="legacy">Legacy</option></select></span></div>
   <div id="fatal"></div>
 
   <section class="panel" id="tab-convert" role="tabpanel" aria-labelledby="tabbtn-convert">
@@ -178,14 +178,15 @@
     </details>
     <label class="field"><span>Target environment</span>
       <select id="setTarget">
-        <option value="universal">Universal (default)</option>
+        <option value="auto">Automatic (default)</option>
+        <option value="universal">Universal</option>
         <option value="fast-universal">Fast Universal</option>
         <option value="esde-modern">ES-DE / RetroDECK / PC</option>
         <option value="handheld-linux">Handheld</option>
         <option value="mister">MiSTer FPGA</option>
         <option value="legacy">Legacy</option>
       </select>
-      <span class="hint" id="targetInfo">Byte-identical to MAME 0.289 chdman. Works in every modern emulator.</span>
+      <span class="hint" id="targetInfo">Choose compression automatically for each disc.</span>
     </label>
     <label class="field"><span>CPU threads for compression</span>
       <select id="setThreads"></select>

@@ -18,7 +18,7 @@ const read = n => fs.readFileSync(path.join(FIXTURES, n));
 test('a zipped cue sheet and its tracks (deflated) convert to the CHD of the files themselves', async ({ app, page }) => {
   const fx = fixture('ps1-multitrack');
   const zip = writeZip('mgs disc1.zip', [...fx.add.map(n => ({ name: n, data: read(n) })), { name: 'readme.txt', data: Buffer.from('hello') }]);
-  await app.open();
+  await app.open({ settings: { target: 'universal' } });
   await app.add([zip]);
   await expect(app.jobs()).toHaveCount(1);
   const card = app.job('mgs disc1');
@@ -32,7 +32,7 @@ test('a zipped cue sheet and its tracks (deflated) convert to the CHD of the fil
 
 test('a stored file in a zip64 archive is read in place, and a removed zip can be added again', async ({ app, page }) => {
   const zip = writeZip('agent.zip', [{ name: 'Games/agent.iso', data: read('agent.iso'), method: 0 }], { zip64: true });
-  await app.open();
+  await app.open({ settings: { target: 'universal' } });
   await app.add([zip]);
   const card = app.job('agent');
   await app.settled(card);
@@ -97,7 +97,7 @@ test('a file that is not a zip gets a card', async ({ app }) => {
 test('without private storage, deflated files are unpacked into memory', async ({ app, page }) => {
   const fx = fixture('ps1-single');
   const zip = writeZip('twine mem.zip', fx.add.map(n => ({ name: n, data: read(n) })));
-  await app.open({ noOpfs: true });
+  await app.open({ settings: { target: 'universal' }, noOpfs: true });
   await expect(page.locator('#chipStore')).toHaveText('Results in memory');
   await app.add([zip]);
   const card = app.job('twine');

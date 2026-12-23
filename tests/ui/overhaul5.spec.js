@@ -75,7 +75,12 @@ test('Target Environment selector switches profiles cleanly across PS2, Saturn, 
     if (await c.locator('.row-options').isVisible()) await c.locator('.row-options').click();
   }
 
-  // Universal default
+  // Automatic uses balanced compression only on the recognized game media.
+  await expect(page.locator('#targetSelect')).toHaveValue('auto');
+  for (const card of [sat, ps2]) await expect(card.locator('code.cmd')).toContainText('--codecplan --libdeflate');
+  for (const card of [dc, pc]) await expect(card.locator('code.cmd')).not.toContainText('--codecplan');
+
+  await page.locator('#targetSelect').selectOption('universal');
   await expect(page.locator('#targetSelect')).toHaveValue('universal');
   await expect(ps2.locator('code.cmd')).toContainText('chdman createdvd');
   await expect(sat.locator('code.cmd')).not.toContainText('--codecplan');
@@ -129,7 +134,7 @@ test('Milestone 7 Saturn PREGAP/POSTGAP repair & Dreamcast CD-R pregap absorptio
   await app.add(['gen/p5-sat-gaps/sat.cue', 'gen/p5-sat-gaps/sat (Track 1).bin', 'gen/p5-sat-gaps/sat (Track 2).bin']);
   const sat = app.job('sat');
   await app.settled(sat);
-  // Universal target: repair is NOT active by default (Tier R)
+  // Automatic target: repair is NOT active by default (Tier R)
   await expect(sat.locator('code.cmd')).not.toContainText('--trailer');
   // Click 1-click repair button
   await sat.locator('.repair-bar[data-repair="gaps"] button').click();

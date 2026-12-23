@@ -1,7 +1,7 @@
 // Basic health of the page. Also runs from file:// and on emulated phones.
 import fs from 'node:fs';
 import { test, expect, fixture } from '../support/app.js';
-import { info, nativeChdman, reference, sameVersion, sha1File } from '../support/native.js';
+import { expectBalanced } from '../support/compression.js';
 
 test('loads, starts the engine and switches tabs', async ({ app, page }) => {
   await app.open();
@@ -41,10 +41,7 @@ test('converts a CD and the result matches desktop chdman', async ({ app }) => {
   await app.run(card);
   const [out] = await app.downloads(card);
   expect(out.name).toBe(`${fx.name}.chd`);
-  if (!nativeChdman()) return;
-  const ref = reference('createcd', 'twine.cue');
-  if (sameVersion()) expect(sha1File(out.path)).toBe(sha1File(ref));
-  else expect(info(out.path).dataSha1).toBe(info(ref).dataSha1);
+  expectBalanced(out.path, 'createcd', 'twine.cue');
   expect(fs.statSync(out.path).size).toBeGreaterThan(0);
 });
 

@@ -138,7 +138,8 @@ var HOSTED_URL = 'https://powerbeef.github.io/discpress/';
 var maxThreads = Math.min(cores, 16);
 // threads: 'auto' (measured per device, see Tuning) or a fixed number of compression threads
 var TARGETS = {
-  universal:       { label: 'Universal (default)', short: 'Universal', preset: 'default', ps2cd: false, repair: false, keepCue: false, m3u: 'flat',  desc: 'Byte-identical to MAME 0.289 chdman. Works in every modern emulator.' },
+  auto:            { label: 'Automatic (default)', short: 'Automatic', preset: 'auto', ps2cd: false, repair: false, keepCue: false, m3u: 'flat', desc: 'Uses balanced compression for recognized game CDs and DVDs, including PSP. Otherwise uses Universal. Both preserve the disc data. Choose Universal for exact MAME output.' },
+  universal:       { label: 'Universal', short: 'Universal', preset: 'default', ps2cd: false, repair: false, keepCue: false, m3u: 'flat',  desc: 'Byte-identical to MAME 0.289 chdman. Works in every modern emulator.' },
   'fast-universal':{ label: 'Fast Universal',      short: 'Fast',      preset: 'plan',    ps2cd: false, repair: false, keepCue: false, m3u: 'flat',  desc: 'About 1.7\u00d7 faster with the same codecs and checksums. Works in every emulator.' },
   'esde-modern':   { label: 'ES-DE / RetroDECK / PC', short: 'ES-DE / PC', preset: 'plan', ps2cd: false, repair: true, keepCue: true, m3u: 'esde',   desc: 'Fast codecs, keeps cue sheets where safe, ES-DE <Game>.m3u/ folders, and auto-enables emulator layout repairs.' },
   'handheld-linux':{ label: 'Handheld (muOS/Knulli/Batocera/Android)', short: 'Handheld', preset: 'plan', ps2cd: true, repair: true, keepCue: false, m3u: 'discs', desc: 'PS2 DVDs as CD CHDs for NetherSX2/AetherSX2, _discs/ playlists, and emulator layout repairs.' },
@@ -153,7 +154,7 @@ var CONSOLE_DIRS = {
   ks573: 'arcade', ns246: 'arcade', pc98: 'pc98', fmtowns: 'fmtowns', x68k: 'x68000',
   pippin: 'pippin', playdia: 'playdia', nuon: 'nuon', pc: 'dos'
 };
-var settings = { threads: 'auto', storage: 'auto', wake: true, theme: '', rename: true, scroll: 'auto', keepCue: false, notify: false, compat: false, verifyAfter: false, target: 'universal', folderLayout: 'flat', m3uLayout: 'auto' };
+var settings = { threads: 'auto', storage: 'auto', wake: true, theme: '', rename: true, scroll: 'auto', keepCue: false, notify: false, compat: false, verifyAfter: false, target: 'auto', folderLayout: 'flat', m3uLayout: 'auto' };
 var outDir = null, savedOutDir = null; // folder picked for direct writing (persisted in HandleStore)
 try {
   var saved = JSON.parse(localStorage.getItem('chdman-web-settings') || '{}');
@@ -164,28 +165,53 @@ try {
   }
   // the compatibility mode was "PlayStation 2 DVD games: CD CHDs" (ps2dvd: 'cd') up to 1.8
   if (saved && saved.ps2dvd === 'cd' && typeof saved.compat !== 'boolean') settings.compat = true;
-  if (!(settings.target in TARGETS)) settings.target = 'universal';
-  if (settings.compat && !(saved && typeof saved.target === 'string' && saved.target in TARGETS)) settings.target = 'legacy';
-  if (settings.target === 'legacy') settings.compat = true;
+  if (!saved || typeof saved.target !== 'string' || !Object.prototype.hasOwnProperty.call(TARGETS, saved.target)) {
+    settings.target = settings.compat ? 'legacy' : 'auto';
+  }
+  settings.compat = settings.target === 'legacy';
   if (!/^(flat|tree|console)$/.test(settings.folderLayout)) settings.folderLayout = 'flat';
   if (!/^(auto|flat|esde|discs|minui)$/.test(settings.m3uLayout)) settings.m3uLayout = 'auto';
 } catch (e) { /* storage may be unavailable */ }
 if (!Number.isSafeInteger(settings.threads) || settings.threads < 1) settings.threads = 'auto';
 else settings.threads = Math.min(maxThreads, settings.threads);
 if (!/^(auto|memory|folder)$/.test(settings.storage)) settings.storage = 'auto';
-function targetProfile() { return TARGETS[settings.target] || TARGETS.universal; }
+// A queued job can still be waiting for identification. Resolve it against the
+// target that was in effect at Start, even if the next batch uses another one.
+function targetProfile(job) {
+  if (job && job.runTarget && (job.state === 'queued' || job.state === 'running')) return job.runTarget;
+  return TARGETS[settings.target] || TARGETS.auto;
+}
 function effectiveM3uLayout() { return settings.m3uLayout === 'auto' ? (targetProfile().m3u || 'flat') : settings.m3uLayout; }
-function defaultPresetFor(disc, sys, det, name) {
+function defaultPresetFor(job) {
+  var disc = job.disc, id = job.ident || {}, sys = id.sys, tgt = targetProfile(job);
   if (disc === 'ld') return 'default';
-  if (sys === 'pc' && settings.target === 'legacy') return 'none';
-  var tgt = targetProfile();
+  if (tgt.preset === 'auto') {
+    // Only use the measured, checksum-preserving plan on known console/media pairs.
+    // Generic ISOs, GD-ROMs, arcade sets and unsupported media keep reference bytes.
+    if (id.detected && (id.detected.video || id.detected.umdAudio)) return 'default';
+    var media = profile(sys).balanced;
+    return media && media.indexOf(disc) >= 0 ? 'plan' : 'default';
+  }
+  if (sys === 'pc' && tgt === TARGETS.legacy) return 'none';
   if (tgt.preset === 'mister') {
-    var p = typeof profile === 'function' ? profile(sys) : {};
+    var p = profile(sys), det = id.detected, name = id.name;
     var is32x = sys === 'segacd' && ((det && det.cd32x) || /\b32X\b/i.test(name || ''));
     if ((disc === 'cd' || disc === 'gdrom') && !p.noMister && !is32x) return 'mister';
     return 'plan';
   }
   return tgt.preset || 'default';
+}
+// Keep a concrete preset in opts for tuning, estimates, the command and checkpoints.
+// 'auto' is a UI choice. A manual choice is pinned even if it matches today's default.
+function applyPreset(job) {
+  if (job.kind !== 'create') return;
+  if (job.presetEdited && presetsFor(job.disc).some(function (p) { return p[0] === job.opts.preset; })) return;
+  job.presetEdited = false;
+  job.opts.preset = defaultPresetFor(job);
+}
+function refreshTarget(job) {
+  if (job.ident && job.ident.sys === 'ps2' && job.ps2dvd && !job.discEdited) applyIdent(job);
+  else applyPreset(job);
 }
 function saveSettings() {
   try { localStorage.setItem('chdman-web-settings', JSON.stringify(settings)); } catch (e) { /* ignore */ }
@@ -1893,7 +1919,7 @@ function desiredOutName(job) {
 }
 // the setting "Keep the cue sheet in CD CHDs", for a job it can apply to: a real cue sheet (not one
 // written for chdman here); a rule may still leave it out (keepcue-strict)
-function keepCueWanted(job) { return (!!settings.keepCue || !!targetProfile().keepCue) && job.kind === 'create' && job.src === 'cue' && !job.fromCcd && !!KIND[job.disc] && KIND[job.disc].cmd === 'createcd'; }
+function keepCueWanted(job) { return (!!settings.keepCue || !!targetProfile(job).keepCue) && job.kind === 'create' && job.src === 'cue' && !job.fromCcd && !!KIND[job.disc] && KIND[job.disc].cmd === 'createcd'; }
 // starting: the job is about to run (state is already 'running') and may still take the name and type
 function applyIdent(job, starting) {
   var id = job.ident;
@@ -1907,7 +1933,8 @@ function applyIdent(job, starting) {
     if (typeof renderChdAudit === 'function') renderChdAudit();
     return;
   }
-  if (!id.sys || job.kind !== 'create' || locked) return;
+  if (job.kind !== 'create' || locked) return;
+  if (!id.sys) { applyPreset(job); return; }
   // pick the right CHD flavour for the system
   if ((job.src === 'iso' || job.src === 'cso' || (job.src === 'bin' && job.choices)) && !job.discEdited) {
     // the system settles the type (unless the user picked one) (the "Create as" choice then moves into Options)
@@ -1924,7 +1951,7 @@ function applyIdent(job, starting) {
       var cdGame = id.entry && !mixed ? id.entry.ext === 'bin' : !(id.detected && id.detected.udf) && (job.isoSize || job.files[0].file.size) < 800 * 1048576;
       job.ps2dvd = !cdGame;
       // older emulators (AetherSX2, NetherSX2, PCSX2 before April 2023) read CD CHDs only
-      job.disc = cdGame || settings.compat || targetProfile().ps2cd ? 'cd' : 'dvd';
+      job.disc = cdGame || targetProfile(job).ps2cd ? 'cd' : 'dvd';
     } else if (id.sys === 'pc') {
       // PC CD-ROM ISOs must become CD CHDs (DOSBox-X, DOSBox Pure, MiSTer ao486 and MAME reject DVD CHDs);
       // keep the Create as toggle visible up front since PC/data detection is generic
@@ -1950,10 +1977,7 @@ function applyIdent(job, starting) {
     }
     job.action = KIND[job.disc].cmd;
   }
-  if (!job.presetEdited) {
-    var dp = defaultPresetFor(job.disc, id.sys, id.detected, id.name);
-    if (presetsFor(job.disc).some(function (p) { return p[0] === dp; })) job.opts.preset = dp;
-  }
+  applyPreset(job);
 }
 // after a conversion that started before the checksum finished, rename its results
 // if the confirmed release has a different name (unless the user named them or already saved one)
@@ -2110,42 +2134,45 @@ var KIND = {
 };
 // [value, label, codecs (-c), hint, other options]
 var PRESETS = {
-  cd: [['default', 'Smallest (default)', null, 'The smallest files. Works in every emulator. (chdman\u2019s own settings: LZMA, Deflate and FLAC.)'], ['ultra', 'Smaller still', null, 'Maximum compression (LZMA level 9, libdeflate 12, exhaustive FLAC). Slower to create, same checksums, works in every emulator.', ['--ultra', '--libdeflate']], ['plan', 'Nearly as small, faster', null, 'About 1.7 times as fast to create, at most 0.3% bigger, same checksums. Works in every emulator. (The same codecs, but each track tries only the one that suits it: LZMA for data, FLAC for audio.)', ['--codecplan', '--libdeflate']], ['fast', 'Faster to create', 'cdzl,cdfl', 'Several times faster to create, a little bigger, same checksums. (Deflate by libdeflate, and FLAC.)', ['--codecplan', '--libdeflate']], ['zstd', 'Faster to load (Zstd)', 'cdzs,cdfl', 'Quicker to load on weak devices. Needs a recent emulator. (Zstandard level 19 and FLAC.)', ['--codecplan', '--zstd-level', '19']], ['mister', 'For MiSTer FPGA', 'cdzs,cdfl', 'Zstandard level 19 and FLAC in 4-sector hunks, which MiSTer\u2019s CD cores decompress fast enough for 8\u00d7 CD speed. Other emulators read it too, if they read Zstd.', ['--codecplan', '-hs', '9792', '--zstd-level', '19']], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']],
-  other: [['default', 'Smallest (default)', null, 'The smallest files. Works in every emulator. (chdman\u2019s own settings: LZMA, Deflate, Huffman and FLAC.)'], ['ultra', 'Smaller still', null, 'Maximum compression (LZMA level 9, libdeflate 12, exhaustive FLAC). Slower to create, same checksums, works in every emulator.', ['--ultra', '--libdeflate']], ['plan', 'Nearly as small, faster', null, 'About 1.5 times as fast to create, just as small, same checksums. Works in every emulator. (The same codecs but FLAC, which almost never wins on data.)', ['--codecplan', '--libdeflate']], ['fast', 'Faster to create', 'zlib', 'Several times faster to create, a little bigger, same checksums. Also loads in NetherSX2 and AetherSX2. (Deflate by libdeflate.)', ['--libdeflate']], ['zstd', 'Faster to load (Zstd)', 'zstd', 'Quicker to load on weak devices. Needs a recent emulator. (Zstandard level 19.)', ['--zstd-level', '19']], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']],
+  cd: [['default', 'Universal (MAME default)', null, 'Standard MAME settings for CD tracks. Uses LZMA, Deflate and FLAC.'], ['ultra', 'Smaller still', null, 'Maximum compression (LZMA level 9, libdeflate 12, exhaustive FLAC). Slower to create, same checksums, works in every emulator.', ['--ultra', '--libdeflate']], ['plan', 'Nearly as small, faster', null, 'About 1.7 times as fast to create, at most 0.3% bigger, same checksums. Works in every emulator. (The same codecs, but each track tries only the one that suits it: LZMA for data, FLAC for audio.)', ['--codecplan', '--libdeflate']], ['fast', 'Faster to create', 'cdzl,cdfl', 'Several times faster to create, a little bigger, same checksums. (Deflate by libdeflate, and FLAC.)', ['--codecplan', '--libdeflate']], ['zstd', 'Faster to load (Zstd)', 'cdzs,cdfl', 'Quicker to load on weak devices. Needs a recent emulator. (Zstandard level 19 and FLAC.)', ['--codecplan', '--zstd-level', '19']], ['mister', 'For MiSTer FPGA', 'cdzs,cdfl', 'Zstandard level 19 and FLAC in 4-sector hunks, which MiSTer\u2019s CD cores decompress fast enough for 8\u00d7 CD speed. Other emulators read it too, if they read Zstd.', ['--codecplan', '-hs', '9792', '--zstd-level', '19']], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']],
+  other: [['default', 'Universal (MAME default)', null, 'Standard MAME settings. Uses LZMA, Deflate, Huffman and FLAC.'], ['ultra', 'Smaller still', null, 'Maximum compression (LZMA level 9, libdeflate 12, exhaustive FLAC). Slower to create, same checksums, works in every emulator.', ['--ultra', '--libdeflate']], ['plan', 'Nearly as small, faster', null, 'About 1.5 times as fast to create, just as small, same checksums. Works in every emulator. (The same codecs but FLAC, which almost never wins on data.)', ['--codecplan', '--libdeflate']], ['fast', 'Faster to create', 'zlib', 'Several times faster to create, a little bigger, same checksums. Also loads in NetherSX2 and AetherSX2. (Deflate by libdeflate.)', ['--libdeflate']], ['zstd', 'Faster to load (Zstd)', 'zstd', 'Quicker to load on weak devices. Needs a recent emulator. (Zstandard level 19.)', ['--zstd-level', '19']], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']],
   ld: [['default', 'Default (A/V Huffman)', null, 'chdman\u2019s own setting for LaserDisc video.'], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']]
 };
 var HUNKS = {
   cd: [['', 'Automatic (19,584 bytes = 8 sectors)']],
   gdrom: [['', 'Automatic (19,584 bytes = 8 sectors)']],
-  dvd: [['', 'Automatic (4,096 bytes)'], ['2048', '2,048 bytes (PSP, and MAME arcade DVDs)'], ['8192', '8,192 bytes'], ['16384', '16,384 bytes'], ['32768', '32,768 bytes']],
+  dvd: [['', '4,096 bytes (MAME)'], ['2048', '2,048 bytes (PSP)'], ['8192', '8,192 bytes'], ['16384', '16,384 bytes'], ['32768', '32,768 bytes']],
   hd: [['', 'Automatic (4,096 bytes)'], ['8192', '8,192 bytes'], ['16384', '16,384 bytes'], ['32768', '32,768 bytes'], ['65536', '65,536 bytes']],
   raw: [['4096', '4,096 bytes'], ['2048', '2,048 bytes'], ['8192', '8,192 bytes'], ['16384', '16,384 bytes']],
   ld: [['', 'Automatic']]
 };
 // what the emulators of each system need (docs/chd/ecosystem-*.md). The type and hunk size are set
-// from it when a game is identified (applyIdent); compression never changes by itself.
+// from it when a game is identified (applyIdent). balanced lists media eligible for
+// Automatic's faster standard codecs. Never infer an emulator, repair or output format from it.
 // disc/hunk: the CHD to make from an .iso; why: its reason, shown under "Create as"; noZstd: its readers that
 // can't decode Zstandard (the presets that use it warn); noMister: MiSTer has no core for its CHDs (the
 // MiSTer preset warns); hint: added to the compression hint; note: shown with the game (emulators that
 // won't load it). Rules for particular discs are in quirks.js
 var PROFILES = {
-  psp: { disc: 'dvd', hunk: '2048', why: 'with 2,048-byte hunks, as PPSSPP recommends' },
-  ps2: { noZstd: 'AetherSX2 and NetherSX2', noMister: true },
+  psp: { balanced: ['dvd'], disc: 'dvd', hunk: '2048', why: 'with 2,048-byte hunks, as PPSSPP recommends' },
+  ps2: { balanced: ['cd', 'dvd'], noZstd: 'AetherSX2 and NetherSX2', noMister: true },
   dc: { noZstd: 'Redream and Flycast before 2.3', noMister: true },
   naomi: { noZstd: 'Demul and Flycast before 2.3', noMister: true },
   naomi2: { noZstd: 'Demul and Flycast before 2.3', noMister: true },
   triforce: { noZstd: 'Demul and Flycast before 2.3', noMister: true },
   chihiro: { noZstd: 'Demul and Flycast before 2.3', noMister: true },
-  pcfx: { noZstd: 'Beetle PC-FX before August 2026', noMister: true },
+  pcfx: { balanced: ['cd'], noZstd: 'Beetle PC-FX before August 2026', noMister: true },
   pc98: { noMister: true, note: 'Neko Project II (NP2kai, NP21/W) doesn\u2019t load CHDs; only MAME (pc9821) does. Keep the original files for Neko Project.' },
-  ps1: { noZstd: 'Gamma (iOS) and SwanStation builds from before April 2026' },
-  saturn: { noZstd: 'Kronos, Yabause and Yaba Sanshiro 2' },
-  segacd: { noZstd: 'BlastEm (RetroArch)' },
-  pcecd: { noZstd: 'Beetle SuperGrafx (builds before October 2026)' },
-  '3do': { noZstd: 'Opera (builds before October 2026)' },
-  cd32: { noZstd: 'WinUAE' },
-  cdtv: { noZstd: 'WinUAE' },
-  amigacd: { noZstd: 'WinUAE' },
+  ps1: { balanced: ['cd'], noZstd: 'Gamma (iOS) and SwanStation builds from before April 2026' },
+  saturn: { balanced: ['cd'], noZstd: 'Kronos, Yabause and Yaba Sanshiro 2' },
+  segacd: { balanced: ['cd'], noZstd: 'BlastEm (RetroArch)' },
+  pcecd: { balanced: ['cd'], noZstd: 'Beetle SuperGrafx (builds before October 2026)' },
+  '3do': { balanced: ['cd'], noZstd: 'Opera (builds before October 2026)' },
+  cd32: { balanced: ['cd'], noZstd: 'WinUAE' },
+  cdtv: { balanced: ['cd'], noZstd: 'WinUAE' },
+  amigacd: { balanced: ['cd'], noZstd: 'WinUAE' },
+  ngcd: { balanced: ['cd'] },
+  cdi: { balanced: ['cd'] },
   jagcd: { noMister: true },
   fmtowns: { noMister: true, note: 'Tsugaru doesn\u2019t load CHDs (use .cue/.bin or .iso); MAME (fmtowns) reads CHDs.' },
   x68k: { noMister: true, note: 'XM6 and PX68k don\u2019t load CHDs; MAME (x68000) does.' },
@@ -2173,12 +2200,12 @@ var ZSTD_OLD = 'Older emulators can\u2019t open Zstd CHDs at all (RetroArch 1.21
 function presetsFor(disc) { return PRESETS[disc === 'cd' || disc === 'gdrom' ? 'cd' : disc === 'ld' ? 'ld' : 'other']; }
 
 function newJob(props) {
-  var disc0 = (props && props.disc) || 'cd';
   var job = Object.assign({
     id: 'j' + uid(), state: 'ready', files: [], log: [], outputs: [], warnings: [], missing: [],
-    opts: { preset: defaultPresetFor(disc0, ''), hunk: '', unit: '512', format: '', out: '', verbose: false },
+    opts: { preset: 'default', hunk: '', unit: '512', format: '', out: '', verbose: false },
     action: null, progress: null, run: null
   }, props);
+  applyPreset(job);
   if (!job.opts.out) job.opts.out = job.title;
   jobs.push(job);
   return job;
@@ -3828,16 +3855,17 @@ function renderControls(job, preview) {
         }
       }
       var pickDisc = function (v) {
-        // the compression picked stays, if the other type has it too (a DVD has no MiSTer preset)
-        var keep = presetsFor(v).some(function (p) { return p[0] === o.preset; });
-        if (job.state === 'done' || job.state === 'error' || job.state === 'canceled') {
+        var restart = job.state === 'done' || job.state === 'error' || job.state === 'canceled';
+        if (restart) {
           var pending = job.outputs.some(function (x) { return !x.downloaded && x.kind !== 'disk'; });
           if (pending && !confirm('Discard the results of the previous run? Download them first if you need them.')) return;
-          job.disc = v; job.action = KIND[v].cmd; if (!keep) o.preset = 'default'; o.hunk = ''; job.discEdited = true;
-          resetJob(job);
-          return;
         }
-        job.disc = v; job.action = KIND[v].cmd; if (!keep) o.preset = 'default'; o.hunk = ''; job.discEdited = true; refresh();
+        job.disc = v; job.action = KIND[v].cmd; job.discEdited = true;
+        o.hunk = ''; job.hunkEdited = false;
+        if (isPsp(job)) o.hunk = profile('psp').hunk;
+        applyPreset(job);
+        if (restart) resetJob(job);
+        else refresh();
       };
       var pickOutFmt = function (v) {
         if (job.state === 'done' || job.state === 'error' || job.state === 'canceled') {
@@ -3876,9 +3904,9 @@ function renderControls(job, preview) {
         fields.append(selectField('Create as', discChoices, job.disc, pickDisc, why, busy));
       }
       if (!isXboxIso && disc === 'dvd' && (job.src === 'iso' || job.src === 'cso')) {
-        var fmtOpts = [['', 'CHD (PPSSPP / PCSX2 — recommended)'], ['zso', 'ZSO (--block=2048, PS2 OPL / PSP ARK-4)'], ['cso1', 'CSO v1 (--block=2048, PSP / Vita Adrenaline)'], ['cso2', 'CSO v2 (--block=2048, LZ4 + Deflate)']];
+        var fmtOpts = [['', 'CHD (recommended)'], ['zso', 'ZSO (OPL / ARK-4)'], ['cso1', 'CSO v1 (PSP / Vita)'], ['cso2', 'CSO v2 (LZ4 + Deflate)']];
         fields.append(selectField('Output format', fmtOpts, o.outFmt || '', pickOutFmt,
-          o.outFmt ? 'Uses 2,048-byte blocks (--block=2048) with automatic 4-byte alignment above 1.9 GB so PS2 OPL, real PSP CFW, and PS Vita Adrenaline stream smoothly.' : 'Keep CHD for emulators, or choose ZSO/CSO for real PSP, PS Vita Adrenaline, and PS2 OPL hardware.', busy));
+          o.outFmt ? 'Uses 2,048-byte blocks (--block=2048) with automatic 4-byte alignment above 1.9 GB so PS2 OPL, real PSP CFW, and PS Vita Adrenaline stream smoothly.' : 'Use CHD for PPSSPP or PCSX2. Choose ZSO or CSO for compatible PSP, Vita and PS2 hardware.', busy));
       }
       if (!siblingFmt) {
         var cur = presets.find(function (p) { return p[0] === o.preset; }) || presets[0];
@@ -3890,22 +3918,21 @@ function renderControls(job, preview) {
         if (settings.compat && /(^|,)(cdzs|zstd)(,|$)/.test(cur[2] || '')) { chint += ' ' + ZSTD_OLD; zwarn = true; }
         var is32x = job.ident && job.ident.sys === 'segacd' && ((job.ident.detected && job.ident.detected.cd32x) || /\b32X\b/i.test(job.ident.name || ''));
         if (cur[0] === 'mister' && (pfc.noMister || is32x)) { chint += ' MiSTer has no core that plays ' + (is32x ? 'Sega CD 32X' : sysName(job.ident.sys)) + ' games from CHDs.'; zwarn = true; }
-        if (pfc.hint && cur[0] !== 'none') chint += ' ' + pfc.hint;
-        var primary = isPsp(job) && job.state === 'ready';
-        if (primary) {
-          var tips = {
-            default: 'Universal uses the exact MAME settings. Choose Faster to create for a quicker conversion.',
-            plan: 'Balanced speed and size. Keeps the same disc data with fewer codec trials.',
-            fast: 'Fastest compressed CHD. Saves time with Deflate and usually needs more space.'
-          };
-          chint = tips[o.preset] || chint;
+        var suggested = defaultPresetFor(job);
+        var labels = { default: disc === 'ld' ? 'A/V Huffman' : 'Universal', plan: 'Balanced', mister: 'MiSTer', none: 'Uncompressed' };
+        var choices = [['auto', 'Automatic · ' + labels[suggested]]].concat(presets.map(function (p) { return [p[0], p[1]]; }));
+        if (!job.presetEdited && cur[0] === 'plan') {
+          chint = 'Uses “Nearly as small, faster” to save time while preserving the disc data.';
         }
-        var cfield = selectField('Compression', presets.map(function (p) {
-          return [p[0], primary && p[0] === 'default' ? 'Universal (MAME default)' : p[1]];
-        }), o.preset, function (v) { o.preset = v; job.presetEdited = true; refresh(); }, chint, busy);
+        if (pfc.hint && cur[0] !== 'none') chint += ' ' + pfc.hint;
+        var cfield = selectField('Compression', choices, job.presetEdited ? o.preset : 'auto', function (v) {
+          job.presetEdited = v !== 'auto';
+          if (job.presetEdited) o.preset = v;
+          else applyPreset(job);
+          refresh();
+        }, chint, busy);
         if (zwarn) cfield.lastChild.style.color = 'var(--warn)';
-        if (primary) box.append(cfield);
-        else fields.append(cfield);
+        fields.prepend(cfield);
         var hunks = HUNKS[disc] || [['', 'Automatic']];
         if (hunks.length > 1) fields.append(selectField('Hunk size', hunks, o.hunk || hunks[0][0], function (v) { o.hunk = v; job.hunkEdited = true; soft(); }, disc === 'dvd' ? 'Use 2,048 for PSP and MAME arcade DVDs.' : null, busy));
         if (disc === 'raw') fields.append(textField('Unit size (bytes)', o.unit, function (v) { o.unit = v.replace(/[^0-9]/g, ''); soft(); }, { inputmode: 'numeric', disabled: busy }));
@@ -4491,6 +4518,7 @@ async function enqueueChecked(job) {
 function enqueue(job, approval, defer) {
   if (job.state !== 'ready' || (!defer && jobs.indexOf(job) < 0)) return false;
   job.approval = approval || null;
+  job.runTarget = targetProfile();
   job.state = 'queued';
   job.errorText = '';
   queue.push(job);
@@ -4599,6 +4627,7 @@ function resetJob(job) {
   job.log = [];
   job.ui.logPre.textContent = '';
   job.state = job.missing.length ? 'blocked' : 'ready';
+  if (job.kind === 'create') refreshTarget(job);
   job.errorText = '';
   refreshJob(job, true);
   updateDock();
@@ -4608,6 +4637,7 @@ function cancelJob(job) {
     queue = queue.filter(function (j) { return j !== job; });
     job.approval = null;
     job.state = 'ready';
+    if (job.kind === 'create') refreshTarget(job);
     refreshJob(job, true);
     updateDock();
     return;
@@ -4746,6 +4776,7 @@ async function runJobNow(job) {
   if (earlier) { phases.retryReason = earlier.retryReason; phases.retryMs = earlier.retryMs; }
   var approval = job.approval;
   job.approval = null;
+  var identifying = job.identPromise && job.identState !== 'done';
   job.state = 'running';
   job.aborted = false;
   updateDock();
@@ -4772,7 +4803,7 @@ async function runJobNow(job) {
   setProgress(job, null, 'Starting…');
   try { if (await stopped(Engine.ready())) return; }
   catch (e) { job.state = 'error'; job.errorText = e.message; refreshJob(job, true); return; }
-  if (job.identPromise && job.identState !== 'done') {
+  if (identifying) {
     setProgress(job, null, 'Identifying game…');
     // start as soon as the game is known; the checksum confirming the exact release can finish
     // meanwhile (results are renamed if needed). Files written straight into a folder are named
@@ -7066,22 +7097,20 @@ function init() {
 
   // settings
   var dlg = $('#settings'), thr = $('#setThreads');
-  function applyTargetChange(val, fromCompat) {
-    if (!(val in TARGETS)) val = 'universal';
+  var beforeCompat = 'auto';
+  function applyTargetChange(val) {
+    if (!Object.prototype.hasOwnProperty.call(TARGETS, val)) val = 'auto';
+    if (val === 'legacy' && settings.target !== 'legacy') beforeCompat = settings.target;
     settings.target = val;
-    if (!fromCompat) settings.compat = val === 'legacy';
+    settings.compat = val === 'legacy';
     saveSettings();
     if ($('#targetSelect')) $('#targetSelect').value = settings.target;
     if ($('#setTarget')) $('#setTarget').value = settings.target;
     if ($('#setCompat')) $('#setCompat').checked = !!settings.compat;
     if ($('#targetInfo')) $('#targetInfo').textContent = targetProfile().desc;
     jobs.forEach(function (j) {
-      if (j.kind === 'create' && j.state === 'ready') {
-        if (j.ident && j.ident.sys === 'ps2' && j.ps2dvd && !j.discEdited) applyIdent(j);
-        if (!fromCompat && !j.presetEdited) {
-          var dp = defaultPresetFor(j.disc, j.ident && j.ident.sys, j.ident && j.ident.detected, j.ident && j.ident.name);
-          if (presetsFor(j.disc).some(function (p) { return p[0] === dp; })) j.opts.preset = dp;
-        }
+      if (j.kind === 'create' && (j.state === 'ready' || j.state === 'blocked')) {
+        refreshTarget(j);
         refreshJob(j, true);
       } else if (j.kind === 'chd') {
         refreshJob(j, true);
@@ -7093,12 +7122,12 @@ function init() {
   }
   if ($('#targetSelect')) {
     $('#targetSelect').value = settings.target;
-    $('#targetSelect').addEventListener('change', function (e) { applyTargetChange(e.target.value, false); });
+    $('#targetSelect').addEventListener('change', function (e) { applyTargetChange(e.target.value); });
   }
   if ($('#setTarget')) {
     $('#setTarget').value = settings.target;
     if ($('#targetInfo')) $('#targetInfo').textContent = targetProfile().desc;
-    $('#setTarget').addEventListener('change', function (e) { applyTargetChange(e.target.value, false); });
+    $('#setTarget').addEventListener('change', function (e) { applyTargetChange(e.target.value); });
   }
   if ($('#folderLayoutRow') && window.showDirectoryPicker) $('#folderLayoutRow').hidden = false;
   if ($('#setFolderLayout')) {
@@ -7199,9 +7228,7 @@ function init() {
   });
   $('#setCompat').checked = !!settings.compat;
   $('#setCompat').addEventListener('change', function (e) {
-    settings.compat = e.target.checked;
-    var nextTgt = settings.compat ? 'legacy' : (settings.target === 'legacy' ? 'universal' : settings.target);
-    applyTargetChange(nextTgt, true);
+    applyTargetChange(e.target.checked ? 'legacy' : beforeCompat);
   });
   $('#setVerify').checked = !!settings.verifyAfter;
   $('#setVerify').addEventListener('change', function (e) { settings.verifyAfter = e.target.checked; saveSettings(); });
@@ -7266,7 +7293,15 @@ function init() {
     var busy = jobs.some(function (j) { return j.state === 'running'; });
     if (busy) { toast('Wait for the running job to finish first.', 'err'); return; }
     if (!confirm('Delete all finished results from browser storage? Download anything you need first.')) return;
-    for (var i = 0; i < jobs.length; i++) if (jobs[i].state === 'done') { stopVerify(jobs[i]); await Store.removeJob(jobs[i].storeId || jobs[i].id, jobs[i].storeSession && jobs[i].storeSession !== Store.session ? jobs[i].storeSession : undefined); jobs[i].outputs = []; jobs[i].state = 'ready'; refreshJob(jobs[i], true); }
+    for (var i = 0; i < jobs.length; i++) if (jobs[i].state === 'done') {
+      var finished = jobs[i];
+      stopVerify(finished);
+      await Store.removeJob(finished.storeId || finished.id, finished.storeSession && finished.storeSession !== Store.session ? finished.storeSession : undefined);
+      finished.outputs = [];
+      finished.state = 'ready';
+      if (finished.kind === 'create') refreshTarget(finished);
+      refreshJob(finished, true);
+    }
     if (cli.last && !cli.run) { await Store.removeJob(cli.last.id); cli.last = null; $('#cliOuts').replaceChildren(); }
     var earlier = Recovery.earlier;
     Recovery.earlier = [];

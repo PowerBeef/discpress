@@ -17,7 +17,7 @@ Run npm commands from `tests/`, or use `npm --prefix tests` from the root. See `
 | Change | Specs in `ui/` |
 |---|---|
 | Styling, controls and mobile | `smoke`, `layout` (project `layout`), `a11y`, `mobile` (projects `iphone`, `android`) |
-| Recognition, game facts and targets | `identify`, `facts`, `profiles`, `quirks`, `dat` |
+| Recognition, game facts and targets | `compression`, `identify`, `facts`, `profiles`, `quirks`, `dat` |
 | Storage, helpers and cancellation | `recovery`, `folder`, `fallbacks`, `edge-cases`, `tuning` |
 | CHD output and formats | `engine`, `convert`, `chd`, `verify`, `gdrom` and relevant format specs (see the README matrix) |
 | Service worker or installability | `hosted`, plus `smoke` on `file-url` for offline startup |
@@ -37,7 +37,7 @@ Use `npm run bench:dev -- --quick --compare latest` when there is a comparable b
 - **Strict page invariants:** Every test using the `app` fixture (`tests/support/app.js`) fails on any browser console error, uncaught exception, or network request.
 - **Native chdman oracles (`tests/support/native.js`):**
   - Order of preference: `CHDMAN` env var → `build/chdman-0.289` (`scripts/build-upstream.sh`) → `build/chdman-native` (`scripts/build-native.sh`) → `chdman` on `PATH`.
-  - Default-preset CHDs must be **byte-identical** to `0.289`; opt-in engine options (`--codecplan`, `--libdeflate`, `--ultra`, `--zstd-level`, `--keepcue`, `--sessions`, `--trailer`, `--stripmeta`, `verify --redump`) are checked against `0.289`'s checksums and `build/chdman-native`'s bytes.
+  - Universal CHDs must be **byte-identical** to `0.289`. Check Automatic against `ui/compression.spec.js` and `support/compression.js` for balanced output. Engine options (`--codecplan`, `--libdeflate`, `--ultra`, `--zstd-level`, `--keepcue`, `--sessions`, `--trailer`, `--stripmeta`, `verify --redump`) are checked against `0.289`'s checksums and `build/chdman-native`'s bytes.
   - **CI parity (`REQUIRE_NATIVE=1`):** Without both `build/chdman-0.289` and a `build/chdman-native` newer than `engine/` and `wasm/`, byte-for-byte checks and `ui/engine.spec.js` skip unless `REQUIRE_NATIVE=1` (or `CHDMAN_ENGINE` for `ui/engine.spec.js`) is set, which fails fast instead of silently skipping.
 - **macOS Apple Silicon caveats:** See root `AGENTS.md` (`build/chdman-0.289` Apple `libm` vs. `engine/libm` on `music-cd`, and Apple Clang ASan+UBSan without LSan).
 

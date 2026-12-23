@@ -13,7 +13,7 @@ The Codex action **Test physical iPhone or iPad** runs the same command. XCUITes
 1. Install Xcode with support for the device's OS and install XcodeGen (`brew install xcodegen`). The host uses the iOS 18.4 or later WebKit file selection API.
 2. Pair the device in Xcode. A cable or an existing wireless pairing works. Enable **Settings → Privacy & Security → Developer Mode** and **Settings → Developer → Enable UI Automation** if needed. Approve any prompt to allow UI automation. Safari Web Inspector and Remote Automation can stay off.
 3. Use an Apple Development identity with an existing development profile covering this device and the temporary bundle IDs. The command uses a different suffix each run, so a wildcard development profile works. It does not request account changes, device registration or provisioning updates.
-4. Follow the [test setup](../README.md#setup) for Node, Python, NumPy and a native chdman 0.289. Prefer `./scripts/build-upstream.sh`. The device suite needs no browser download, web server or network hosting.
+4. Follow the [test setup](../README.md#setup) for Node, Python, NumPy and both native references. Build them with `./scripts/build-upstream.sh` and `./scripts/build-native.sh`. The device suite needs no browser download, web server or network hosting.
 5. Set `IOS_TEAM` to the ten-character Apple development team ID. To use the Codex action without setting a shell variable each time, save that ID in this checkout's ignored cache.
 
 ```sh
@@ -29,7 +29,7 @@ IOS_DEVICE="My iPhone" npm --prefix tests run test:ios
 
 ## What runs
 
-The runner checks `dist/discpress.html` against the sources with `scripts/check-dist.sh`. After app changes, [assemble the current page](../../AGENTS.md#working-in-codex) first. It generates private copies of synthetic fixtures, computes reference SHA-256 hashes using native chdman, then builds a temporary Xcode project. The signed app loads the unchanged HTML locally in WKWebView. The runner checks the HTML hash in the build and on each device launch.
+The runner checks `dist/discpress.html` against the sources with `scripts/check-dist.sh`. After app changes, [assemble the current page](../../AGENTS.md#working-in-codex) first. It generates private copies of synthetic fixtures, computes reference SHA-256 hashes with the native engine’s balanced preset, verifies the CHDs and checks both disc hashes against stock chdman, then builds a temporary Xcode project. The signed app loads the unchanged HTML locally in WKWebView. The runner checks the HTML hash in the build and on each device launch.
 
 | Case | What must pass |
 |---|---|

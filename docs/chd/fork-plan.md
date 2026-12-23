@@ -101,16 +101,16 @@ These rules come from the emulator survey (D1 §8, D2 §15, G §1). A Discpress 
 
 | Tier | What it guarantees | What it may change | Use |
 |---|---|---|---|
-| **R: reference** | File bytes identical to a named official chdman release on the reference platform, with the same CHD SHA-1 | nothing | the default output and the test oracle. In the app this is the preset "Smallest (default)", which is chdman's own default settings |
-| **C: compatible** | Same CHD SHA-1 as tier R; no codec that tier R's list lacks, and the same hunk size, so every reader of tier R decodes it | encoder choices (codec planning, better encoders), a shorter codec list, extra non-checksummed metadata (which three readers refuse: see Identity) | opt-in: "Nearly as small, faster" (`--codecplan --libdeflate`), "Faster to create" (`cdzl,cdfl` or DVD `zlib` with `--libdeflate`), "Smaller still" (`--ultra --libdeflate`, shipped in 2.0.0), and `--keepcue` |
+| **R: reference** | File bytes identical to a named official chdman release on the reference platform, with the same CHD SHA-1 | nothing | the Universal target, Automatic fallback and test oracle |
+| **C: compatible** | Same CHD SHA-1 as tier R; no codec that tier R's list lacks, and the same hunk size, so every reader of tier R decodes it | encoder choices (codec planning, better encoders), a shorter codec list, extra non-checksummed metadata (which three readers refuse: see Identity) | "Nearly as small, faster" (`--codecplan --libdeflate`) on eligible discs under Automatic or by explicit choice. Other presets include "Faster to create" (`cdzl,cdfl` or DVD `zlib` with `--libdeflate`), "Smaller still" (`--ultra --libdeflate`, shipped in 2.0.0), and `--keepcue` |
 | **X: extended** | Readable only by newer or specific readers, or a different SHA-1 | zstd/cdzs, hunk size (except the contract's 2048 for PSP), subcode ingest, sessions, parents, fidelity metadata that is checksummed | explicit opt-in, with per-system reader warnings: "Faster to load (Zstd)" and "For MiSTer FPGA" (`--zstd-level 19`), a chosen hunk size, CloneCD `.sub` `RW_RAW` / CD+G, and milestone 7's layout repairs (`--sessions`, `--trailer`) |
 
-The preset names are the app's. "Smaller still" (2.7, `--ultra --libdeflate`) shipped in 2.0.0 as an opt-in tier-C preset; earlier versions of the plan called it "Smallest", which in the app is the default tier-R preset ("Smallest (default)"). Early abort (2.4) keeps chdman's bytes, so it is tier R, not an encoder choice of tier C.
+The Automatic target chooses Tier C balanced compression only for the console and media pairs listed in [Target profiles](../../README.md#target-profiles). All other CHD creation uses Tier R unless another target or manual option is selected. The Universal target retains chdman's own default compression. Early abort (2.4) keeps chdman's bytes, so it is tier R, not an encoder choice of tier C.
 
 Discpress knows the system of every job, so policies can be **system-aware**. Examples, with what became of each:
 - write `CHSE` for Jaguar CD, where Virtual Jaguar needs it (shipped in 2.0.0: `createcd --sessions`, milestone 7 step 2);
 - protect strict-metadata readers (Kronos, Yabause, jgenesis): `CUES` and `CHSE` are never written for Saturn, Sega CD or PC Engine CD, and milestone 7's lossless repair record uses an unlinked `DPRC0001` EOF trailer (`--trailer`) outside CHD's metadata chain;
-- warn about zstd for 3DO, Saturn, SuperGrafx, Amiga, PS2, Dreamcast, NAOMI and PC-FX, and choose sensible per-console presets inside the 6 Target Environment profiles (`TARGETS` in `app/ui.js`: e.g. `MiSTer` falls back to `plan` on consoles without a MiSTer core or 32X CD, and `Legacy` uses `-c none` on PC CDs for DOSBox Pure);
+- warn about zstd for 3DO, Saturn, SuperGrafx, Amiga, PS2, Dreamcast, NAOMI and PC-FX, and choose sensible per-console presets inside the 7 Target Environment profiles (`TARGETS` in `app/ui.js`: e.g. `MiSTer` falls back to `plan` on consoles without a MiSTer core or 32X CD, and `Legacy` uses `-c none` on PC CDs for DOSBox Pure);
 - use `createdvd -hs 2048` for PSP (built).
 
 ## 4. Roadmap
@@ -257,10 +257,10 @@ The table says what was built and what it measured. CPU figures are native, `-np
 | 2.9 | Per-system hunk-size policy (for example PS2 DVD at 16 KiB). Not automatic: PSP gets 2,048 bytes and MiSTer CDs get 9,792 bytes, and other hunk sizes remain user-chosen | X | Lab: −9% (16 KiB) to −16% (64 KiB) on DVD; costs random-read latency; MAME needs 2048 |
 
 Presets, as the plan named them and as the app has them:
-- **Compatible** (default) = 2.1–2.4 + 2.8: tier R. The app calls it "Smallest (default)": chdman's own default settings and bytes.
+- **Compatible** (2.1–2.4 and 2.8) is Tier R. The app calls it "Universal (MAME default)" and uses chdman’s default settings and bytes.
 - **Fast** = plus 2.5 and 2.6: tier C. In the app, "Nearly as small, faster" (2.5 and 2.6) and "Faster to create" (the codec list `cdzl,cdfl` on CD or `zlib` on DVD, with 2.6). They are for phones: G measured Snapdragon parts throttling to 30–58% and iPhones exposing 2 performance cores.
 - **Smaller still** (shipped in 2.0.0) = plus 2.7 (`--ultra --libdeflate`): tier C.
-- Anything in tier X is an explicit expert choice with reader warnings: "Faster to load (Zstd)" and "For MiSTer FPGA" (both using `--zstd-level 19`), a chosen hunk size, or milestone 7's layout repairs. Settings → Target Environment (`TARGETS` in `app/ui.js`) bundles these choices into six profiles: `Universal`, `Fast Universal`, `ES-DE / PC`, `Handheld`, `MiSTer FPGA`, and `Legacy`.
+- Anything in tier X is an explicit expert choice with reader warnings: "Faster to load (Zstd)" and "For MiSTer FPGA" (both using `--zstd-level 19`), a chosen hunk size, or milestone 7's layout repairs. Settings → Target Environment (`TARGETS` in `app/ui.js`) offers seven profiles including `Automatic`, `Universal`, `Fast Universal`, `ES-DE / PC`, `Handheld`, `MiSTer FPGA`, and `Legacy`.
 
 ### Milestone 3: fidelity and verification (2–3 weeks)
 

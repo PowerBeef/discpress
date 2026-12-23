@@ -55,7 +55,7 @@ test('with the setting, every new CHD is verified', async ({ app, page }) => {
 });
 
 test('a helper that answers for other hunks is dropped, and the CHD, the same, is checked', async ({ app }) => {
-  await app.open({ settings: { threads: 4 }, debug: { failHelpers: 'lie' } });
+  await app.open({ settings: { target: 'universal', threads: 4 }, debug: { failHelpers: 'lie' } });
   const card = await convert(app, 'ps2-dvd');
   await expect(card.locator('pre.logtext')).toContainText('A helper thread stopped (it answered for other hunks');
   await expect(card.locator('.verify-note')).toContainText('✓ Verified. The CHD holds exactly the data it was made from. A helper thread failed during the conversion, so the CHD was checked.');

@@ -1,7 +1,7 @@
 // The automatic thread count: a one-off speed test per device decides how many
 // compression threads to use, instead of guessing from the device.
 import { test, expect, fixture } from '../support/app.js';
-import { info, nativeChdman, reference, sameVersion, sha1File } from '../support/native.js';
+import { expectBalanced } from '../support/compression.js';
 
 const tuning = page => page.evaluate(() => JSON.parse(localStorage.getItem('chdman-web-tuning') || 'null'));
 
@@ -13,7 +13,7 @@ test('short desktop conversions skip calibration without caching a guess', async
   await app.run(card);
   expect(await tuning(page)).toBeNull();
   const [out] = await app.downloads(card);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+  expectBalanced(out.path, 'createdvd', 'agent.iso');
 });
 
 test('a touch device measures once and reuses the result', async ({ app, page }) => {
@@ -38,11 +38,7 @@ test('a touch device measures once and reuses the result', async ({ app, page })
   test.info().annotations.push({ type: 'speed test', description: t.steps.map(([n, r]) => `${n}: ${r} MB/s`).join(', ') + ` -> ${t.threads}` });
   await expect(page.locator('#chipThreads')).toHaveText(`Auto · ${t.threads} thread${t.threads > 1 ? 's' : ''}`);
   const [out] = await app.downloads(card);
-  if (nativeChdman()) {
-    const ref = reference('createdvd', 'agent.iso');
-    if (sameVersion()) expect(sha1File(out.path)).toBe(sha1File(ref));
-    else expect(info(out.path).dataSha1).toBe(info(ref).dataSha1);
-  }
+  expectBalanced(out.path, 'createdvd', 'agent.iso');
 
   // a second conversion reuses the stored result
   await app.add(fixture('homebrew-iso').add);

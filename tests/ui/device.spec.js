@@ -1,5 +1,5 @@
 import { test, expect } from '../support/app.js';
-import { nativeChdman, reference, sameVersion, sha1File } from '../support/native.js';
+import { expectBalanced } from '../support/compression.js';
 
 // Simulate only browser-reported hints. The engine, storage and conversions
 // still run through the real page, including its offline assertions.
@@ -23,7 +23,7 @@ test('the active browser shows its engine and automatic defaults without a saved
   await expect(page.locator('#deviceName')).toHaveText(title[browserName]);
   await expect(page.locator('#deviceEngine')).toContainText('WebAssembly');
   await expect(page.locator('#deviceStatus')).toHaveText(/^Auto · \d+ threads? · (Browser storage|Memory only)$/);
-  await expect(page.locator('#setTarget')).toHaveValue('universal');
+  await expect(page.locator('#setTarget')).toHaveValue('auto');
 });
 
 for (const [name, fields, threads, cap, budget] of [
@@ -47,7 +47,7 @@ for (const [name, fields, threads, cap, budget] of [
     await expect(page.locator('#deviceHardware')).toContainText('12 logical CPUs');
     await expect(page.locator('#setThreads')).toHaveValue('auto');
     await expect(page.locator('#setStorage')).toHaveValue('auto');
-    await expect(page.locator('#setTarget')).toHaveValue('universal');
+    await expect(page.locator('#setTarget')).toHaveValue('auto');
     await expect(page.locator('#useDeviceDefaults')).toBeHidden();
     expect(await page.locator('#settings').evaluate(d => d.scrollWidth <= d.clientWidth + 1)).toBe(true);
   });
@@ -82,7 +82,7 @@ test('a half-GiB device skips the speed test when only one thread fits', async (
   expect(await page.evaluate(() => localStorage.getItem('chdman-web-tuning'))).toBeNull();
 });
 
-test('small memory budget limits real workers and preserves reference bytes', async ({ app, page }) => {
+test('small memory budget limits real workers and preserves balanced bytes', async ({ app, page }) => {
   await emulate(page, { deviceMemory: 1 });
   await app.open({ tuned: false, cores: 8 });
   await page.evaluate(() => {
@@ -101,7 +101,7 @@ test('small memory budget limits real workers and preserves reference bytes', as
   expect(dispatch.budget).toBeGreaterThan(0);
   expect(dispatch.budget).toBeLessThan(256 * 1048576);
   const [out] = await app.downloads(card);
-  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'frwl.iso', ['-hs', '2048'])));
+  expectBalanced(out.path, 'createdvd', 'frwl.iso', ['-hs', '2048']);
 });
 
 test('a manual choice survives reload and restoring Auto only resets threads and storage', async ({ app, page }) => {

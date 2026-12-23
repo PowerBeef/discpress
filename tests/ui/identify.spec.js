@@ -49,7 +49,7 @@ test('the page-side checksum fallback finds the same match', async ({ app }) => 
 });
 
 test('converting starts before the checksum finishes, and results are renamed after it', async ({ app }) => {
-  await app.open({ testdb: true, debug: { crcDelay: 6000 } });
+  await app.open({ settings: { target: 'universal' }, testdb: true, debug: { crcDelay: 6000 } });
   await app.add(fx.add);
   const card = app.job('verified');
   // provisional: serial match only, checksum still running
@@ -152,7 +152,7 @@ test('a version picked while converting names the results', async ({ app }) => {
 
 test('starting while identification is still running uses the game name and disc type', async ({ app }) => {
   const iso = fixture('ps1-as-iso');
-  await app.open({ debug: { identDelay: 1500 } });
+  await app.open({ settings: { target: 'universal' }, debug: { identDelay: 1500 } });
   await app.add(iso.add);
   const card = app.job('tnd');
   await expect(card).toContainText('Identifying game');

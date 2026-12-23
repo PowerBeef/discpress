@@ -156,7 +156,7 @@ async function appRun({ fx, op, threads, simd, preset, chdInput }) {
     tools.browserType = cfg.browser;
     tools.browser = ctx.browser().version();
     await ctx.addInitScript(o => {
-      localStorage.setItem('chdman-web-settings', JSON.stringify({ threads: o.threads }));
+      localStorage.setItem('chdman-web-settings', JSON.stringify({ threads: o.threads, target: 'universal' }));
       localStorage.setItem('chdman-web-debug', JSON.stringify({ shareMax: 1 }));
       const post = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (m, ...rest) {

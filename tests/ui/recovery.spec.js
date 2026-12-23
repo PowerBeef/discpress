@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }, testInfo) => {
 });
 
 test('a finished but unsaved result is listed after a reload, and can be saved or deleted', async ({ app, page }) => {
-  await app.open();
+  await app.open({ settings: { target: 'universal' } });
   await app.add(fixture('ps1-single').add);
   const card = app.job('twine');
   await app.settled(card);
@@ -257,7 +257,7 @@ test('recovery availability follows the chosen storage before a run', async ({ a
 
 
 test('OPFS results survive loss of all localStorage session writes', async ({ app, page }) => {
-  await app.open({ settings: { threads: 4 } });
+  await app.open({ settings: { target: 'universal', threads: 4 } });
   await page.evaluate(() => {
     const set = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {

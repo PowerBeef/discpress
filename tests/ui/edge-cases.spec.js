@@ -92,7 +92,7 @@ for (const [name, text, why] of [
 test('a TOC without lengths converts the whole file', async ({ app }) => {
   const rel = edgeWrite('nolength/no length.toc', 'CD_ROM_XA\n\nTRACK MODE2_RAW\nDATAFILE "lone.bin"\n');
   sharedCopy(path.join(FIXTURES, 'lone.bin'), path.join(FIXTURES, 'gen', 'edge', 'nolength', 'lone.bin'));
-  await app.open();
+  await app.open({ settings: { target: 'universal' } });
   await app.add([rel, 'gen/edge/nolength/lone.bin']);
   const card = app.job('no length');
   await app.settled(card);
@@ -143,7 +143,7 @@ for (const [how, key, bin, bytes] of [
   test(`a cue sheet ${how} converts like a plain one`, async ({ app, page }) => {
     const cue = `twine ${key}.cue`;
     const cueBuf = bytes(`FILE "${bin}" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n`);
-    await app.open();
+    await app.open({ settings: { target: 'universal' } });
     // files go in as buffers: a file chooser may drop paths with non-ASCII names when the locale isn't UTF-8
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#addFiles')]);
     await chooser.setFiles([
@@ -184,7 +184,7 @@ test('a TOC with one file per track, as chdman writes it, keeps every track', as
   for (const f of x.files) sharedCopy(path.join(x.dir, f), path.join(dir, f));
   const toc = fs.readFileSync(path.join(dir, 'mgs split.toc'), 'utf8');
   const refToc = edgeWrite('mgs-split/mgs split-ref.toc', toc.replace(/^(DATAFILE "[^"]*" )(\d)/gm, '$1#0 $2'));
-  await app.open();
+  await app.open({ settings: { target: 'universal' } });
   await app.add(x.files.map(f => `${sub}/${f}`));
   const card = app.job('mgs split');
   await app.settled(card);
@@ -290,7 +290,7 @@ function ecmOf(data) {
 test('ECM track files find their cue sheet, whichever comes first', async ({ app }) => {
   const t2 = fs.readFileSync(path.join(FIXTURES, 'mgs disc1 (Track 2).bin'));
   const t2Rel = edgeWrite('mgs disc1 (Track 2).bin.ecm', ecmOf(t2));
-  await app.open();
+  await app.open({ settings: { target: 'universal' } });
   // the data track alone gets a generated cue; a later track waits for its cue sheet
   await app.add(['mgs disc1 (Track 1).bin.ecm', t2Rel]);
   await expect(app.jobs()).toHaveCount(2);
@@ -621,7 +621,7 @@ test('a cue sheet may name its file in single quotes, as chdman reads it', async
   fs.mkdirSync(dir, { recursive: true });
   fs.copyFileSync(path.join(FIXTURES, 'twine.bin'), path.join(dir, 'twine q.bin'));
   fs.writeFileSync(path.join(dir, 'quoted.cue'), "FILE 'twine q.bin' BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n");
-  await app.open({ settings: { rename: false } });
+  await app.open({ settings: { target: 'universal', rename: false } });
   await app.add(['gen/quoted.cue', 'gen/twine q.bin']);
   const card = app.job('quoted');
   await app.settled(card);

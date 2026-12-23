@@ -6,7 +6,7 @@ import { nativeChdman, reference, sameVersion, sha1File } from '../support/nativ
 
 test('a PBP with two discs makes a card for each, and each converts', async ({ app }) => {
   const fx = fixture('ps1-pbp-discs');
-  await app.open();
+  await app.open({ settings: { target: 'universal' } });
   await app.add(fx.add);
   await expect(app.jobs()).toHaveCount(2);
   const cards = [app.job('two discs (Disc 1)'), app.job('two discs (Disc 2)')];

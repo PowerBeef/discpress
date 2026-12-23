@@ -16,7 +16,7 @@ async function card(app, key, title) {
 // Kronos, Yabause (Saturn) and jgenesis (Sega CD, PC Engine CD) fail on any metadata tag that isn't a track's,
 // so a kept cue sheet makes the CHD unbootable there: those jobs give chdman's own CHD instead
 test('with "keep the cue sheet" on, Saturn, Sega CD and PC Engine CD games leave it out and say why', async ({ app }) => {
-  await app.open({ settings: { keepCue: true } });
+  await app.open({ settings: { target: 'universal', keepCue: true } });
   const sat = await card(app, 'saturn', 'albert odyssey');
   const scd = await card(app, 'segacd', 'ax101');
   const pce = await card(app, 'pcecd-iso', 'pce iso');
