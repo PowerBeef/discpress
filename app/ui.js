@@ -83,21 +83,58 @@ function announce(msg) {
 /* ============================================================
    settings
    ============================================================ */
-var isMobile = (window.matchMedia && matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-var isTouchOS = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-var isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-if (isIOS) isTouchOS = true;
+// Names are best-effort labels. Use platform limits, measured performance and
+// actual feature probes for decisions. No model lookups or high-entropy hints.
+function detectDevice() {
+  var ua = navigator.userAgent || '', hints, ram, processors;
+  try { hints = navigator.userAgentData; } catch (e) { /* optional */ }
+  try { ram = navigator.deviceMemory; } catch (e) { /* optional */ }
+  try { processors = navigator.hardwareConcurrency; } catch (e) { /* optional */ }
+  if (!Number.isFinite(ram) || ram <= 0 || ram > 1024) ram = 0;
+  if (!Number.isSafeInteger(processors) || processors < 1) processors = 0;
+  var platform = hints && hints.platform || '';
+  var ipad = /iPad/i.test(ua) || (!/iPhone|iPod/i.test(ua) && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var ios = ipad || /iPhone|iPod/i.test(ua) || platform === 'iOS';
+  var android = !ios && (/Android/i.test(ua) || platform === 'Android');
+  var mobile = ios || android || !!(hints && hints.mobile) || !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+  var standalone = navigator.standalone === true || !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  var webView = ios && !standalone && !/Safari\//.test(ua);
+  var os = ipad ? 'iPadOS' : ios ? 'iOS' : android ? 'Android' :
+    /CrOS/.test(ua) || platform === 'Chrome OS' ? 'ChromeOS' :
+    /Windows/.test(ua) || platform === 'Windows' ? 'Windows' :
+    /Macintosh|Mac OS X/.test(ua) || platform === 'macOS' ? 'macOS' :
+    /Linux/.test(ua) || platform === 'Linux' ? 'Linux' : 'Unknown OS';
+  var brands = hints && Array.isArray(hints.brands) ? hints.brands.map(function (b) { return b && b.brand; }) : [];
+  var browser = ios && standalone ? 'Home Screen' :
+    /Edg(?:e|A|iOS)?\//.test(ua) || brands.includes('Microsoft Edge') ? 'Edge' :
+    /FxiOS|Firefox\//.test(ua) ? 'Firefox' : /SamsungBrowser\//.test(ua) ? 'Samsung Internet' :
+    /OPR\/|OPiOS\//.test(ua) || brands.includes('Opera') ? 'Opera' :
+    /CriOS\//.test(ua) ? 'Chrome' : webView || (android && /; wv\)/.test(ua)) ? 'Web view' :
+    /Safari\//.test(ua) && !/Chrom(?:e|ium)\//.test(ua) ? 'Safari' :
+    brands.includes('Google Chrome') ? 'Chrome' : brands.includes('Chromium') || /Chromium\//.test(ua) ? 'Chromium' :
+    /Chrome\//.test(ua) ? 'Chrome' : 'Unknown browser';
+
+  // RAM is a rounded hint, never a promise of free memory. Only lower the
+  // existing ceilings. Reserve most of the device for the browser and OS.
+  var ceiling = ios && !ipad ? 4 : mobile ? 8 : 16;
+  var budget = Math.min(mobile ? 1024 : 2048, ram ? Math.max(128, Math.floor(ram * 256)) : 2048);
+  return {
+    browser: browser, os: os, ios: ios, android: android, mobile: mobile, home: ios && standalone, webView: webView,
+    processors: processors, ram: ram, budget: budget, pool: Math.floor(budget * 3 / 16),
+    cap: Math.min(ceiling, Math.floor(budget / 128)), constrained: budget < (mobile ? 1024 : 2048)
+  };
+}
+var device = detectDevice();
+var isMobile = device.mobile, isIOS = device.ios, isTouchOS = isIOS || device.android;
 var APP_VERSION = '/*VERSION*/', ENGINE_SHA = '/*ENGINE_SHA*/';
-var cores = Math.max(1, navigator.hardwareConcurrency || 4);
-var lowBattery = false, cpuThrottle = 0;
+var cores = device.processors || 4;
+var lowBattery = false, cpuPressure = '';
 // an iPhone/iPad app's web view (not Safari, not a home-screen web app): usually no downloads (docs/ios)
-var iosWebView = isIOS && !/Safari\//.test(navigator.userAgent) && navigator.standalone !== true && !(window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+var iosWebView = device.webView;
 // opened from the Home Screen as a web app, where iOS may not start downloads (docs/ios/hosting.md)
-var iosHomeApp = isIOS && !iosWebView && (navigator.standalone === true || !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches));
+var iosHomeApp = device.home;
 // the online version: nothing to download, and big results on iPhone and iPad in Safari (web/README.md)
 var HOSTED_URL = 'https://powerbeef.github.io/discpress/';
-// iPhones report 4 cores whatever they have (docs/ios): the speed test tries at most that many there
-var iosThreadCap = isIOS && !(/iPad/.test(navigator.userAgent) || (!/iPhone|iPod/.test(navigator.userAgent) && navigator.platform === 'MacIntel')) ? 4 : 0;
 var maxThreads = Math.min(cores, 16);
 // threads: 'auto' (measured per device, see Tuning) or a fixed number of compression threads
 var TARGETS = {
@@ -133,7 +170,9 @@ try {
   if (!/^(flat|tree|console)$/.test(settings.folderLayout)) settings.folderLayout = 'flat';
   if (!/^(auto|flat|esde|discs|minui)$/.test(settings.m3uLayout)) settings.m3uLayout = 'auto';
 } catch (e) { /* storage may be unavailable */ }
-if (settings.threads !== 'auto') settings.threads = Math.max(1, Math.min(maxThreads, settings.threads | 0 || 1));
+if (!Number.isSafeInteger(settings.threads) || settings.threads < 1) settings.threads = 'auto';
+else settings.threads = Math.min(maxThreads, settings.threads);
+if (!/^(auto|memory|folder)$/.test(settings.storage)) settings.storage = 'auto';
 function targetProfile() { return TARGETS[settings.target] || TARGETS.universal; }
 function effectiveM3uLayout() { return settings.m3uLayout === 'auto' ? (targetProfile().m3u || 'flat') : settings.m3uLayout; }
 function defaultPresetFor(disc, sys, det, name) {
@@ -168,6 +207,8 @@ applyTheme();
    ============================================================ */
 var SIMD_TEST = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]);
 var EH_TEST = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, 6, 64, 25, 11, 11]);
+var simdSupported = false;
+try { simdSupported = WebAssembly.validate(SIMD_TEST); } catch (e) { /* Engine reports missing WebAssembly */ }
 
 function b64bytes(s) {
   s = s.replace(/\s+/g, '');
@@ -449,7 +490,7 @@ var Engine = {
     if (typeof WebAssembly !== 'object') throw new Error(isIOS ? 'WebAssembly is turned off, which Lockdown Mode does. Discpress needs it: turn Lockdown Mode off for this app or website (Settings → Privacy & Security → Lockdown Mode → Configure Web Browsing).' : 'This browser does not support WebAssembly.');
     if (!WebAssembly.validate(EH_TEST)) throw new Error('This browser is too old: it lacks WebAssembly exception handling (needs Chrome 95+, Firefox 100+, Safari 15.2+).');
     if (typeof Worker !== 'function') throw new Error('This browser does not support Web Workers.');
-    this.simd = WebAssembly.validate(SIMD_TEST);
+    this.simd = simdSupported;
     var node = document.getElementById(this.simd ? 'wasm-simd' : 'wasm-base'), other = document.getElementById(this.simd ? 'wasm-base' : 'wasm-simd');
     var bytes = await gunzip(b64bytes(node.textContent), +node.getAttribute('data-size'));
     // neither embedded copy is needed again (about 1.5 MB of text each): data-used says which one was
@@ -465,7 +506,7 @@ var Engine = {
     catch (e) { delete msg.wasmModule; msg.wasmBytes = this.bytes; w.postMessage(msg, transfer || []); }
   },
   poolIdleMs: function () {
-    return typeof DEBUG.poolIdleMs === 'number' && DEBUG.poolIdleMs >= 0 ? DEBUG.poolIdleMs : (isMobile ? 20000 : 60000);
+    return typeof DEBUG.poolIdleMs === 'number' && DEBUG.poolIdleMs >= 0 ? DEBUG.poolIdleMs : device.constrained ? 10000 : isMobile ? 20000 : 60000;
   },
   poolMemCap: function (isHelper) {
     if (typeof DEBUG.poolMemCap === 'number' && DEBUG.poolMemCap > 0) return DEBUG.poolMemCap;
@@ -479,7 +520,7 @@ var Engine = {
   },
   _parkWorker: function (pool, w, bytes) {
     w._heap = bytes || w._heap || (16 << 20);
-    if (this.pooledBytes() + w._heap > (isMobile ? 192 : 384) * 1048576) {
+    if (this.pooledBytes() + w._heap > device.pool * 1048576) {
       w.terminate();
       return;
     }
@@ -758,6 +799,7 @@ var Engine = {
         if (bytes + outputBudget + self.pooledBytes() > headroom) self.reapPools();
         self.post(worker, Object.assign({
           hidden: document.hidden, binaryProgress: !!o.onBinProgress, stageBudget: Math.max(0, headroom - self.pooledBytes()), outputBudget: outputBudget,
+          maxActive: pressureLimit(helpers.length),
           type: o.workerType || 'run', jobId: o.jobId, dirPath: o.dirPath, args: o.args, inputs: o.inputs || [],
           writable: o.writable || [], slots: o.slots || 0, outMode: o.outMode || 'mem', ports: ports,
           ckpt: o.ckpt || null, resume: !!o.resume,
@@ -774,8 +816,10 @@ var Engine = {
       postVisibility: function (hidden) {
         if (worker && !finished) { try { worker.postMessage({ type: 'visibility', hidden: !!hidden }); } catch (e) { /* ignore */ } }
       },
-      setThrottle: function (max) {
-        if (worker && !finished) { try { worker.postMessage({ type: 'throttle', max: max }); } catch (e) { /* ignore */ } }
+      applyPressure: function () {
+        if (worker && !finished && helpers.length) {
+          try { worker.postMessage({ type: 'throttle', max: pressureLimit(helpers.length) }); } catch (e) { /* ignore */ }
+        }
       },
       cancel: function () {
         if (finished && !saving) return Promise.resolve();
@@ -815,16 +859,15 @@ var Tuning = {
     updateChips();
   },
   result: null, running: null,
-  // up to 8 on phones and tablets (4 on iPhones), 16 elsewhere, whatever the browser reports
-  cap: iosThreadCap || (isMobile ? 8 : 16),
-  key: function () { return cores + '|' + navigator.userAgent; },
+  cap: device.cap,
+  key: function () { return [device.processors, navigator.userAgent, device.ram, simdSupported ? 1 : 0].join('|'); },
   load: function () {
     try {
       var t = this.cache[this.workload] || JSON.parse(localStorage.getItem('chdman-web-tuning') || 'null');
       if (!t || t.workload !== this.workload) t = JSON.parse(localStorage.getItem('chdman-web-tuning-' + this.workload) || 'null');
       // a result that stopped at a lower limit than today's (1.3.1 tried 2 threads on iPhones) is measured again
       // (and only a whole one: its threads a whole number within today's limit, with valid rate/steps/date)
-      this.result = t && t.version === 2 && t.workload === this.workload && !t.skewed &&
+      this.result = t && t.version === 3 && t.workload === this.workload && !t.skewed &&
         t.date <= Date.now() && Date.now() - t.date < 45 * 86400000 && t.key === this.key() && t.threads === (t.threads | 0) && t.threads >= 1 && t.threads <= this.cap &&
         typeof t.rate === 'number' && isFinite(t.rate) && typeof t.date === 'number' && isFinite(t.date) &&
         t.rate > 0 && Array.isArray(t.steps) && t.steps.length > 0 && t.steps.length <= 10 &&
@@ -852,6 +895,7 @@ var Tuning = {
   },
   _measure: async function (onStep) {
     await Engine.ready();
+    if (document.hidden) return { skewed: true };
     // a game's checksum (a core busy) stops now and starts over after the test (crcOf)
     pauseChecksums();
     var psp = this.workload !== 'general', fast = this.workload === 'psp-fast', plan = this.workload === 'psp-plan';
@@ -942,12 +986,15 @@ var Tuning = {
       }
       document.removeEventListener('visibilitychange', onVisibility);
     }
-    var t = { version: 2, workload: this.workload, key: this.key(), threads: bestN, rate: +best.toFixed(2), steps: steps, cores: cores, cap: Tuning.cap, date: Date.now() };
+    var t = { version: 3, workload: this.workload, key: this.key(), threads: bestN, rate: +best.toFixed(2), steps: steps, cores: cores, cap: Tuning.cap, date: Date.now() };
     if (hidden || failed || !(best > 0)) t.skewed = true;
     return t;
   }
 };
 Tuning.load();
+function pressureLimit(n) {
+  return cpuPressure === 'critical' ? 1 : cpuPressure === 'serious' ? Math.max(1, Math.floor(n / 2)) : n;
+}
 // compression threads to use now
 function threadCount() {
   if (settings.threads !== 'auto') return settings.threads;
@@ -961,7 +1008,7 @@ function readHelpers() {
 }
 // A short desktop job can finish sooner than a full calibration. Never persist a guess.
 function needsCalibration(bytes) {
-  return settings.threads === 'auto' && !Tuning.result &&
+  return settings.threads === 'auto' && !Tuning.result && Tuning.cap > 1 &&
     (isMobile || !(bytes > 0 && bytes <= 128 * 1048576));
 }
 function queuedImageBytes(job) {
@@ -2247,7 +2294,7 @@ var addChain = Promise.resolve();
    storage (chdman-unzip/<visit>, like results, cleared once the visit is over), else into memory up to
    UNZIP_MEM_MAX, and their CRC-32 must be the zip's. Other methods and encrypted files are refused.
    ============================================================ */
-var UNZIP_MEM_MAX = 1024 * 1048576;
+var UNZIP_MEM_MAX = Math.min(1024, device.budget) * 1048576;
 var ZIP_METHODS = { 1: 'Shrink', 6: 'Implode', 9: 'Deflate64', 12: 'BZIP2', 14: 'LZMA', 93: 'Zstandard', 95: 'XZ', 98: 'PPMd' };
 function le16(b, o) { return b[o] | (b[o + 1] << 8); }
 function le32(b, o) { return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0; }
@@ -2419,7 +2466,7 @@ async function un7zEntries(e) {
     var res = await Engine.un7z({
       blob: e.file, name: base(e.path), session: Store.session,
       useOpfs: Store.available, memMax: UNZIP_MEM_MAX,
-      maxDicBytes: isIOS ? (128 << 20) : (256 << 20), idBase: idBase
+        maxDicBytes: Math.min(isIOS ? 128 : 256, device.budget / 4) * 1048576, idBase: idBase
     }, function (done, total) {
       setChip('chipUnzip', 'Unpacking ' + base(e.path) + ', ' + (total ? Math.floor(100 * done / total) : 100) + '%', '');
     });
@@ -5033,7 +5080,6 @@ async function runJobNow(job) {
     onScan: function (f) { setProgress(job, null, 'Reading the ECM image\u2026 ' + Math.floor(f * 100) + '%'); },
     onStorage: storageGuard(spec.outMode, memoryNeed(Object.assign({}, spec, { outMode: 'mem' })))
   });
-  if (cpuThrottle > 0 && job.run && job.run.setThrottle) job.run.setThrottle(cpuThrottle);
   try {
     var res = await job.run.promise;
     job.elapsed = performance.now() - t0;
@@ -5168,7 +5214,7 @@ function memoryReserve(helpers, bytes, mode) {
   return held + ((64 + 24 * helpers + Math.min(16, 2 * helpers) + (mode === 'stream' ? 64 : 0)) * 1048576) +
     Math.ceil(bytes / 2048) * 32;
 }
-function memoryLimit() { return DEBUG.memMax || (isMobile ? 1 : 2) * 1073741824; }
+function memoryLimit() { return DEBUG.memMax || device.budget * 1048576; }
 function confirmMemory(bytes) {
   if (!bytes) return true;
   bytes += memoryReserve(threadCount(), bytes, 'mem');
@@ -6844,7 +6890,8 @@ function fillDiag() {
       '   pointer: ' + (mm('(pointer: coarse)') ? 'coarse' : 'fine') + '   hover: ' + (mm('(hover: hover)') ? 'yes' : 'no') +
       '   orientation: ' + (mm('(orientation: portrait)') ? 'portrait' : 'landscape'),
     'text scale: ' + getComputedStyle(rootEl).fontSize + '   theme: ' + (mm('(prefers-color-scheme: dark)') ? 'dark' : 'light'),
-    'cores reported: ' + (navigator.hardwareConcurrency || '?') + '   threads: ' + (settings.threads === 'auto' ? 'auto, using ' : '') + threadCount() + '   SIMD: ' + (Engine.module ? (Engine.simd ? 'yes' : 'no') : '?'),
+    'device: ' + device.browser + ' / ' + device.os + '   memory budget: ' + device.budget + ' MiB   idle workers: ' + device.pool + ' MiB',
+    'cores reported: ' + (device.processors || '?') + '   threads: ' + (settings.threads === 'auto' ? 'auto, using ' : '') + threadCount() + '   SIMD: ' + (Engine.module ? (Engine.simd ? 'yes' : 'no') : '?'),
     'speed test: ' + (Tuning.result ? Tuning.result.steps.map(function (x) { return x[0] + ' → ' + x[1] + ' MB/s'; }).join(', ') + ' (' + new Date(Tuning.result.date).toISOString().slice(0, 10) + ')' : 'not run yet'),
     'agent: ' + navigator.userAgent
   ];
@@ -7085,7 +7132,7 @@ function init() {
   }
   $('#setStorage').value = settings.storage;
   $('#folderRow').hidden = settings.storage !== 'folder';
-  if ($('#safHint') && /Android/i.test(navigator.userAgent)) $('#safHint').hidden = false;
+  if ($('#safHint') && device.android) $('#safHint').hidden = false;
   if (window.showDirectoryPicker) {
     HandleStore.get('outDir').then(async function (h) {
       if (!h || outDir) return;
@@ -7115,6 +7162,18 @@ function init() {
     if (settings.storage === 'folder' && !outDir) pickFolder();
     refreshRecoveryOptions();
     updateChips();
+  });
+  $('#useDeviceDefaults').addEventListener('click', function () {
+    settings.threads = settings.storage = 'auto';
+    thr.value = $('#setStorage').value = 'auto';
+    $('#folderRow').hidden = true;
+    $('#retuneInfo').textContent = '';
+    saveSettings();
+    refreshRecoveryOptions();
+    updateChips();
+    updateDock();
+    $('#deviceProfile summary').focus();
+    announce('Threads and storage set to Automatic.');
   });
   $('#pickFolder').addEventListener('click', function () { pickFolder(); });
   $('#memTipBtn').addEventListener('click', function () {
@@ -7239,9 +7298,14 @@ function init() {
       var po = new window.PressureObserver(function (records) {
         var last = records && records[records.length - 1];
         if (!last) return;
-        var st = last.state, nt = threadCount();
-        cpuThrottle = st === 'critical' ? 1 : st === 'serious' ? Math.max(1, Math.floor(nt / 2)) : nt;
-        if (current && current.run && current.run.setThrottle) current.run.setThrottle(cpuThrottle);
+        var next = last.state === 'critical' || last.state === 'serious' ? last.state : '';
+        if (next === cpuPressure) return;
+        cpuPressure = next;
+        // A speed test can itself raise CPU load. Limit active compression
+        // batches only, keeping the measurement and idle worker pool intact.
+        var run = current && current.run || cli.run;
+        if (run && run.applyPressure) run.applyPressure();
+        updateChips();
       });
       po.observe('cpu', { sampleInterval: 5000 }).catch(function () {});
     } catch (e) { /* unsupported */ }
@@ -7271,22 +7335,42 @@ function init() {
   initIosTip();
   Engine.ready().then(function () {
     setChip('chipEngine', ['Engine ready', Engine.simd ? '' : el('span', { class: 'opt' }, ' (without SIMD)')], 'ok');
+    $('#deviceEngine').textContent = Engine.simd ? 'WebAssembly with SIMD' : 'Standard WebAssembly';
   }, function (e) {
+    $('#deviceEngine').textContent = 'Unavailable';
     setChip('chipEngine', 'Engine unavailable', 'err');
     $('#fatal').append(el('div', { class: 'note err fatal', role: 'alert' }, el('b', null, 'This browser cannot run Discpress. '), e.message));
   });
 }
 
+function updateDeviceProfile(nt) {
+  var auto = settings.threads === 'auto', store = settings.storage;
+  var storage = store === 'folder' ? 'Output folder' : store === 'memory' ? 'Memory only' :
+    !Store.checked ? 'Checking storage…' : Store.available ? 'Browser storage' : 'Memory only';
+  $('#deviceName').textContent = device.browser + ' · ' + device.os;
+  $('#deviceStatus').textContent = (auto ? 'Auto' : 'Manual') + ' · ' + plural(nt, 'thread') + ' · ' + storage;
+  var hw = device.processors ? plural(device.processors, 'logical CPU') : 'CPU count hidden';
+  $('#deviceHardware').textContent = hw + (device.ram ? ' · ~' + device.ram + ' GiB RAM' : ' · RAM hidden');
+  $('#deviceLimit').textContent = plural(Tuning.cap, 'thread') + (device.constrained ? ' to limit memory use' : '');
+  $('#deviceBudget').textContent = device.budget + ' MiB';
+  $('#useDeviceDefaults').hidden = auto && store === 'auto';
+}
+
 function updateChips() {
   var nt = threadCount(), auto = settings.threads === 'auto';
+  updateDeviceProfile(nt);
   setChip('chipThreads', [auto ? el('span', { class: 'opt' }, 'Auto \u00b7 ') : '', plural(nt, 'thread')], '');
   var ti = $('#threadsInfo'), rr = $('#retuneRow');
   if (ti) {
-    ti.textContent = !auto ? '' : Tuning.result
+    var advice = !auto ? 'Your choice overrides automatic thread selection.' :
+      Tuning.cap === 1 ? 'Auto uses one thread to limit memory use.' : Tuning.result
       ? 'Measured on this device: ' + plural(Tuning.result.threads, 'thread') + ' (about ' + Tuning.result.rate.toFixed(1) + ' MB/s of test data).'
       : isMobile ? 'Discpress measures this device before its first compression.'
       : 'Up to 128 MiB, start immediately with ' + plural(nt, 'thread') + '. Larger batches measure this device once. You can measure now.';
-    rr.hidden = !auto;
+    if (pressureLimit(nt) < nt) advice += ' High CPU load. CHD compression is limited to ' + plural(pressureLimit(nt), 'thread') + ' for now.';
+    ti.textContent = advice;
+    rr.hidden = !auto || Tuning.cap === 1;
+    $('#retune').textContent = Tuning.result ? 'Measure again' : 'Measure now';
   }
   if (settings.storage === 'folder') setChip('chipStore', outDir ? 'Saving to \u201c' + outDir.name + '\u201d' : savedOutDir ? 'Folder \u201c' + savedOutDir.name + '\u201d (reconnect)' : 'Output folder not chosen', outDir ? 'ok' : 'warn');
   else {

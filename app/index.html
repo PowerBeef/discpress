@@ -163,6 +163,19 @@
 <dialog id="settings" aria-labelledby="settingsTitle">
   <div class="dhead"><h2 id="settingsTitle">Settings</h2><button type="button" class="icon-btn" id="settingsClose" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="dbody">
+    <details id="deviceProfile">
+      <summary>
+        <span><strong id="deviceName">This device</strong><span id="deviceStatus" class="small muted"></span></span>
+      </summary>
+      <dl class="small">
+        <dt>Hardware</dt><dd id="deviceHardware"></dd>
+        <dt>Engine</dt><dd id="deviceEngine">Checking…</dd>
+        <dt>Auto limit</dt><dd id="deviceLimit"></dd>
+        <dt>Memory budget</dt><dd id="deviceBudget"></dd>
+      </dl>
+      <p class="small muted">Discpress checks this device locally. Auto adjusts threads and storage. Your target and compression choices stay the same.</p>
+      <button type="button" class="btn sm" id="useDeviceDefaults" hidden>Use Auto for threads and storage</button>
+    </details>
     <label class="field"><span>Target environment</span>
       <select id="setTarget">
         <option value="universal">Universal (default)</option>
@@ -176,13 +189,12 @@
     </label>
     <label class="field"><span>CPU threads for compression</span>
       <select id="setThreads"></select>
-      <span class="hint">More threads create, extract and verify CHDs faster.</span>
       <span class="hint" id="threadsInfo"></span>
     </label>
     <div class="row" id="retuneRow" hidden><button type="button" class="btn sm" id="retune">Measure again</button><span class="small muted" id="retuneInfo"></span></div>
     <label class="field"><span>Where to keep results</span>
       <select id="setStorage">
-        <option value="auto">Browser storage, then save (recommended)</option>
+        <option value="auto">Automatic (recommended)</option>
         <option value="folder">Straight into a folder</option>
         <option value="memory">Memory only (small files)</option>
       </select>

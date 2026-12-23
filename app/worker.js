@@ -1459,6 +1459,7 @@ function setupParallel(M, ports) {
   var hunkbytes = 0, batchSize = 1, scratch = 0, parComps = [], bufPool = [], open = null, pending = [], fifo = [], watch = watchHelpers(helpers, helperDown);
   var sleeper = null, seq = 0, failed = null, closed = false, maxActive = helpers.length;
   M.setThrottle = function (n) { maxActive = Math.max(1, Math.min(helpers.length, n | 0)); };
+  if (activeLimit) M.setThrottle(activeLimit);
   var mc = new MessageChannel(), wakeFn = null;
   mc.port1.onmessage = function () { var w = wakeFn; wakeFn = null; if (w) w(); };
   function wake(w) { wakeFn = w; mc.port2.postMessage(0); }
@@ -1920,6 +1921,8 @@ function sinkAck(bytes) {
 }
 
 var coordM = null, coordCHDFS = null, curOut = null, curErr = null, curAborted = null;
+// Pressure may change while the coordinator is still preparing files.
+var activeLimit = 0;
 var ckptUrgent = false, activeBacking = null;
 
 function bytesToHex(b) {
@@ -3294,6 +3297,7 @@ self.onmessage = function (e) {
     return;
   }
   if (msg.type === 'throttle') {
+    activeLimit = msg.max;
     if (coordM && coordM.setThrottle) coordM.setThrottle(msg.max);
     return;
   }
@@ -3301,6 +3305,7 @@ self.onmessage = function (e) {
   if (msg.type === 'un7z') { runUn7z(msg).catch(function (err) { postMessage({ type: 'un7z-done', reqId: msg.reqId, error: errText(err) }); }); return; }
   if (msg.type === 'crc') { runCrc(msg).catch(function (err) { postMessage({ type: 'fatal', message: errText(err) }); }); return; }
   jobHidden = !!msg.hidden;
+  activeLimit = msg.maxActive || 0;
   metrics = { binary: !!msg.binaryProgress, batches: (msg.ports || []).map(function () { return 0; }), oldestMs: 0,
     helperHeap: [], returnedBytes: 0, storedBytes: 0, stageMs: 0, checkpointMs: 0, checkpoints: 0, peakAhead: 0, updates: 0 };
   var p = msg.type === 'helper' ? runHelper(msg)

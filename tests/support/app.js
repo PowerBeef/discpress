@@ -31,8 +31,8 @@ function seedStorage(o) {
     // a stored per-device speed test, so tests don't each spend seconds measuring (tuned: false opts out)
     if (o.tuned !== false) {
       const cores = Math.max(1, o.cores || navigator.hardwareConcurrency || 4);
-      const key = cores + '|' + navigator.userAgent;
-      localStorage.setItem('chdman-web-tuning', JSON.stringify({ version: 2, workload: 'general', key,
+      const key = [cores, navigator.userAgent, navigator.deviceMemory || 0, o.noSimd ? 0 : 1].join('|');
+      localStorage.setItem('chdman-web-tuning', JSON.stringify({ version: 3, workload: 'general', key,
         threads: Math.min(4, cores), rate: 1, steps: [[1, 1]], cores, date: Date.now(), ...o.tuning }));
     }
   } catch (e) { /* storage may be blocked */ }
