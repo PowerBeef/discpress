@@ -25,6 +25,7 @@ ap.add_argument('--force', action='store_true', help='make every fixture again, 
 ap.add_argument('--bench', action='store_true', help='also make the large benchmark images')
 ap.add_argument('--cd-mb', type=int, default=300, help='benchmark CD size (data + audio)')
 ap.add_argument('--dvd-mb', type=int, default=1024, help='benchmark DVD size')
+ap.add_argument('--umd', action='append', default=[], choices=['96', '512', '1536', 'mixed', 'random', 'pcm', 'padding'])
 args = ap.parse_args()
 OUT = os.path.abspath(args.out)
 os.makedirs(OUT, exist_ok=True)
@@ -912,6 +913,32 @@ fixture('ps1-pbp-bad', {
 }, add=['store.pbp', 'homebrew.pbp'], job='invalid')
 
 # ---------------------------------------------------------------- benchmark images
+def bench_umd(kind):
+    import numpy as np
+    size = int(kind) if kind.isdecimal() else 96
+    rng = np.random.default_rng(298)
+    if kind == 'mixed':
+        data = g.filler(size << 20, 812)
+    elif kind == 'random':
+        data = rng.bytes(size << 20)
+    elif kind == 'padding':
+        data = (g.filler(1 << 20, 812) + bytes(1 << 20)) * (size // 2)
+    elif kind == 'pcm':
+        data = g.audio(40960, 812)
+    else:
+        # Identical high-entropy mix to the v2.1.1 audit.
+        data = b''.join(g.filler(1 << 20, 812 + i) + rng.bytes(1 << 20) for i in range(size // 2))
+    return g.pad_sectors(g.iso9660({
+        'UMD_DATA.BIN': b'ULUS-10080|0000000000000001|0001|G',
+        'PSP_GAME/PARAM.SFO': g.sfo({'CATEGORY': 'UG', 'DISC_ID': 'ULUS10080', 'DISC_VERSION': '1.00', 'TITLE': 'AUDIT UMD'}),
+        'PSP_GAME/SYSDIR/EBOOT.BIN': g.filler(1 << 20, 31), 'PSP_GAME/USRDIR/DATA.BIN': data}, 'PSP_GAME', 'PSP GAME'))
+
+
+for kind in args.umd:
+    name = 'bench-psp-' + kind
+    fixture(name, {name + '.iso': lambda k=kind: bench_umd(k)}, add=[name + '.iso'],
+            job='create', disc='dvd', command='createdvd', sys='psp', bench=True)
+
 if args.bench:
     bench_stamp = os.path.join(OUT, 'bench.stamp')
     bench_cfg = '%d:%d' % (args.cd_mb, args.dvd_mb)
