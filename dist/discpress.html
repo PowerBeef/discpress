@@ -878,7 +878,7 @@ body { overflow-x: clip; }
 
 <div class="card">
   <h2>About and licenses</h2>
-  <p>Discpress 2.1.1 contains chdman from <a href="https://github.com/mamedev/mame" target="_blank" rel="noopener">MAME</a> 0.289 (the official release, tag <code>mame0289</code>), compiled to WebAssembly with Emscripten. Its source (the parts of MAME chdman uses and external compression/math libraries in <code>engine/</code>, plus browser decoders and glue in <code>wasm/</code>) is kept in the Discpress repository. The changes:</p>
+  <p>Discpress 2.2.0 contains chdman from <a href="https://github.com/mamedev/mame" target="_blank" rel="noopener">MAME</a> 0.289 (the official release, tag <code>mame0289</code>), compiled to WebAssembly with Emscripten. Its source (the parts of MAME chdman uses and external compression/math libraries in <code>engine/</code>, plus browser decoders and glue in <code>wasm/</code>) is kept in the Discpress repository. The changes:</p>
   <ul>
     <li>a file-system bridge for reading your files and writing results;</li>
     <li>helper workers that compress, and decompress for extracting and verifying, on several cores;</li>
@@ -4586,7 +4586,7 @@ function detectDevice() {
 }
 var device = detectDevice();
 var isMobile = device.mobile, isIOS = device.ios, isTouchOS = isIOS || device.android;
-var APP_VERSION = '2.1.1', ENGINE_SHA = '92ae8f043e9c';
+var APP_VERSION = '2.2.0', ENGINE_SHA = '92ae8f043e9c';
 var cores = device.processors || 4;
 var lowBattery = false, cpuPressure = '';
 // an iPhone/iPad app's web view (not Safari, not a home-screen web app): usually no downloads (docs/ios)
