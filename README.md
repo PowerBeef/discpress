@@ -32,24 +32,24 @@
 
 **Discpress packs a disc image and its audio tracks into one compressed CHD file.** You can also extract and verify CHDs or prepare CSO, ZSO and Xbox XISO files. Your games stay on your device. Discpress is free and [open source](LICENSE).
 
-**[v2.2.0](https://github.com/PowerBeef/discpress/releases/tag/v2.2.0)** speeds up PSP compression and [tunes the app for your device](#automatic-settings). Choose a compression preset right on the PSP card. Discpress also keeps recovery checkpoints until it can confirm your finished CHD is stored.
+**[v2.2.0](https://github.com/PowerBeef/discpress/releases/tag/v2.2.0)** speeds up PSP compression and [tunes the app for your device](#automatic-settings). Choose a preset on the PSP card. If a compression worker stops responding, Discpress can retry its work and verify the finished CHD.
 
 ## Get started
 
 [Download the offline app](https://github.com/PowerBeef/discpress/releases/latest/download/discpress.html) (one HTML file, 3.2 MiB) and open it in your browser, or [use the same app online](https://powerbeef.github.io/discpress/). **On iPhone and iPad, open the online version in Safari**, especially for large games.
 
 1. Drop files on the page or use **Choose files**. Add the `.cue` or `.gdi` with **every** track it references. For a DVD, start with the `.iso`.
-2. **Check the title and target.** Leave **Universal** selected for a standard CHD. Review any warnings. Use **Options** to change the output name or format.
+2. **Check the title and target.** Leave **Universal** selected for a standard CHD. Review any warnings. On a PSP card, choose **Compression** directly. Use **Options** to change the output name or format.
 3. Choose **Create CHD** for one disc or **Start all** for the ready games in a batch.
 4. Use **Verify** to check the CHD against its stored checksums. Save it with **Download** or **Save to Files**. If you chose an output folder, look there. Keep your originals until you’ve checked the saved copy.
 
-> **Upgrading?** Finish conversions and save your results first. Download a fresh copy for offline use. The online app updates on your next connected visit. If a conversion was interrupted in an older version, add the original files and start over.
+> **Upgrading?** Resume interrupted jobs in the version that created them, then save your results. Checkpoints don’t transfer between versions. Download a fresh copy for offline use. The online app checks for updates on connected visits.
 
 ## Conversion queue
 
 For one game, start the conversion on its card. The progress bar shows how much work is complete. The percentage **of the original** compares the compressed size with the source size. Open **Details** to see the command and log.
 
-For a batch, the summary and actions sit above the games. Tap **Convert** again to return to the top. With three or more games, simple conversions use compact rows. Choose **Options** before starting a game to review its settings. Rows you edit stay expanded.
+For a batch, the summary and actions sit above the games. Tap **Convert** again to return to the top. With three or more games, simple conversions can appear as compact rows. Tap **Options** to expand a row and see its settings, including the PSP compression menu. Rows you edit stay expanded.
 
 <p align="center">
   <picture>
@@ -66,7 +66,7 @@ For a batch, the summary and actions sit above the games. Tap **Convert** again 
 
 - **Ready** counts games you can start now. If only one game in a batch is ready, **Start 1 game** runs it while the others wait.
 - **Needs files** means a track or companion file is missing. Select the missing filename above the queue to jump to the game, then choose **Add missing files**.
-- **To save** counts finished games with unsaved results. Even after **Verified** appears, choose **Download** or **Save to Files** before clearing the queue.
+- **To save** counts games with results still marked unsaved. **Verified** confirms the data check. Save the files and check the destination before clearing the queue. On iOS, **Download started** can still count as unsaved because Discpress can’t confirm that the download finished.
 
 <details>
 <summary><b>Phone screenshots</b> · Choose files, identify a disc and follow a conversion</summary>
@@ -90,9 +90,13 @@ For a batch, the summary and actions sit above the games. Tap **Convert** again 
 
 ## Automatic settings
 
-Leave **CPU threads for compression** and **Where to keep results** on **Automatic**. Discpress measures compression speed locally and uses private browser storage when available. If the browser hides hardware details, Discpress uses conservative limits for the platform. Your emulator target and compression preset stay under your control.
+Leave **CPU threads for compression** and **Where to keep results** on **Automatic**. Discpress measures compression speed locally and uses private browser storage when available. You still choose the emulator target and compression preset.
 
-Open **Settings** and expand the browser and operating system name to see the reported CPU count, estimated RAM when available, WebAssembly mode and memory budget. After a manual change, choose **Use Auto for threads and storage** to restore both defaults.
+Open **Settings** and expand the browser and operating system name. The summary shows the selected thread count, the CPU and RAM estimates your browser shares, and whether the engine uses WebAssembly SIMD.
+
+- **Auto limit** caps the speed test at **4 threads on iPhone**, **8 on iPad and other mobile devices** or **16 on desktop**. A low RAM estimate can lower the limit.
+- **Memory budget** is the amount Discpress uses to plan conversions. If the browser hides RAM, Discpress uses platform defaults.
+- **Use Auto for threads and storage** appears after a manual change. It restores both defaults without changing your target.
 
 <details>
 <summary><b>See the PSP controls and device settings on a phone</b></summary>
@@ -112,25 +116,34 @@ Open **Settings** and expand the browser and operating system name to see the re
 
 </details>
 
-**How much faster is PSP conversion?** On an iPhone 17 Pro, a synthetic 97 MiB ISO took a median **4.51 seconds** with Universal, down from **4.95 seconds** in v2.1.1. Fast Universal took **2.39 seconds**, down from **2.81 seconds**. These [paired tests](docs/performance/psp-optimization.md#psp-measurements-on-the-phone) used four threads in an iOS web view. Your results will depend on the disc, device and browser.
+**How much faster is PSP conversion?** These [paired tests](docs/performance/psp-optimization.md#psp-measurements-on-the-phone) used the same synthetic 97 MiB ISO and four fixed threads on an iPhone 17 Pro running iOS 27.3 in WKWebView. Times are medians from tapping **Create CHD** to completion, excluding verification and download.
+
+| Target | v2.1.1 | v2.2.0 test build | Less time |
+| --- | ---: | ---: | ---: |
+| Universal · 5 pairs | 4.952 s | 4.514 s | 8.8% |
+| Fast Universal · 3 pairs | 2.808 s | 2.393 s | 14.8% |
+
+With Auto enabled, the first conversion can also include a [speed test](docs/performance/psp-optimization.md#automatic-settings-validation). Results vary by disc, device and browser.
 
 ## Target profiles
 
-Use **Target** at the top of the page to set defaults for the batch. On narrow screens, tap the current target above the queue, such as **Target · Universal**, or open **Settings → Target environment**.
+Use **Target** to set defaults for ready games. On narrow screens, tap the current target above the queue, such as **Target · Universal**, or open **Settings → Target environment**. Changing the target preserves compression presets you picked manually.
 
 | Target | When to use it |
 | --- | --- |
 | **Universal** | Start here for standard MAME compression. PS2 DVDs stay DVD CHDs. |
 | **Fast Universal** | Speed up a batch with the same standard codecs. Compressed file sizes can differ. |
-| **ES-DE / PC** | Group discs in `Game.m3u/` folders for ES-DE or RetroDECK and keep cue sheets where compatible. |
-| **Handheld** | Put discs in `_discs/` and use CD CHDs for PS2 DVDs on older Android emulators. |
+| **ES-DE / PC** | Keep cue sheets where compatible and group multi-disc sets in `Game.m3u/` when saving to a folder. |
+| **Handheld** | Use CD CHDs for PS2 DVDs on older Android emulators. When saving to a folder, put playlist discs in `_discs/`. |
 | **MiSTer FPGA** | Use four-sector Zstd/FLAC compression for supported CD cores. Other systems fall back to Fast Universal. |
 | **Legacy** | Write PS2 DVDs as CD CHDs for older emulators such as AetherSX2. Use uncompressed PC CDs for DOSBox Pure. |
+
+ES-DE / PC, Handheld, MiSTer FPGA and Legacy also enable applicable layout repairs by default. Review the suggested changes on each card before starting.
 
 <details>
 <summary><b>Choose a compression preset for one disc</b></summary>
 
-For an identified PSP image, use **Compression** on the ready card. For other discs, open **Options → Compression**.
+For an identified PSP image with CHD output, use **Compression** on the ready card. For other discs, open **Options → Compression**. Available presets depend on the disc type.
 
 | Preset | When to use it |
 | --- | --- |
@@ -146,11 +159,12 @@ Choose **Faster to load (Zstd)** only if your emulator supports it. **No compres
 <details>
 <summary><b>Organize a multi-disc game</b></summary>
 
-Give the discs matching names such as `Game (Disc 1)` and `Game (Disc 2)`. For systems that use playlists, open the resulting `.m3u` in your emulator to switch discs. Keep the playlist and its referenced files together.
+Give the **output files** matching names such as `Game (Disc 1).chd` and `Game (Disc 2).chd`. Keep the cards in the same queue until all discs finish. For supported systems, open the resulting `.m3u` in your emulator to switch discs.
 
-**Settings → Multi-disc playlist (.m3u) layout** offers flat, ES-DE, Handheld and MinUI layouts. Folder organization can also group games by console or keep the original subfolders. Discpress gives disc-switching advice for PS2, PSP, 3DO and Neo Geo CD instead of generating playlists for them.
+- **Downloading individual files** — Select **Playlist (.m3u)** on the first disc’s card and keep the downloaded playlist beside the CHDs.
+- **Saving to a folder** — Use **Straight into a folder** or **Save all to folder** for automatic subfolders. **Settings → Multi-disc playlist (.m3u) layout** follows the target by default. You can override it with Flat, ES-DE, Handheld or MinUI.
 
-When writing to a folder, Discpress checks existing files, including correction files and playlists. Declining a playlist replacement leaves the completed disc files in place.
+Discpress gives disc-switching advice for PS2, PSP, 3DO and Neo Geo CD instead of generating playlists for them. Declining a playlist replacement leaves the completed disc files in place.
 
 </details>
 
@@ -168,10 +182,12 @@ When writing to a folder, Discpress checks existing files, including correction 
 | What you have | What to do |
 | --- | --- |
 | CD or GD-ROM | Add the cue sheet, GDI or TOC with its tracks. Select **Create CHD**. |
-| DVD or PSP ISO | Create a DVD CHD, or choose **Options → Output format** for CSO v1, CSO v2 or ZSO. |
+| DVD or PSP image (`.iso`, `.cso`, `.zso`) | Create a DVD CHD, or choose **Options → Output format** for CSO v1, CSO v2 or ZSO. |
 | Original Xbox ISO | A recognized Xbox ISO defaults to a scrubbed `.xiso.iso` for xemu. Keep the original full image. |
-| Existing CHD | Choose **Extract** and check **Save as**. For a child CHD, add its parent CHD too. |
+| Existing CHD | Select **Extract**, choose a format under **Save as**, then press **Extract**. For a child CHD, add its parent CHD too. |
 | ZIP or 7z archive | Add the archive directly. Include the descriptor and all tracks inside it. |
+
+If an identified **PS2 DVD** is set to CD for compatibility, choose **Options → Create as → DVD CHD** to see the compressed ISO choices.
 
 <details>
 <summary><b>More inputs, audio tracks and archive limits</b></summary>
@@ -188,7 +204,7 @@ When writing to a folder, Discpress checks existing files, including correction 
 <summary><b>Extract a CHD or prepare a file for a hardware loader</b></summary>
 
 - **CD** offers Redump-style CUE/BIN, one combined BIN, separate track files, GDI or TOC/BIN. **GD-ROM** offers GDI with tracks or Redump-style CUE/BIN.
-- **DVD** offers ISO, CSO v1, CSO v2 or ZSO. Discpress uses 2,048-byte blocks for CSO and ZSO. Check which variant your PSP, Vita or PS2 loader accepts. If a PS2 job is set to CD, switch to a DVD target to see the compressed ISO choices.
+- **DVD** offers ISO, CSO v1, CSO v2 or ZSO. Discpress uses 2,048-byte blocks for CSO and ZSO. Check which variant your PSP, Vita or PS2 loader accepts.
 - **Hard disk**, **LaserDisc** and **raw** CHDs extract to IMG, AVI and RAW respectively.
 
 Extraction can only reproduce what the CHD contains. For extra cue metadata, enable **Settings → Keep the cue sheet in CD CHDs** before creating the CHD. Discpress omits this tag for some systems, including Saturn, Sega CD and PC Engine CD, for emulator compatibility.
@@ -222,7 +238,7 @@ See the [system and emulator notes](docs/chd/README.md) and [sources for per-gam
 
 ## Audit and repair your library
 
-Drop existing CHDs to inspect their headers, metadata and track layouts against your target. With two or more CHDs, filter the library by **Healthy**, **Warnings** or **Broken**. A healthy layout can still contain damaged data.
+Drop existing CHDs to inspect their headers, metadata and track layouts against your target. Once Discpress can read two or more CHD headers, filter by **Healthy**, **Warnings** or **Broken**. A healthy layout can still contain damaged data.
 
 | Check | What it tells you |
 | --- | --- |
@@ -263,23 +279,23 @@ Storage availability depends on the browser, device and privacy settings. A down
 <details>
 <summary><b>When does Auto run a speed test?</b></summary>
 
-On mobile, keep the page visible while Discpress measures compression speed before the first conversion. On desktop, known batches up to **128 MiB** can start immediately. **Start all** counts eligible games together. A manual thread count, a valid saved measurement or a one-thread limit skips the test.
+On mobile, keep the page visible while Discpress measures speed before the first compression for a given workload. On desktop, jobs can skip the test when the total input size is known and at most **128 MiB**. **Start all** counts eligible games together. A manual thread count, a valid saved measurement or a one-thread Auto limit skips the test.
 
-For standard PSP images with 2,048-byte hunks, Discpress saves separate measurements for **Universal**, **Nearly as small, faster** and **Faster to create**. It rechecks after 45 days or when the reported CPU count, RAM, browser identifier or SIMD support changes. You can also select **Measure again** in Settings.
+For PSP CHDs with 2,048-byte hunks, Discpress saves separate measurements for **Universal (MAME default)**, **Nearly as small, faster** and **Faster to create**. A measurement expires after 45 days or when the reported CPU count, RAM, browser identifier or SIMD support changes. In Settings, choose **Measure now** to run a test or **Measure again** to refresh a saved result.
 
-In [two runs of the same 97 MiB PSP image](docs/performance/psp-optimization.md#automatic-settings-validation) on an iPhone 17 Pro, the first conversion took **6.51 seconds** including the speed test. After relaunch, the saved result brought the total to **4.66 seconds**. Compression itself took about **4.4 seconds** both times.
+In [two runs of the same 97 MiB PSP image](docs/performance/psp-optimization.md#automatic-settings-validation) on an iPhone 17 Pro, the first conversion took **6.51 seconds** including the speed test. After relaunch, Discpress reused the saved result and finished in **4.66 seconds**. Compression itself took about **4.4 seconds** both times.
 
-Auto can reduce the thread limit and buffer sizes on devices reporting less RAM. Where the browser reports high CPU load, Discpress temporarily reduces active compression work. If private storage is unavailable, Discpress warns you and keeps results in memory.
+When a browser reports high CPU load, Discpress can temporarily reduce active compression work without changing the saved thread count.
 
 </details>
 
 <details>
 <summary><b>How should I save a large game?</b></summary>
 
-Check the storage indicator before starting. If it says **Results in memory**, save each result before closing or reloading the page.
+Check the storage indicator before starting. With **Automatic** storage, Discpress falls back to memory if private browser storage is unavailable. If you see **Results in memory**, save each result before closing or reloading the page.
 
-- **Desktop** users with a folder picker can select **Settings → Where to keep results → Straight into a folder**. This writes directly to disk and avoids keeping the whole result in memory.
-- **iPhone and iPad** users should open the hosted version directly in Safari. Keep the page in the foreground. Use **Save to Files** for smaller results or check Downloads in Files for larger ones. See [iOS storage and saving](docs/ios/README.md).
+- **Desktop** browsers with a folder picker offer **Settings → Where to keep results → Straight into a folder**. This writes directly to disk. When you use **Download** for a result of 1 GiB or more, browsers with a file save picker can open a save dialog.
+- **iPhone and iPad** users should open the hosted version directly in Safari and keep the page in the foreground. Where file sharing is available, **Save to Files** opens the share sheet for up to **512 MiB** in Safari or **256 MiB** in a Home Screen app. These limits apply to the total selected for sharing. Larger results use **Download**. Check the destination in Files before closing the page. See [iOS storage and saving](docs/ios/README.md).
 - **Browser storage** can keep unsaved results between visits when available. Look for **From your last visit**. Save a permanent copy before clearing site data.
 
 </details>
@@ -287,9 +303,13 @@ Check the storage indicator before starting. If it says **Results in memory**, s
 <details>
 <summary><b>Can I resume an interrupted conversion?</b></summary>
 
-Compressed CHD creation can resume after the first checkpoint when the browser provides private storage (OPFS). **Checking source files for recovery** shows how much of the input Discpress has read. This can take time on large discs. Discpress keeps the last checkpoint until it confirms that the completed result is stored. If the page closed before you saved a finished CHD, look under **From your last visit** before starting over.
+**Already finished?** Look under **From your last visit** for unsaved results in private browser storage. You can save them without converting again.
 
-Reopen the same version of Discpress in the same browser and location. Under **Resume interrupted conversion**, select **Choose files to resume** and add the original files again. Matching inputs and settings enable **Resume CHD**. If they differ, the conversion starts over.
+**Stopped during compression?** Compressed CHD creation can resume after the first checkpoint when the browser provides private storage (OPFS). Discpress keeps the last checkpoint until it confirms the finished result is stored.
+
+1. Reopen the same version of Discpress in the same browser and location.
+2. Under **Resume interrupted conversion**, select **Choose files to resume** and add all the original files.
+3. Restore the original conversion settings and select **Resume CHD**. Discpress checks the source files before reusing saved progress. Changed files or settings can cause a fresh start.
 
 Direct folder writes, memory-only jobs, uncompressed creation, extraction, repairs and other output formats require a fresh start after a reload.
 
@@ -298,7 +318,7 @@ Direct folder writes, memory-only jobs, uncompressed creation, extraction, repai
 <details>
 <summary><b>Will my CHD match desktop chdman?</b></summary>
 
-For the same input and equivalent default options, the **Universal** target with its default preset aims for byte-for-byte output from Linux MAME 0.289 `chdman` with MAME’s bundled codecs and glibc math library. This applies across thread counts and both WebAssembly builds.
+For the same input and equivalent options, **Universal** with its default preset targets byte-for-byte output from Linux MAME 0.289 `chdman` with MAME’s bundled codecs and glibc math library. This applies across thread counts and both WebAssembly builds. When comparing a recognized PSP ISO, use `chdman createdvd` with `-hs 2048` to match Discpress’s hunk size.
 
 Faster compression can produce different file bytes while preserving the data checksums. Layout repairs, Zstd, parent CHDs and other optional features have their own [compatibility rules](docs/chd/fork-plan.md).
 
