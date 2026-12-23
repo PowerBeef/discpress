@@ -9,7 +9,7 @@ synthetic test discs (python3 tests/fixtures/make_fixtures.py). Then run render.
 - phone-ident-<theme>.png: 390x680 at 3x, a PlayStation disc identified, with its version picker
 - phone-progress-<theme>.png: 390x680 at 3x, a live PSP conversion
 - phone-queue-<theme>.png: 390x876 at 3x, one ready, one missing a track and one to save
-- phone-psp-<theme>.png and phone-auto-<theme>.png: 390x728 at 3x, PSP compression and device settings
+- phone-psp-<theme>.png and phone-auto-<theme>.png: 390x790 at 3x, PSP compression and device settings
 
 Pass --controls-only to refresh just the PSP and device screenshots.
 """
@@ -120,9 +120,13 @@ with sync_playwright() as p:
         # Use a Chromium phone profile so the device summary reflects the engine
         # that reports the hardware hints. Leave Auto and its probes untouched.
         ctx, pg = open_page(b, theme, phone=True, agent=p.devices['Pixel 7']['user_agent'])
-        pg.set_viewport_size({'width': 390, 'height': 728})
+        pg.set_viewport_size({'width': 390, 'height': 790})
         add(pg, ['frwl.iso'])
-        expect(pg.locator('.job select').filter(has_text='Universal (MAME default)')).to_be_visible()
+        pg.click('.job details.opts summary')
+        compression = pg.locator('.job label.field').filter(has_text='Compression').locator('select')
+        expect(compression).to_have_value('auto')
+        expect(compression.locator('option:checked')).to_have_text('Automatic · Balanced')
+        pg.locator('.job').evaluate("card => card.scrollIntoView({block: 'start', behavior: 'instant'})")
         shot(pg, 'phone-psp-%s.png' % theme)
         pg.click('#settingsBtn')
         pg.click('#deviceProfile summary')

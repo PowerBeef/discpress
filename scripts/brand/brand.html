@@ -187,7 +187,7 @@ body { font-family: var(--display); color: var(--text); -webkit-font-smoothing: 
     <span class="pill mono"><i></i>One HTML file · CHD · CSO · ZSO · XISO</span>
     <div class="brandrow"><svg class="logo" width="104" height="104"><use href="#logo"/></svg><span class="wordmark">Disc<b>press</b></span></div>
     <h2>Convert and verify <em>disc images</em><br>in your browser.</h2>
-    <p>Choose a profile for your emulator. Discpress suggests game titles from Redump as you add discs.</p>
+    <p>Discpress identifies each game, suggests a title from Redump and picks compression for its console.</p>
     <div class="chips" id="heroChips"></div>
   </div>
   <div class="phone"><div class="scr"><div class="sb"><span>9:41</span><span><span class="sig"><i style="height:5px"></i><i style="height:7px"></i><i style="height:9.5px"></i><i style="height:12px"></i></span><span class="bat"><i></i></span></span></div><img id="heroPhone"></div></div>
@@ -212,7 +212,7 @@ body { font-family: var(--display); color: var(--text); -webkit-font-smoothing: 
 <div class="scene" id="steps"><div class="row">
   <div class="step"><span class="num">1</span><div class="icon" style="background:var(--accent-3)"><svg><use href="#i-upload"/></svg></div><h3>Drop your library</h3><p>Add .cue/.bin, .gdi, .iso, .zip, .7z, .mds/.mdf, .cdi, audio cues or existing .chd files. Discpress identifies each disc.</p></div>
   <div class="arrow"><svg><use href="#i-arrow"/></svg></div>
-  <div class="step"><span class="num">2</span><div class="icon" style="background:var(--accent)"><svg><use href="#i-play"/></svg></div><h3>Pick your target</h3><p>Choose Universal, ES-DE, Handheld, MiSTer or hardware outputs (CSO/ZSO, Xbox XISO) — or audit CHDs in one click.</p></div>
+  <div class="step"><span class="num">2</span><div class="icon" style="background:var(--accent)"><svg><use href="#i-play"/></svg></div><h3>Check the disc</h3><p>Automatic picks compression for each disc. Use Options to change one game or Target to choose an emulator profile.</p></div>
   <div class="arrow"><svg><use href="#i-arrow"/></svg></div>
   <div class="step"><span class="num">3</span><div class="icon" style="background:var(--cyan)"><svg><use href="#i-download"/></svg></div><h3>Save ready to play</h3><p>Officially named, Redump-verified and organized into folders with .m3u playlists and LibCrypt .sbi files attached.</p></div>
 </div></div>
@@ -221,7 +221,7 @@ body { font-family: var(--display); color: var(--text); -webkit-font-smoothing: 
 <div class="scene feat" id="features"><div class="grid">
   <div class="f"><div class="top"><div class="icon" style="background:var(--accent)"><svg><use href="#i-chip"/></svg></div><h3>Full disc toolkit</h3></div><p>Hardened MAME 0.289 CHD engine plus native CSO/ZSO, Xbox XISO, .7z, .mds/.mdf, .cdi and audio decoding.</p></div>
   <div class="f"><div class="top"><div class="icon" style="background:var(--accent-3)"><svg><use href="#i-tag"/></svg></div><h3>Knows your games</h3></div><p>Reads disc headers for console, serial, disc and region, naming from 33,000+ Redump discs across 30+ systems.</p></div>
-  <div class="f"><div class="top"><div class="icon" style="background:var(--accent-2)"><svg><use href="#i-bolt"/></svg></div><h3>Multi-core SIMD fast</h3></div><p>Parallel WebAssembly SIMD128 compression across every CPU core, with warm workers and adaptive codec planning.</p></div>
+  <div class="f"><div class="top"><div class="icon" style="background:var(--accent-2)"><svg><use href="#i-bolt"/></svg></div><h3>Device tuning</h3></div><p>Discpress measures compression speed locally and picks a thread count for your device.</p></div>
   <div class="f"><div class="top"><div class="icon" style="background:var(--cyan)"><svg><use href="#i-phone"/></svg></div><h3>Phone &amp; desktop</h3></div><p>Fits any screen, notch and text size. Save to Files on iPhone or straight to folders on desktop Chrome and Edge.</p></div>
   <div class="f"><div class="top"><div class="icon" style="background:#b69cff"><svg><use href="#i-stack"/></svg></div><h3>Resumable DVDs</h3></div><p>Multi-gigabyte DVDs stream to disk with OPFS checkpoints so reloads or pauses pick up where they left off.</p></div>
   <div class="f"><div class="top"><div class="icon" style="background:#7be3a3"><svg><use href="#i-lock"/></svg></div><h3>Totally private</h3></div><p>Nothing leaves your device, and it works offline: downloaded, or installed from the web.</p></div>
@@ -247,7 +247,7 @@ body { font-family: var(--display); color: var(--text); -webkit-font-smoothing: 
   <div class="f"><div class="top"><div class="icon" style="background:var(--accent-3)"><svg><use href="#i-alert"/></svg></div><h3>Warns in time</h3></div><p>Says when an emulator can’t read Zstd, or misreads a disc’s sessions, gaps or tracks, before you convert.</p></div>
   <div class="f"><div class="top"><div class="icon" style="background:#b69cff"><svg><use href="#i-key"/></svg></div><h3>LibCrypt .sbi</h3></div><p>Saved next to a PAL PlayStation CHD, extracted from CloneCD .sub or .mdf, and asked for when missing.</p></div>
   <div class="f"><div class="top"><div class="icon" style="background:var(--cyan)"><svg><use href="#i-list"/></svg></div><h3>Whole sets</h3></div><p>ES-DE, Handheld, MinUI and flat .m3u playlists for multi-disc sets, plus folder organization.</p></div>
-  <div class="f"><div class="top"><div class="icon" style="background:var(--accent)"><svg><use href="#i-chip"/></svg></div><h3>Target profiles</h3></div><p>Universal, Fast Universal, ES-DE/PC, Handheld, MiSTer FPGA and Legacy profiles — tuned per device.</p></div>
+  <div class="f"><div class="top"><div class="icon" style="background:var(--accent)"><svg><use href="#i-chip"/></svg></div><h3>Target profiles</h3></div><p>Automatic, Universal, Fast Universal, ES-DE/PC, Handheld, MiSTer FPGA and Legacy.</p></div>
   <div class="f"><div class="top"><div class="icon" style="background:#7be3a3"><svg><use href="#i-phone"/></svg></div><h3>Hardware outputs</h3></div><p>Writes --block=2048 CSO/ZSO for real PSP, Vita and PS2 OPL, plus scrubbed Xbox XISOs for xemu.</p></div>
   <div class="f"><div class="top"><div class="icon" style="background:var(--accent-2)"><svg><use href="#i-info"/></svg></div><h3>Health auditor</h3></div><p>12-check CHD auditor spots broken hunks, wrong CD/DVD modes or v3/v4 files with 1-click fixes.</p></div>
   <div class="f"><div class="top"><div class="icon" style="background:#b69cff"><svg><use href="#i-shield"/></svg></div><h3>Safe repairs</h3></div><p>Reversible layout fixes (--sessions, --trailer), guarded CD+G RW_RAW, and clear guidance on non-CHD discs.</p></div>

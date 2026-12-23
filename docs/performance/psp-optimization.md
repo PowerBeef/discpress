@@ -1,10 +1,12 @@
 # PSP compression and recovery
 
-This report covers the changes in Discpress 2.2.0 following [the v2.1.1 audit](psp-conversion-audit.md). The Universal target still uses the 2,048-byte PSP layout and the MAME 0.289 codec set. The file format and hosting requirements are unchanged.
+This report covers Discpress 2.2.0 and 2.3.0 following [the v2.1.1 audit](psp-conversion-audit.md). The Universal target still uses the 2,048-byte PSP layout and the MAME 0.289 codec set. The file format and hosting requirements are unchanged.
 
 ## What a user can choose
 
-For a recognized PSP ISO, the Compression control appears on the ready card. **Universal (MAME default)** keeps the reference output. **Nearly as small, faster** uses the Fast Universal codec plan. **Faster to create** uses Deflate, which usually needs more storage. The last two can produce different CHD files while preserving the original disc data. Other discs retain the control under Options.
+In v2.2.0 a recognized PSP ISO shows Compression on the ready card. **Universal (MAME default)** keeps the reference output. **Nearly as small, faster** uses the Fast Universal codec plan. **Faster to create** uses Deflate, which usually needs more storage. The last two can produce different CHD files while preserving the original disc data. Other discs retain the control under Options.
+
+In v2.3.0 the [Automatic target](../../README.md#target-profiles) picks the balanced preset for PSP games. All per-disc overrides are under **Options → Compression**. See [Automatic compression on iPhone](#automatic-compression-on-iphone) for the v2.3.0 checks.
 
 Automatic measures 2 KiB PSP data separately for each of these three paths. A 45-day record is valid only for its tuning version, browser identifier, reported logical CPU count, RAM estimate, SIMD support and workload. Incomplete, hidden and interrupted measurements are discarded. A manual thread count takes precedence. During a conversion the time remaining uses up to eight seconds of recent progress and resets after a phase change, backgrounding or resume.
 
@@ -94,3 +96,36 @@ An extra test used the synthetic 97 MiB PSP ISO twice with Universal and automat
 These are single observations in WKWebView. The second run saved time during setup. All four downloads matched native MAME 0.289 by SHA-256. Both temporary apps were confirmed absent after the run.
 
 The v2.2.0 release file has SHA-256 `76782e1773a04460c5237b1d9263b9ccbeec655b85b1ad12b0f27e9b5840de74`. Its only difference from the automatic settings test build is the embedded version number.
+
+## Automatic compression on iPhone
+
+For v2.3.0 we ran the offline HTML in a temporary WKWebView host on an iPhone 17 Pro running iOS 27.3. A local extension of the [XCUITest suite](../../tests/ios/README.md) added a synthetic PSP game and a generic ISO. It recorded the selected preset, the worker arguments and the downloaded file hashes. Target, CPU threads and storage stayed on Automatic. Discpress used four compression threads and private browser storage.
+
+| Synthetic image | Automatic choice | Tap to done | Worker time |
+| --- | --- | ---: | ---: |
+| PlayStation CD | Balanced | 3.131 s | 0.070 s |
+| PS2 DVD, 127.2 MiB | Balanced | 6.166 s | 2.933 s |
+| Generic ISO | Universal | 3.203 s | 0.138 s |
+| PSP game, 97.1 MiB | Balanced, 2,048-byte hunks | 4.286 s | 2.174 s |
+| Same PSP image after relaunch | Balanced, 2,048-byte hunks | 2.335 s | 2.131 s |
+
+Each first run started with fresh website data. The second PSP run reused the recorded four-thread calibration. Each time is a single observation excluding verification and export. Both PSP runs produced the same 67.7 MiB CHD. The time difference includes the initial speed test, so it cannot measure the difference between presets.
+
+All five results passed verification on the phone. The four balanced downloads matched the native Discpress engine byte for byte, and both disc checksums matched MAME 0.289. The generic ISO output matched stock chdman byte for byte. The PS2 download was recovered after relaunch. The mixed queue also passed the missing-track navigation check.
+
+The tested page had SHA-256 `7685b97c98e00b9d3b2b96d9895ee6a36ef8aaa0ffdb4e3db613027653bcfbbb`. Replacing only the version string with `2.3.0` reproduces the release page, SHA-256 `688ca5307b84a7004e45c0be5572983639b208afb1e6adb87c3c6eff15ac1395`.
+
+## Choosing the automatic PSP preset
+
+The Automatic target uses the balanced codec plan for PSP games. To compare the two encoders independently of detection and calibration, the benchmark fixed four threads and ran each preset three times. This follow-up used a synthetic 97.1 MiB PSP ISO in WebKit 27.2 with phone emulation on an Apple M6 Mac.
+
+| Preset | Create times (seconds) | Median | Output size relative to input |
+| --- | --- | --- | --- |
+| Universal | 2.539, 2.549, 2.580 | 2.549 s | 69.77% |
+| Balanced | 1.390, 1.396, 1.403 | 1.396 s | 69.76% |
+
+Balanced took 45% less time on this image. Both presets matched their native references byte for byte. Results vary with the game and hardware. The [mobile tests](../../tests/ui/mobile.spec.js) also run a PSP conversion using the automatic choice and check the disc hashes against stock chdman.
+
+```sh
+npm --prefix tests run bench -- --fixtures bench-psp-96 --browser webkit --phone --ops create --presets default,plan --threads 4 --repeat 3 --no-native-timing --label automatic-psp
+```
