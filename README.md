@@ -21,6 +21,7 @@
 <p align="center">
   <a href="#get-started"><b>Quick start</b></a> &nbsp;·&nbsp;
   <a href="#conversion-queue">Queue</a> &nbsp;·&nbsp;
+  <a href="#automatic-settings">Auto</a> &nbsp;·&nbsp;
   <a href="#target-profiles">Targets</a> &nbsp;·&nbsp;
   <a href="#formats-and-hardware-outputs">Formats</a> &nbsp;·&nbsp;
   <a href="#supported-systems">Systems</a> &nbsp;·&nbsp;
@@ -31,7 +32,7 @@
 
 **Discpress packs a disc image and its audio tracks into one compressed CHD file.** You can also extract and verify CHDs or prepare CSO, ZSO and Xbox XISO files. Your games stay on your device. Discpress is free and [open source](LICENSE).
 
-**[v2.1.1](https://github.com/PowerBeef/discpress/releases/tag/v2.1.1)** keeps progress, time remaining and **Cancel** together on the active game. Batch controls scroll with the queue so they stay clear of your results in Safari and other browsers.
+**[v2.2.0](https://github.com/PowerBeef/discpress/releases/tag/v2.2.0)** speeds up PSP compression and [tunes the app for your device](#automatic-settings). Choose a compression preset right on the PSP card. Discpress also keeps recovery checkpoints until it can confirm your finished CHD is stored.
 
 ## Get started
 
@@ -87,6 +88,32 @@ For a batch, the summary and actions sit above the games. Tap **Convert** again 
 
 </details>
 
+## Automatic settings
+
+Leave **CPU threads for compression** and **Where to keep results** on **Automatic**. Discpress measures compression speed locally and uses private browser storage when available. If the browser hides hardware details, Discpress uses conservative limits for the platform. Your emulator target and compression preset stay under your control.
+
+Open **Settings** and expand the browser and operating system name to see the reported CPU count, estimated RAM when available, WebAssembly mode and memory budget. After a manual change, choose **Use Auto for threads and storage** to restore both defaults.
+
+<details>
+<summary><b>See the PSP controls and device settings on a phone</b></summary>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-psp-dark.png">
+    <img src="docs/screenshots/phone-psp-light.png" width="300" alt="PSP disc ready to convert with Universal selected in the Compression menu.">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-auto-dark.png">
+    <img src="docs/screenshots/phone-auto-light.png" width="300" alt="Expanded device summary showing the detected browser, hardware, automatic thread limit and memory budget.">
+  </picture>
+</p>
+
+<p align="center"><sub>Captured in Chromium with Android emulation and a synthetic PSP disc. Your device may report different values.</sub></p>
+
+</details>
+
+**How much faster is PSP conversion?** On an iPhone 17 Pro, a synthetic 97 MiB ISO took a median **4.51 seconds** with Universal, down from **4.95 seconds** in v2.1.1. Fast Universal took **2.39 seconds**, down from **2.81 seconds**. These [paired tests](docs/performance/psp-optimization.md#psp-measurements-on-the-phone) used four threads in an iOS web view. Your results will depend on the disc, device and browser.
+
 ## Target profiles
 
 Use **Target** at the top of the page to set defaults for the batch. On narrow screens, tap the current target above the queue, such as **Target · Universal**, or open **Settings → Target environment**.
@@ -103,7 +130,14 @@ Use **Target** at the top of the page to set defaults for the batch. On narrow s
 <details>
 <summary><b>Choose a compression preset for one disc</b></summary>
 
-Open **Options → Compression** on the disc’s card. **Smallest (default)** uses the standard MAME settings. **Nearly as small, faster** spends less time trying codecs. **Faster to create** trades some compression for speed. **Smaller still** spends more time looking for size savings. The difference depends on the disc.
+For an identified PSP image, use **Compression** on the ready card. For other discs, open **Options → Compression**.
+
+| Preset | When to use it |
+| --- | --- |
+| **Universal (MAME default)** on PSP or **Smallest (default)** on other discs | Keep the standard MAME settings. |
+| **Nearly as small, faster** | Try fewer codecs to save time. This is the Fast Universal choice on PSP. |
+| **Faster to create** | Prioritize speed. On PSP, this uses Deflate and can produce a larger file. |
+| **Smaller still** | Spend more time looking for size savings. |
 
 Choose **Faster to load (Zstd)** only if your emulator supports it. **No compression** is useful for some older players, but uncompressed CHDs lack a stored data checksum for Verify.
 
@@ -227,11 +261,15 @@ Storage availability depends on the browser, device and privacy settings. A down
 </details>
 
 <details>
-<summary><b>When does Discpress run a speed test?</b></summary>
+<summary><b>When does Auto run a speed test?</b></summary>
 
-On **Automatic**, Discpress can run a speed test to choose the thread count for compression. Desktop conversions can skip the test when the total image size is known and at most **128 MiB**. **Start all** counts eligible games together. Larger batches, unknown sizes and mobile devices still use the test when needed. A saved measurement or manual thread count takes priority.
+On mobile, keep the page visible while Discpress measures compression speed before the first conversion. On desktop, known batches up to **128 MiB** can start immediately. **Start all** counts eligible games together. A manual thread count, a valid saved measurement or a one-thread limit skips the test.
 
-In [three local Chromium runs](docs/performance-plan-2026-12-11.md#local-results), skipping the test cut the median first conversion of a synthetic 127 MiB DVD from **8.52 s to 1.95 s**. With a saved measurement, both versions took about 1.8 s.
+For standard PSP images with 2,048-byte hunks, Discpress saves separate measurements for **Universal**, **Nearly as small, faster** and **Faster to create**. It rechecks after 45 days or when the reported CPU count, RAM, browser identifier or SIMD support changes. You can also select **Measure again** in Settings.
+
+In [two runs of the same 97 MiB PSP image](docs/performance/psp-optimization.md#automatic-settings-validation) on an iPhone 17 Pro, the first conversion took **6.51 seconds** including the speed test. After relaunch, the saved result brought the total to **4.66 seconds**. Compression itself took about **4.4 seconds** both times.
+
+Auto can reduce the thread limit and buffer sizes on devices reporting less RAM. Where the browser reports high CPU load, Discpress temporarily reduces active compression work. If private storage is unavailable, Discpress warns you and keeps results in memory.
 
 </details>
 
@@ -249,7 +287,7 @@ Check the storage indicator before starting. If it says **Results in memory**, s
 <details>
 <summary><b>Can I resume an interrupted conversion?</b></summary>
 
-Compressed CHD creation can resume after the first checkpoint when the browser provides private storage (OPFS). **Checking source files for recovery** shows how much of the input Discpress has read. This can take time on large discs. Discpress keeps the checkpoint until the page records the completed conversion.
+Compressed CHD creation can resume after the first checkpoint when the browser provides private storage (OPFS). **Checking source files for recovery** shows how much of the input Discpress has read. This can take time on large discs. Discpress keeps the last checkpoint until it confirms that the completed result is stored. If the page closed before you saved a finished CHD, look under **From your last visit** before starting over.
 
 Reopen the same version of Discpress in the same browser and location. Under **Resume interrupted conversion**, select **Choose files to resume** and add the original files again. Matching inputs and settings enable **Resume CHD**. If they differ, the conversion starts over.
 
@@ -260,7 +298,7 @@ Direct folder writes, memory-only jobs, uncompressed creation, extraction, repai
 <details>
 <summary><b>Will my CHD match desktop chdman?</b></summary>
 
-For the same input and equivalent default options, **Universal** with **Smallest (default)** targets byte-for-byte output from Linux MAME 0.289 `chdman` with MAME’s bundled codecs and glibc math library. This applies across thread counts and both WebAssembly builds.
+For the same input and equivalent default options, the **Universal** target with its default preset aims for byte-for-byte output from Linux MAME 0.289 `chdman` with MAME’s bundled codecs and glibc math library. This applies across thread counts and both WebAssembly builds.
 
 Faster compression can produce different file bytes while preserving the data checksums. Layout repairs, Zstd, parent CHDs and other optional features have their own [compatibility rules](docs/chd/fork-plan.md).
 
@@ -299,7 +337,7 @@ The [release workflow](.github/workflows/release.yml) publishes the same HTML as
 
 </details>
 
-[Engine changes](engine/mame-0.289.diff) · [CHD research](docs/chd/README.md) · [Codec measurements](docs/chd/measurements.md) · [CI results](https://github.com/PowerBeef/discpress/actions/workflows/ci.yml)
+[PSP performance and recovery](docs/performance/psp-optimization.md) · [Engine changes](engine/mame-0.289.diff) · [CHD research](docs/chd/README.md) · [Codec measurements](docs/chd/measurements.md) · [CI results](https://github.com/PowerBeef/discpress/actions/workflows/ci.yml)
 
 ## Credits and license
 

@@ -9,6 +9,9 @@ synthetic test discs (python3 tests/fixtures/make_fixtures.py). Then run render.
 - phone-ident-<theme>.png: 390x680 at 3x, a PlayStation disc identified, with its version picker
 - phone-progress-<theme>.png: 390x680 at 3x, a live PSP conversion
 - phone-queue-<theme>.png: 390x876 at 3x, one ready, one missing a track and one to save
+- phone-psp-<theme>.png and phone-auto-<theme>.png: 390x728 at 3x, PSP compression and device settings
+
+Pass --controls-only to refresh just the PSP and device screenshots.
 """
 import functools, http.server, os, sys, threading
 from playwright.sync_api import expect, sync_playwright
@@ -33,10 +36,10 @@ SETTLED = '''n => {
 }'''
 
 
-def open_page(browser, theme, phone):
+def open_page(browser, theme, phone, agent=None):
     ctx = browser.new_context(viewport={'width': 390, 'height': 680} if phone else {'width': 1060, 'height': 900},
                               device_scale_factor=3 if phone else 2, is_mobile=phone, has_touch=phone, color_scheme=theme,
-                              user_agent=phone_agent if phone else None)
+                              user_agent=(agent or phone_agent) if phone else None)
     pg = ctx.new_page()
     pg.goto(PAGE)
     pg.wait_for_function("/ready/i.test(document.querySelector('#chipEngine').textContent)", timeout=60000)
@@ -114,6 +117,22 @@ with sync_playwright() as p:
     phone_agent = p.devices['iPhone 13']['user_agent']
     b = p.chromium.launch()
     for theme in ('light', 'dark'):
+        # Use a Chromium phone profile so the device summary reflects the engine
+        # that reports the hardware hints. Leave Auto and its probes untouched.
+        ctx, pg = open_page(b, theme, phone=True, agent=p.devices['Pixel 7']['user_agent'])
+        pg.set_viewport_size({'width': 390, 'height': 728})
+        add(pg, ['frwl.iso'])
+        expect(pg.locator('.job select').filter(has_text='Universal (MAME default)')).to_be_visible()
+        shot(pg, 'phone-psp-%s.png' % theme)
+        pg.click('#settingsBtn')
+        pg.click('#deviceProfile summary')
+        expect(pg.locator('#deviceStatus')).to_contain_text('Browser storage')
+        expect(pg.locator('#deviceEngine')).to_contain_text('WebAssembly')
+        shot(pg, 'phone-auto-%s.png' % theme)
+        ctx.close()
+
+        if '--controls-only' in sys.argv:
+            continue
         ctx, pg = open_page(b, theme, phone=False)
         queue(pg, phone=False)
         shot(pg, 'desktop-%s.png' % theme)
