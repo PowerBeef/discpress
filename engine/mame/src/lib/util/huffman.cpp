@@ -528,6 +528,7 @@ int huffman_context_base::build_tree(uint32_t totaldata, uint32_t totalweight)
 	// make a list of all non-zero nodes
 	std::vector<node_t *> list(m_numcodes * 2);
 	int listitems = 0;
+	uint32_t maxweight = 0;
 	memset(m_huffnode, 0, m_numcodes * sizeof(m_huffnode[0]));
 	for (int curcode = 0; curcode < m_numcodes; curcode++)
 		if (m_datahisto[curcode] != 0)
@@ -537,49 +538,64 @@ int huffman_context_base::build_tree(uint32_t totaldata, uint32_t totalweight)
 			m_huffnode[curcode].m_bits = curcode;
 
 			// scale the weight by the current effective length, ensuring we don't go to 0
-			m_huffnode[curcode].m_weight = uint64_t(m_datahisto[curcode]) * uint64_t(totalweight) / uint64_t(totaldata);
+			m_huffnode[curcode].m_weight = (totalweight == totaldata) ? m_datahisto[curcode]
+				: uint64_t(m_datahisto[curcode]) * uint64_t(totalweight) / uint64_t(totaldata);
+			maxweight = std::max(maxweight, m_huffnode[curcode].m_weight);
 			if (m_huffnode[curcode].m_weight == 0)
 				m_huffnode[curcode].m_weight = 1;
 		}
-/*
-        fprintf(stderr, "Pre-sort:\n");
-        for (int i = 0; i < listitems; i++) {
-            fprintf(stderr, "weight: %d code: %d\n", list[i]->m_weight, list[i]->m_bits);
-        }
-*/
-	// sort the list by weight, largest weight first
-	qsort(&list[0], listitems, sizeof(list[0]), tree_node_compare);
-/*
-        fprintf(stderr, "Post-sort:\n");
-        for (int i = 0; i < listitems; i++) {
-            fprintf(stderr, "weight: %d code: %d\n", list[i]->m_weight, list[i]->m_bits);
-        }
-        fprintf(stderr, "===================\n");
-*/
-	// now build the tree
-	int nextalloc = m_numcodes;
-	while (listitems > 1)
+
+	// Discpress: small hunks usually have a narrow range of symbol counts.
+	// Stable buckets give exactly the original descending weight, ascending
+	// symbol order. Use the original comparison for wider histograms.
+	if (maxweight < 256 && m_numcodes == 256)
 	{
-		// remove lowest two items
-		node_t &node1 = *list[--listitems];
-		node_t &node0 = *list[--listitems];
+		unsigned positions[256] = {};
+		for (int i = 0; i < listitems; ++i)
+			++positions[list[i]->m_weight];
+		unsigned offset = 0;
+		for (int w = int(std::max(maxweight, 1u)); w > 0; --w)
+		{
+			unsigned const count = positions[w];
+			positions[w] = offset;
+			offset += count;
+		}
+		for (unsigned code = 0; code < m_numcodes; ++code)
+			if (m_datahisto[code])
+				list[positions[m_huffnode[code].m_weight]++] = &m_huffnode[code];
+	}
+	else
+		qsort(list.data(), listitems, sizeof(list[0]), tree_node_compare);
 
-		// create new node
-		node_t &newnode = m_huffnode[nextalloc++];
-		newnode.m_parent = nullptr;
-		node0.m_parent = node1.m_parent = &newnode;
-		newnode.m_weight = node0.m_weight + node1.m_weight;
-
-		// insert into list at appropriate location
-		int curitem;
-		for (curitem = 0; curitem < listitems; curitem++)
-			if (newnode.m_weight > list[curitem]->m_weight)
-			{
-				memmove(&list[curitem+1], &list[curitem], (listitems - curitem) * sizeof(list[0]));
-				break;
-			}
-		list[curitem] = &newnode;
-		listitems++;
+	// Parent weights never decrease. Keep a second queue in the unused
+	// half of list instead of searching and moving the whole list per merge.
+	// MAME inserts after equal weights and removes from the end, so parents
+	// precede leaves on ties and the newest equal parent is consumed first.
+	node_t **parents = list.data() + m_numcodes;
+	int head = 0, tail = 0;
+	auto take = [&]() -> node_t *
+	{
+		if (head == tail || (listitems && list[listitems - 1]->m_weight < parents[head]->m_weight))
+			return list[--listitems];
+		node_t *result = parents[head];
+		// Before a node is merged its parent link holds the previous equal node.
+		if (result->m_parent)
+			parents[head] = result->m_parent;
+		else
+			++head;
+		return result;
+	};
+	int const merges = listitems - 1;
+	for (int i = 0; i < merges; ++i)
+	{
+		node_t *a = take(), *b = take();
+		node_t &parent = m_huffnode[m_numcodes + i];
+		parent.m_weight = a->m_weight + b->m_weight;
+		a->m_parent = b->m_parent = &parent;
+		parent.m_parent = nullptr;
+		if (head < tail && parents[tail - 1]->m_weight == parent.m_weight)
+			parent.m_parent = parents[--tail];
+		parents[tail++] = &parent;
 	}
 
 	// compute the number of bits in each code, and fill in another histogram
@@ -717,6 +733,14 @@ huffman_error huffman_8bit_encoder::encode(const uint8_t *source, uint32_t sleng
 	err = export_tree_huffman(bitbuf);
 	if (err != HUFFERR_NONE)
 		return err;
+
+	// Discpress: tree bits plus the exact encoded histogram length, before
+	// writing any symbols. Equality still fits, including a lower-slot tie.
+	uint64_t required = bitbuf.bits_written();
+	for (uint32_t code = 0; code < m_numcodes; ++code)
+		required += uint64_t(m_datahisto[code]) * m_huffnode[code].m_numbits;
+	if (required > uint64_t(dlength) * 8)
+		return HUFFERR_OUTPUT_BUFFER_TOO_SMALL;
 
 	// then encode the data
 	for (uint32_t cur = 0; cur < slength; cur++)

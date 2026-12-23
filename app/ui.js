@@ -474,7 +474,15 @@ var Engine = {
   _cancelPoolTimer: function (w) {
     if (w && w._poolTimer) { clearTimeout(w._poolTimer); w._poolTimer = null; }
   },
-  _parkWorker: function (pool, w) {
+  pooledBytes: function () {
+    return this.coordPool.concat(this.helperPool).reduce(function (n, w) { return n + w._heap; }, 0);
+  },
+  _parkWorker: function (pool, w, bytes) {
+    w._heap = bytes || w._heap || (16 << 20);
+    if (this.pooledBytes() + w._heap > (isMobile ? 192 : 384) * 1048576) {
+      w.terminate();
+      return;
+    }
     var self = this;
     self._cancelPoolTimer(w);
     pool.push(w);
@@ -514,7 +522,7 @@ var Engine = {
       w.terminate();
       return;
     }
-    this._parkWorker(this.coordPool, w);
+    this._parkWorker(this.coordPool, w, memBytes);
   },
   borrowHelpers: function (n, debugFail, onFatal) {
     var list = [], ports = [], self = this;
@@ -567,7 +575,7 @@ var Engine = {
         if ((e.data.memBytes && e.data.memBytes > self.poolMemCap(true)) || self.helperPool.length >= Tuning.cap) {
           hw.terminate();
         } else {
-          self._parkWorker(self.helperPool, hw);
+          self._parkWorker(self.helperPool, hw, e.data.memBytes);
         }
       };
       hw.onerror = function () {
@@ -669,7 +677,11 @@ var Engine = {
         if (!finished) worker.postMessage({ type: 'stage-fail', message: (e && e.message) || String(e) });
       }
     }
+    function visibility() {
+      if (worker && !finished) worker.postMessage({ type: 'visibility', hidden: document.hidden });
+    }
     function cleanup(hard, memBytes, aborted) {
+      document.removeEventListener('visibilitychange', visibility);
       finished = true;
       // a chunk still waiting for the worker's answer: its staging ends (and lets go of the file)
       if (ackWait) { var a = ackWait; ackWait = null; a(); }
@@ -703,6 +715,10 @@ var Engine = {
         var m = e.data;
         if (finished) return;
         if (m.type.charAt(0) === 's' && m.type.charAt(1) === '-') { if (sink) sink.handle(m, worker); }
+        else if (m.type === 'quarantine') {
+          var bad = helpers[m.index];
+          if (bad) { bad.dead = true; bad.w.onmessage = bad.w.onerror = null; bad.w.terminate(); }
+        }
         else if (m.type === 'stage-request') feedStage(m);
         else if (m.type === 'stage-ack') { var a = ackWait; ackWait = null; if (a) a(); }
         else if (m.type === 'line') o.onLine && o.onLine(m.stream, m.text);
@@ -735,7 +751,13 @@ var Engine = {
         reject(new Error(e.message || 'The background worker failed to start.'));
       };
       try {
+        document.addEventListener('visibilitychange', visibility);
+        var bytes = (o.inputs || []).reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0);
+        var outputBudget = o.outputBudget || (o.slots ? bytes : 0);
+        var headroom = memoryLimit() - memoryReserve(helpers.length, bytes, o.outMode);
+        if (bytes + outputBudget + self.pooledBytes() > headroom) self.reapPools();
         self.post(worker, Object.assign({
+          hidden: document.hidden, binaryProgress: !!o.onBinProgress, stageBudget: Math.max(0, headroom - self.pooledBytes()), outputBudget: outputBudget,
           type: o.workerType || 'run', jobId: o.jobId, dirPath: o.dirPath, args: o.args, inputs: o.inputs || [],
           writable: o.writable || [], slots: o.slots || 0, outMode: o.outMode || 'mem', ports: ports,
           ckpt: o.ckpt || null, resume: !!o.resume,
@@ -776,19 +798,37 @@ var Engine = {
    from the device: browsers may under-report cores, fast and efficient cores differ,
    and nothing depends on recognizing the device, so old devices simply settle low.
    ============================================================ */
+function isPsp(job) {
+  return job.disc === 'dvd' && job.ident && job.ident.sys === 'psp';
+}
+function tuningClass(job) {
+  if (!isPsp(job) || job.opts.hunk !== '2048' || job.opts.outFmt) return 'general';
+  var p = job.opts.preset;
+  return p === 'fast' || p === 'plan' || p === 'default' ? 'psp-' + p : 'general';
+}
 var Tuning = {
+  workload: 'general', cache: Object.create(null),
+  select: function (key) {
+    if (this.workload === key && (!this.result || Date.now() - this.result.date < 45 * 86400000)) return;
+    this.workload = key;
+    this.load();
+    updateChips();
+  },
   result: null, running: null,
   // up to 8 on phones and tablets (4 on iPhones), 16 elsewhere, whatever the browser reports
   cap: iosThreadCap || (isMobile ? 8 : 16),
   key: function () { return cores + '|' + navigator.userAgent; },
   load: function () {
     try {
-      var t = JSON.parse(localStorage.getItem('chdman-web-tuning') || 'null');
+      var t = this.cache[this.workload] || JSON.parse(localStorage.getItem('chdman-web-tuning') || 'null');
+      if (!t || t.workload !== this.workload) t = JSON.parse(localStorage.getItem('chdman-web-tuning-' + this.workload) || 'null');
       // a result that stopped at a lower limit than today's (1.3.1 tried 2 threads on iPhones) is measured again
       // (and only a whole one: its threads a whole number within today's limit, with valid rate/steps/date)
-      this.result = t && typeof t === 'object' && t.key === this.key() && t.threads === (t.threads | 0) && t.threads >= 1 && t.threads <= this.cap &&
+      this.result = t && t.version === 2 && t.workload === this.workload && !t.skewed &&
+        t.date <= Date.now() && Date.now() - t.date < 45 * 86400000 && t.key === this.key() && t.threads === (t.threads | 0) && t.threads >= 1 && t.threads <= this.cap &&
         typeof t.rate === 'number' && isFinite(t.rate) && typeof t.date === 'number' && isFinite(t.date) &&
-        Array.isArray(t.steps) && t.steps.every(function (s) { return Array.isArray(s) && s.length >= 2; }) &&
+        t.rate > 0 && Array.isArray(t.steps) && t.steps.length > 0 && t.steps.length <= 10 &&
+        t.steps.every(function (s) { return Array.isArray(s) && Number.isInteger(s[0]) && s[0] > 0 && s[0] <= 16 && Number.isFinite(s[1]) && s[1] > 0; }) &&
         !(t.cap < this.cap && t.threads >= t.cap) ? t : null;
     } catch (e) { this.result = null; }
   },
@@ -796,10 +836,13 @@ var Tuning = {
     var self = this;
     if (!this.running) {
       this.running = this._measure(onStep).then(function (t) {
-        self.result = t;
-        // measured while the page was hidden (iOS pauses its workers) or nothing got done: used now,
-        // but not kept for later visits
-        if (!t.skewed) { try { localStorage.setItem('chdman-web-tuning', JSON.stringify(t)); } catch (e) { /* ignore */ } }
+        if (!t.skewed) {
+          self.cache[t.workload] = self.result = t;
+          try {
+            localStorage.setItem('chdman-web-tuning', JSON.stringify(t));
+            localStorage.setItem('chdman-web-tuning-' + t.workload, JSON.stringify(t));
+          } catch (e) { /* reuse in memory */ }
+        }
         self.running = null;
         updateChips();
         return t;
@@ -811,9 +854,12 @@ var Tuning = {
     await Engine.ready();
     // a game's checksum (a core busy) stops now and starts over after the test (crcOf)
     pauseChecksums();
-    var HB = 4096, BATCH = 16, WARM = 250, WINDOW = 500, seq = 0;
+    var psp = this.workload !== 'general', fast = this.workload === 'psp-fast', plan = this.workload === 'psp-plan';
+    var HB = psp ? 2048 : 4096, BATCH = psp ? 64 : 16, WARM = psp ? 160 : 250, WINDOW = psp ? 320 : 500, seq = 0;
+    var mask = new Uint8Array(BATCH).fill(fast ? 1 : plan ? 0x27 : 15);
     // the default DVD codecs (lzma, zlib, huff, flac): the same work as a real conversion
     var comps = [0x6c7a6d61, 0x7a6c6962, 0x68756666, 0x666c6163];
+    if (fast) comps = [0x7a6c6962, 0, 0, 0];
     var rnd = 0x9e3779b9;
     function batch() {
       var d = new Uint8Array(HB * BATCH), dv = new DataView(d.buffer);
@@ -828,38 +874,53 @@ var Tuning = {
       }
       return d;
     }
+    var sample = batch();
     var pool = [], steps = [], best = 0, bestN = 1, misses = 0, hidden = document.hidden, failed = false;
     function onVisibility() { if (document.hidden) hidden = true; }
     document.addEventListener('visibilitychange', onVisibility);
     function spawn() {
       var w = new Worker(Engine.workerUrl()), ch = new MessageChannel();
       Engine.post(w, { type: 'helper', port: ch.port2 }, [ch.port2]);
-      ch.port1.postMessage({ type: 'init', hunkbytes: HB, unitbytes: 2048, comps: comps });
+      function bad() { failed = true; }
+      w.onmessage = function (e) { if (e.data.type === 'fatal') bad(); };
+      w.onerror = w.onmessageerror = ch.port1.onmessageerror = bad;
+      ch.port1.postMessage({ type: 'init', hunkbytes: HB, unitbytes: 2048, comps: comps, flags: fast || plan ? 1 : 0 });
       var h = { w: w, port: ch.port1, done: 0, counting: false, live: false, stopped: false };
       ch.port1.onmessage = function (e) {
-        if (h.stopped || e.data.type !== 'result') return;
+        if (h.stopped || failed) return;
+        var m = e.data;
+        if (m && m.type === 'initialized' && m.role === 'init' && m.gen === 1) { h.ready = true; return; }
+        if (!m || !h.ready || m.type !== 'result' || !m.meta || m.meta.length !== 8 * BATCH ||
+            !h.pending.delete(m.id)) { bad(); return; }
         if (h.counting) h.done += BATCH;
         send(h);
       };
       return h;
     }
     function send(h) {
-      if (h.stopped) return;
-      var d = batch();
-      h.port.postMessage({ type: 'batch', id: 0, items: new Uint32Array(BATCH), data: d.buffer }, [d.buffer]);
+      if (failed || hidden || h.stopped) return;
+      var d = sample.slice(), dv = new DataView(d.buffer);
+      for (var k = 0; k < BATCH; k++) dv.setUint32(k * HB, ++seq);
+      h.pending.add(seq);
+      h.port.postMessage({ type: 'batch', id: seq, items: new Uint32Array(BATCH), codecs: mask, data: d.buffer }, [d.buffer]);
     }
     try {
       var counts = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16].filter(function (n) { return n <= Tuning.cap; });
       for (var ci = 0; ci < counts.length; ci++) {
         var n = counts[ci];
         while (pool.length < n) pool.push(spawn());
-        pool.forEach(function (h) { if (!h.live) { h.live = true; send(h); send(h); } });
+        pool.forEach(function (h) { if (!h.live) { h.live = true; h.pending = new Set(); send(h); send(h); } });
         await sleep(WARM);
+        if (failed || hidden) break;
         pool.forEach(function (h) { h.done = 0; h.counting = true; });
         var t0 = performance.now();
         await sleep(WINDOW);
         var dt = (performance.now() - t0) / 1000;
         pool.forEach(function (h) { h.counting = false; });
+        if (hidden || failed || dt * 1000 > WINDOW * 1.5 || pool.some(function (h) { return !h.ready || !h.done; })) {
+          failed = true;
+          break;
+        }
         var rate = pool.reduce(function (a, h) { return a + h.done; }, 0) * HB / 1048576 / dt;
         steps.push([n, +rate.toFixed(2)]);
         if (onStep) onStep(n, rate);
@@ -881,8 +942,8 @@ var Tuning = {
       }
       document.removeEventListener('visibilitychange', onVisibility);
     }
-    var t = { key: this.key(), threads: bestN, rate: +best.toFixed(2), steps: steps, cores: cores, cap: Tuning.cap, date: Date.now() };
-    if (hidden || !(best > 0)) t.skewed = true;
+    var t = { version: 2, workload: this.workload, key: this.key(), threads: bestN, rate: +best.toFixed(2), steps: steps, cores: cores, cap: Tuning.cap, date: Date.now() };
+    if (hidden || failed || !(best > 0)) t.skewed = true;
     return t;
   }
 };
@@ -1012,19 +1073,103 @@ var Store = {
     if (work) try { await Unzip.cleanup(); } catch (e) { /* ignore */ }
     this.checked = true;
   },
-  hasCkpt: async function (session, jobId) {
+  readPacket: async function (dir, name) {
+    var fh;
+    try { fh = await dir.getFileHandle(name); }
+    catch (e) { if (e.name === 'NotFoundError') return null; throw e; }
+    var file = await fh.getFile();
+    if (!file.size && name !== 'result.v1') return null;
+    if (file.size < 5 || file.size >= 65536) throw new Error('Invalid recovery record size');
+    var buf = await file.arrayBuffer(), bytes = new Uint8Array(buf, 4);
+    if (new DataView(buf).getUint32(0, true) !== crc32Bytes(bytes)) throw new Error('Incomplete recovery record');
+    return JSON.parse(new TextDecoder().decode(bytes));
+  },
+  // OPFS remains discoverable even after a failed or stale localStorage write.
+  readCheckpoint: async function (dir, session, id) {
+    var best = null, error = null;
+    for (var i = 0; i < 2; i++) {
+      try {
+        var c = await this.readPacket(dir, 'ckpt.' + i);
+        if (!c || c.v !== 1 || !c.jobMeta || !Array.isArray(c.jobMeta.inputs) ||
+            typeof c.jobMeta.argsSig !== 'string' || typeof c.jobMeta.title !== 'string' ||
+            !Number.isSafeInteger(c.nextHunk) || c.nextHunk <= 0 || c.nextHunk % 256 ||
+            !(c.nextHunk + 256 < c.hunkCount) || !(c.writeOffset >= c.metaEnd)) continue;
+        if (!best || c.seq > best.seq) best = c;
+      } catch (e) { error = e; }
+    }
+    if (!best && error) throw error;
+    if (!best) return null;
+    var log = await (await dir.getFileHandle('ckpt.log')).getFile();
+    var slot = await (await dir.getFileHandle('slot0')).getFile();
+    if (log.size < best.nextHunk * 32 || slot.size < best.writeOffset) return null;
+    return { jobId: id, session: session, title: best.jobMeta.title, outName: best.jobMeta.outName,
+      inputs: best.jobMeta.inputs, argsSig: best.jobMeta.argsSig, pct: 100 * best.nextHunk / best.hunkCount,
+      nextHunk: best.nextHunk, hunkCount: best.hunkCount, ts: best.ts };
+  },
+  readResult: async function (dir, session, id) {
+    var rec = await this.readPacket(dir, 'result.v1');
+    if (!rec) return null;
+    if (rec.v !== 1 || rec.session !== session || rec.id !== id || typeof rec.title !== 'string' ||
+        !Array.isArray(rec.outputs) || !rec.outputs.length) throw new Error('Invalid result identity');
+    if (!/^[a-z0-9]{1,8}$/.test(rec.generation || '')) throw new Error('Invalid result generation');
+    var slots = new Set();
+    for (var i = 0; i < rec.outputs.length; i++) {
+      var o = rec.outputs[i];
+      if (o.kind !== 'opfs' || !/^slot[0-9]+$/.test(o.slot) || slots.has(o.slot) ||
+          typeof o.name !== 'string' || !o.name || /[\\/]/.test(o.name)) throw new Error('Invalid result slot');
+      slots.add(o.slot);
+      o.generation = rec.generation;
+      var output = await (await dir.getFileHandle(o.slot)).getFile();
+      if (output.size !== o.size) throw new Error('Result size changed');
+      if (o.header || /\.chd$/i.test(o.name)) {
+        if (!Array.isArray(o.header) || o.header.length !== 124) throw new Error('Missing CHD header');
+        var header = new Uint8Array(await output.slice(0, 124).arrayBuffer());
+        if (header.length !== 124 || header.some(function (x, idx) { return x !== o.header[idx]; })) throw new Error('Result header changed');
+      }
+    }
+    return rec;
+  },
+  publish: async function (job) {
+    var id = job.storeId || job.id, session = job.storeSession || this.session;
+    var outputs = job.outputs.filter(function (o) { return o.kind === 'opfs' && !o.input && !o.downloaded; });
+    if (!outputs.length) return true;
+    var generation = uid();
+    var record = { v: 1, id: id, session: session, generation: generation, title: job.title, outputs: outputs.map(function (o) {
+      o.generation = generation;
+      return { kind: 'opfs', slot: o.slot, name: o.name, size: o.size, header: o.header ? Array.from(o.header) : null };
+    }) };
+    if (new TextEncoder().encode(JSON.stringify(record)).length >= 65532) return false;
     try {
-      var d = await navigator.storage.getDirectory();
-      d = await d.getDirectoryHandle('chdman-work');
-      d = await d.getDirectoryHandle(session);
-      d = await d.getDirectoryHandle(jobId);
-      await d.getFileHandle('slot0');
-      await d.getFileHandle('ckpt.log');
-      var hasMeta = await d.getFileHandle('ckpt.0').then(function () { return true; }, function () {
-        return d.getFileHandle('ckpt.1').then(function () { return true; }, function () { return false; });
+      var dir = await navigator.storage.getDirectory(), path = this.dirPath(id, session);
+      for (var i = 0; i < path.length; i++) dir = await dir.getDirectoryHandle(path[i]);
+      var ok = await new Promise(function (resolve) {
+        var w = Engine.borrowCoord(), settled = false, timer = setTimeout(function () { end(false); }, 5000);
+        function end(success) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (success) Engine.returnCoord(w, 0, false);
+          else w.terminate();
+          resolve(success);
+        }
+        w.onmessage = function (e) { if (e.data.type === 'recorded') end(e.data.ok); };
+        w.onerror = function () { end(false); };
+        try { w.postMessage({ type: 'record-result', dir: dir, record: record }); }
+        catch (e) { end(false); }
       });
-      return hasMeta;
+      if (!ok) return false;
+      var check = await this.readResult(dir, session, id);
+      return check && check.generation === generation;
     } catch (e) { return false; }
+  },
+  acknowledge: async function (session, id, out) {
+    try {
+      var d = await navigator.storage.getDirectory(), path = this.dirPath(id, session);
+      for (var i = 0; i < path.length; i++) d = await d.getDirectoryHandle(path[i]);
+      // An empty acknowledgement is atomic, even for a partial multi-file save.
+      // A late acknowledgement must never retire a later run of the same job.
+      await d.getFileHandle('saved-' + out.generation + '-' + out.slot, { create: true });
+    } catch (e) { /* legacy job or already removed */ }
   },
   cleanupStale: async function (work) {
     var held = await heldLocks();
@@ -1042,10 +1187,53 @@ var Store = {
         stale = !t || Date.now() - t > 6 * 3600e3;
       }
       if (!stale) continue;
-      var cOk = !!(records[n] && records[n].ckpt && records[n].ckpt.jobId && await this.hasCkpt(n, records[n].ckpt.jobId));
+      var sessionDir, uncertain = false;
+      try { sessionDir = await work.getDirectoryHandle(n); } catch (e) { continue; }
+      var record = records[n] || { results: {} };
+      // Only a validated on-disk checkpoint can be offered, even with stale cache data.
+      record.ckpt = null;
+      for await (var entryPair of sessionDir.entries()) {
+        var id = entryPair[0], sub = entryPair[1];
+        if (sub.kind !== 'directory' || !/^[-a-zA-Z0-9_]+$/.test(id) || id in Object.prototype) continue;
+        try {
+          var completed;
+          try { completed = await this.readResult(sub, n, id); }
+          catch (err) { uncertain = true; delete record.results[id]; completed = null; }
+          if (!completed) {
+            var recovered = await this.readCheckpoint(sub, n, id);
+            if (recovered && (!record.ckpt || recovered.ts >= record.ckpt.ts)) record.ckpt = recovered;
+            if (!recovered && record.ckpt && record.ckpt.jobId === id) record.ckpt = null;
+            continue;
+          }
+          if (record.retired && record.retired[id] === completed.generation) {
+            delete record.results[id];
+            continue;
+          }
+          var known = record.results[id], saved = new Set();
+          for await (var filename of sub.keys()) saved.add(filename);
+          if (known && known.generation !== completed.generation) known = null;
+          // A partial save or late identification updates names and the unsaved subset.
+          var outputs = completed.outputs.filter(function (o) {
+            if (saved.has('saved-' + completed.generation + '-' + o.slot)) return false;
+            if (!known) return true;
+            var match = known.outputs.find(function (x) { return x.slot === o.slot; });
+            if (match) o.name = match.name;
+            return !!match;
+          });
+          if (outputs.length) record.results[id] = { title: known ? known.title : completed.title, generation: completed.generation, outputs: outputs };
+          else delete record.results[id];
+          if (record.ckpt && record.ckpt.jobId === id) record.ckpt = null;
+        } catch (e) {
+          // Never delete ambiguous storage on a transient read error or torn marker.
+          uncertain = true;
+          delete record.results[id];
+        }
+      }
+      records[n] = record;
+      var cOk = !!record.ckpt;
       ckptValid[n] = cOk;
       // a closed or reloaded visit: keep its finished results that weren't saved, or its resumable checkpoint (Recovery)
-      if (Recovery.adopt(n, records[n], cOk)) continue;
+      if (Recovery.adopt(n, records[n], cOk) || uncertain) continue;
       try { await work.removeEntry(n, { recursive: true }); } catch (e) { /* in use */ }
     }
     Recovery.settle(records, names, held, ckptValid);
@@ -1124,7 +1312,7 @@ var Recovery = {
       Object.keys(rs).forEach(function (id) {
         var r = rs[id];
         if (r && typeof r === 'object' && Array.isArray(r.outputs)) {
-          results[id] = { title: String(r.title || ''), outputs: r.outputs.filter(function (o) { return o && typeof o === 'object' && typeof o.name === 'string'; }) };
+          results[id] = { title: String(r.title || ''), generation: r.generation, outputs: r.outputs.filter(function (o) { return o && typeof o === 'object' && typeof o.name === 'string'; }) };
         }
       });
       var ck = rec.ckpt && typeof rec.ckpt === 'object' && typeof rec.ckpt.jobId === 'string' && Array.isArray(rec.ckpt.inputs) ? rec.ckpt : null;
@@ -1144,7 +1332,7 @@ var Recovery = {
     rec.results = rec.results || {};
     fn(rec);
     if (key === Store.session) rec.alive = Date.now(); // for visits in browsers without Web Locks (settle)
-    if (!rec.running && !rec.ckpt && !Object.keys(rec.results).length) delete all[key];
+    if (!rec.running && !rec.ckpt && !rec.retired && !Object.keys(rec.results).length) delete all[key];
     else all[key] = rec;
     this.write(all);
   },
@@ -1159,17 +1347,30 @@ var Recovery = {
   },
   // results in memory ('blob') are recorded too: a reload loses them, and the next visit says so
   finished: function (job) {
+    if (job.publishing || job.recoveryWarning) return;
     var outs = job.outputs.filter(function (o) { return (o.kind === 'opfs' || o.kind === 'blob') && !o.downloaded && !o.input; });
     var storeId = job.storeId || job.id, storeSess = job.storeSession || Store.session;
     this.update(function (rec) {
+      if (rec.retired) delete rec.retired[storeId];
       if (rec.ckpt && rec.ckpt.jobId === storeId) rec.ckpt = null;
-      if (outs.length) rec.results[storeId] = { title: job.title, outputs: outs.map(function (o) { return { name: o.name, size: o.size, slot: o.slot, kind: o.kind }; }) };
+      if (outs.length) rec.results[storeId] = { title: job.title, generation: outs[0].generation, outputs: outs.map(function (o) { return { name: o.name, size: o.size, slot: o.slot, kind: o.kind }; }) };
       else delete rec.results[storeId];
     }, storeSess);
   },
   saved: function (job, out) {
     var id = out.storeJobId || job.storeId || job.id;
+    var session = out.session || job.storeSession || Store.session;
+    var last = out.kind === 'opfs' && !job.outputs.some(function (o) { return o !== out && o.kind === 'opfs' && !o.downloaded; });
+    if (out.kind === 'opfs' && out.generation) Store.acknowledge(session, id, out);
+    if (last && job.recoveryWarning) Store.clearCheckpoint(id, session);
     this.update(function (rec) {
+      if (last) {
+        if (out.generation) {
+          rec.retired = rec.retired || {};
+          rec.retired[id] = out.generation;
+        }
+        if (rec.ckpt && rec.ckpt.jobId === id) rec.ckpt = null;
+      }
       var r = rec.results[id];
       if (!r) return;
       r.outputs = r.outputs.filter(function (o) { return o.slot != null ? o.slot !== out.slot : o.name !== out.name; });
@@ -1178,6 +1379,10 @@ var Recovery = {
   },
   forget: function (jobId, session) {
     this.update(function (rec) {
+      if (rec.retired) {
+        delete rec.retired[jobId];
+        if (!Object.keys(rec.retired).length) delete rec.retired;
+      }
       delete rec.results[jobId];
       if (rec.ckpt && rec.ckpt.jobId === jobId) rec.ckpt = null;
     }, session);
@@ -1187,7 +1392,7 @@ var Recovery = {
     var out = {};
     Object.keys(rec.results || {}).forEach(function (id) {
       var r = rec.results[id], o = r.outputs.filter(function (x) { return (x.kind || 'opfs') === 'opfs'; });
-      if (o.length) out[id] = { title: r.title, outputs: o };
+      if (o.length) out[id] = { title: r.title, generation: r.generation, outputs: o };
     });
     return out;
   },
@@ -1212,7 +1417,7 @@ var Recovery = {
     var res = this.kept(rec), ids = Object.keys(res);
     for (var i = 0; i < ids.length; i++) {
       var r = res[ids[i]];
-      this.earlier.push({ session: session, jobId: ids[i], title: r.title, outputs: r.outputs.map(function (o) { return { name: o.name, size: o.size, slot: o.slot, kind: 'opfs', session: session, storeJobId: ids[i] }; }) });
+      this.earlier.push({ session: session, jobId: ids[i], title: r.title, outputs: r.outputs.map(function (o) { return { name: o.name, size: o.size, slot: o.slot, kind: 'opfs', generation: r.generation, session: session, storeJobId: ids[i] }; }) });
     }
     return ids.length > 0 || hasCkpt;
   },
@@ -1544,6 +1749,7 @@ async function sniffSync(file) {
 var identQueue = [], identBusy = false;
 function scheduleIdentify(job) {
   if (job.identPromise || (job.kind === 'create' && (job.missing.length || job.needCue || job.invalid))) return;
+  job.identQueuedAt = performance.now();
   job.identState = 'pending';
   job.identPromise = new Promise(function (resolve) { identQueue.push({ job: job, resolve: resolve }); });
   // settles once the game is known, possibly before the checksum that confirms it (identState 'checking')
@@ -1563,7 +1769,8 @@ async function pumpIdentify() {
   if (!it) return;
   identBusy = true;
   // whatever happens to this job, the queue moves on
-  var job = it.job;
+  var job = it.job, identifyingAt = performance.now();
+  job.selectionMs = identifyingAt - job.identQueuedAt;
   try {
     if (jobs.indexOf(job) >= 0) await identifyOne(job);
   } catch (e) {
@@ -1576,6 +1783,7 @@ async function pumpIdentify() {
     }
     // a start waiting on it must not wait forever (removed before its turn, too)
     if (job.identKnownResolve) job.identKnownResolve();
+    job.identMs = performance.now() - identifyingAt;
     it.resolve();
     identBusy = false;
     pumpIdentify();
@@ -3636,9 +3844,21 @@ function renderControls(job, preview) {
         var is32x = job.ident && job.ident.sys === 'segacd' && ((job.ident.detected && job.ident.detected.cd32x) || /\b32X\b/i.test(job.ident.name || ''));
         if (cur[0] === 'mister' && (pfc.noMister || is32x)) { chint += ' MiSTer has no core that plays ' + (is32x ? 'Sega CD 32X' : sysName(job.ident.sys)) + ' games from CHDs.'; zwarn = true; }
         if (pfc.hint && cur[0] !== 'none') chint += ' ' + pfc.hint;
-        var cfield = selectField('Compression', presets.map(function (p) { return [p[0], p[1]]; }), o.preset, function (v) { o.preset = v; job.presetEdited = true; refresh(); }, chint, busy);
+        var primary = isPsp(job) && job.state === 'ready';
+        if (primary) {
+          var tips = {
+            default: 'Universal uses the exact MAME settings. Choose Faster to create for a quicker conversion.',
+            plan: 'Balanced speed and size. Keeps the same disc data with fewer codec trials.',
+            fast: 'Fastest compressed CHD. Saves time with Deflate and usually needs more space.'
+          };
+          chint = tips[o.preset] || chint;
+        }
+        var cfield = selectField('Compression', presets.map(function (p) {
+          return [p[0], primary && p[0] === 'default' ? 'Universal (MAME default)' : p[1]];
+        }), o.preset, function (v) { o.preset = v; job.presetEdited = true; refresh(); }, chint, busy);
         if (zwarn) cfield.lastChild.style.color = 'var(--warn)';
-        fields.append(cfield);
+        if (primary) box.append(cfield);
+        else fields.append(cfield);
         var hunks = HUNKS[disc] || [['', 'Automatic']];
         if (hunks.length > 1) fields.append(selectField('Hunk size', hunks, o.hunk || hunks[0][0], function (v) { o.hunk = v; job.hunkEdited = true; soft(); }, disc === 'dvd' ? 'Use 2,048 for PSP and MAME arcade DVDs.' : null, busy));
         if (disc === 'raw') fields.append(textField('Unit size (bytes)', o.unit, function (v) { o.unit = v.replace(/[^0-9]/g, ''); soft(); }, { inputmode: 'numeric', disabled: busy }));
@@ -3776,6 +3996,7 @@ function renderResult(job) {
     if (mi >= 0) box.append(el('pre', { class: 'logtext' }, job.log.slice(mi).join('\n')));
   }
   if (job.outputs.length) {
+    if (job.recoveryWarning && job.outputs.some(function (o) { return o.kind === 'opfs' && !o.downloaded; })) box.append(el('div', { class: 'note warn', role: 'alert' }, job.recoveryWarning));
     var outs = el('div', { class: 'outs' });
     job.outputs.forEach(function (out) { outs.append(outputRow(job, out)); });
     if (job.kind === 'create' && job.outputs[0]) {
@@ -4321,10 +4542,12 @@ function resetJob(job) {
   stopVerify(job);
   if (job.restoreName && !job.outEdited) job.opts.out = desiredOutName(job) || job.title;
   job.restoreName = false;
-  if (job.storeId) {
-    Store.removeJob(job.storeId, job.storeSession && job.storeSession !== Store.session ? job.storeSession : undefined);
-    job.storeId = null; job.storeSession = null;
-  } else Store.removeJob(job.id);
+  if (!job.resumeFrom) {
+    if (job.storeId) {
+      Store.removeJob(job.storeId, job.storeSession && job.storeSession !== Store.session ? job.storeSession : undefined);
+      job.storeId = null; job.storeSession = null;
+    } else Store.removeJob(job.id);
+  }
   job.outputs = [];
   job.log = [];
   job.ui.logPre.textContent = '';
@@ -4389,6 +4612,9 @@ function removeJob(job, silent, keepFiles, defer) {
       }
     });
     if (dlWait > 0) {
+      job.outputs.forEach(function (o) {
+        if (o.kind === 'opfs' && o.generation) Store.acknowledge(rmSess, rmId, o);
+      });
       Recovery.forget(rmId, rmSess);
       setTimeout(function () { Store.removeJob(rmId, rmSess); }, dlWait);
     } else Store.removeJob(rmId, rmSess);
@@ -4453,7 +4679,24 @@ async function pump() {
 var STALLED = 'chdman found no data to convert in these files and would never have finished, so it was stopped. Check that the .cue, .gdi or .toc file lists the disc\u2019s tracks.';
 function stalledProgress(t) { return /\bnan% complete/i.test(t); }
 
+async function publishOutputs(job, result) {
+  var ok = !result.flushFailed && await Store.publish(job);
+  if (job.aborted) return false;
+  job.publishing = false;
+  if (ok) Recovery.finished(job);
+  else {
+    job.recoveryWarning = 'This result may not survive a reload. Save it now before leaving the page.';
+    if (job.log) appendLog(job, job.recoveryWarning);
+    toast(job.recoveryWarning, 'err');
+  }
+  return ok;
+}
+
+var lastConversion = null;
 async function runJobNow(job) {
+  var earlier = job.engineRetried && job.phases;
+  var phases = job.phases = { setupAt: performance.now(), workload: 'general', retry: !!job.engineRetried };
+  if (earlier) { phases.retryReason = earlier.retryReason; phases.retryMs = earlier.retryMs; }
   var approval = job.approval;
   job.approval = null;
   job.state = 'running';
@@ -4469,6 +4712,9 @@ async function runJobNow(job) {
     return true;
   }
   job.stalled = false;
+  job.ckptPct = 0;
+  job.recoveryWarning = '';
+  job.publishing = true;
   job.log = job.retryLog || []; // a run again after the engine failed keeps the first run's log
   job.retryLog = null;
   job.outputs = [];
@@ -4499,14 +4745,18 @@ async function runJobNow(job) {
     if (await stopped(Tuning.running.catch(function () {}))) return;
     if (job.state !== 'running') return;
   }
+  var tuneStart = performance.now();
+  phases.workload = job.kind === 'create' ? tuningClass(job) : 'general';
+  Tuning.select(phases.workload);
   // Measure once for substantial compression workloads.
-  if (job.kind === 'create' && job.opts.preset !== 'none' && job.disc !== 'ld' && settings.threads === 'auto' && !Tuning.result && needsCalibration(queuedImageBytes(job))) {
+  if (!job.engineRetried && job.kind === 'create' && job.opts.preset !== 'none' && job.disc !== 'ld' && settings.threads === 'auto' && !Tuning.result && needsCalibration(queuedImageBytes(job))) {
     setProgress(job, null, 'Measuring this device\u2019s speed\u2026');
     if (await stopped(ensureTuned(function (n, rate) {
       if (!job.aborted) setProgress(job, null, 'Measuring this device\u2019s speed\u2026', [plural(n, 'thread') + ': ' + rate.toFixed(1) + ' MB/s']);
     }))) return;
     if (job.state !== 'running') return;
   }
+  phases.tuningMs = performance.now() - tuneStart;
   if (job.subScan && await stopped(job.subScan)) return;
   var runRootDir = outDir, runSegs = settings.storage === 'folder' && runRootDir ? jobOutSegs(job) : [];
   var runDir = runRootDir;
@@ -4517,6 +4767,7 @@ async function runJobNow(job) {
   var runBase = outBase(job); // snapshot folder & output base before prompts and chdman run
   job.runBase = runBase;
   var spec = buildJob(job);
+  if (job.engineRetried && spec.helpers > 0) spec.helpers = spec.helpers > 2 ? Math.floor(spec.helpers / 2) : 0;
   var agreed = approval && approval.root === runRootDir && approval.path === runSegs.join('/') ? approval.names.slice() : [];
   if (settings.storage === 'folder' && runDir && (spec.rename || spec.outMode === 'stream')) {
     var names = folderNames(job, spec, runBase);
@@ -4623,7 +4874,7 @@ async function runJobNow(job) {
       job.outputs.forEach(function (o) { if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; o.segs = runSegs; } });
       if (job.sbi) await addSbi(job, spec, runDir, runBase, agreed);
       if (spec.outMode === 'stream') await autoWriteM3u(job, runRootDir);
-      if (!job.aborted) Recovery.finished(job);
+      if (!job.aborted) await publishOutputs(job, r2);
     } catch (e) {
       job.state = e && e.canceled && !job.storageRefused ? 'canceled' : 'error';
       if (job.storageRefused) job.errorText = 'Repair stopped because storage was unavailable and the memory fallback was declined.';
@@ -4655,6 +4906,7 @@ async function runJobNow(job) {
     : spec.xisoRepack ? Object.assign({ blob: job.files[0].file }, spec.xisoRepack)
     : spec.cdiExtract ? Object.assign({ blob: job.files[0].file }, spec.cdiExtract)
     : null;
+  var fingerprintAt = performance.now(), safeCheckpoint = null, suspect = false;
   var ckptOpt = null, inputsMeta = [], resumeInfo = job.resumeFrom;
   if (canCheckpoint(job, spec)) {
     setProgress(job, null, 'Checking source files for recovery…');
@@ -4678,6 +4930,7 @@ async function runJobNow(job) {
     } catch (e) { appendLog(job, 'Recovery unavailable. Could not fingerprint all inputs.'); }
     if (job.aborted) { job.runBase = ''; Recovery.running(null); job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
   }
+  phases.fingerprintMs = performance.now() - fingerprintAt;
   if (resumeInfo && (!ckptOpt || resumeInfo.argsSig !== ckptOpt.meta.argsSig ||
       JSON.stringify(resumeInfo.inputs) !== JSON.stringify(inputsMeta))) {
     Recovery.resumable.push(resumeInfo);
@@ -4691,13 +4944,36 @@ async function runJobNow(job) {
   job.storeId = storeId;
   job.storeSession = storeSess;
   var runDirPath = resumeInfo ? Store.dirPath(storeId, storeSess) : Store.claim(job.id);
-  var t0 = performance.now(), phaseStart = t0, lastPhase = '', resumeBasePct = 0, workerError = '';
-  var hiddenAt = document.hidden ? performance.now() : 0, hiddenMs = 0;
+  var t0 = performance.now(), lastPhase = '', workerError = '', rates = [], heartbeat = t0;
+  var hiddenAt = document.hidden ? t0 : 0, hiddenMs = 0, binary = false;
+  phases.setupMs = t0 - phases.setupAt;
+  delete phases.setupAt;
   function onRunVis() {
-    if (document.hidden) { if (!hiddenAt) hiddenAt = performance.now(); }
-    else if (hiddenAt) { hiddenMs += performance.now() - hiddenAt; hiddenAt = 0; }
-    if (job.run && job.run.postVisibility) job.run.postVisibility(document.hidden);
+    rates = [];
+    heartbeat = performance.now();
+    if (document.hidden) { if (!hiddenAt) hiddenAt = heartbeat; }
+    else if (hiddenAt) { hiddenMs += heartbeat - hiddenAt; hiddenAt = 0; }
   }
+  function progress(phase, pct, ratio) {
+    var now = heartbeat = performance.now();
+    if (phase !== lastPhase || (rates.length && pct < rates[rates.length - 1].pct)) rates = [];
+    lastPhase = phase;
+    if (!document.hidden) rates.push({ at: now, pct: pct });
+    while (rates.length > 48 || (rates.length > 2 && now - rates[0].at > 8000)) rates.shift();
+    var bits = [], first = rates[0];
+    if (ratio) bits.push(ratio + '% of the original');
+    if (first && pct < 100 && pct > first.pct && now - first.at >= 1500) {
+      bits.push(fmtDur((now - first.at) * (100 - pct) / (pct - first.pct) / 1000) + ' left');
+    }
+    setProgress(job, pct, phase + ' ' + pct.toFixed(1) + '%', bits);
+    if (job === current) document.title = Math.floor(pct) + '% · ' + job.title + ' · Discpress';
+  }
+  var monitor = spec.helpers ? null : setInterval(function () {
+    if (!document.hidden && performance.now() - heartbeat >= 30000 && job.state === 'running') {
+      setProgress(job, null, 'No update for 30 seconds. You can wait or cancel and retry.');
+      heartbeat = performance.now();
+    }
+  }, 5000);
   document.addEventListener('visibilitychange', onRunVis);
   job.xisoMeta = null;
   var verifyRedump = [];
@@ -4706,6 +4982,7 @@ async function runJobNow(job) {
     jobId: storeId, dirPath: runDirPath, args: spec.args, inputs: spec.inputs, writable: spec.writable,
     slots: spec.slots, helpers: spec.helpers, outMode: spec.outMode, outDir: runDir, agreed: agreed,
     ckpt: ckptOpt, resume: !!resumeInfo,
+    outputBudget: memoryNeed(Object.assign({}, spec, { outMode: 'mem' })),
     // tests: 'one' or 'all' helpers fail on the first run, 'always' (all) on every run
     debugFail: DEBUG.failHelpers === 'always' ? 'all' : job.engineRetried ? null : DEBUG.failHelpers,
     onLine: function (s, t) {
@@ -4716,32 +4993,26 @@ async function runJobNow(job) {
       if (fm) setProgress(job, 100, 'Finishing…', [fm[1] + '% of the original']);
     },
     onBinProgress: function (m) {
-      if (!customWorker) return;
       var pct = Math.max(0, Math.min(100, m.done || 0));
-      var phase = spec.xisoRepack ? 'Repacking XISO' : spec.cdiExtract ? 'Extracting .cdi' : 'Compressing';
-      var curHidden = hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0);
-      var el2 = Math.max(0.1, (performance.now() - phaseStart - curHidden) / 1000);
-      var eta = pct > 2 ? el2 * (100 - pct) / pct : NaN;
-      var bits = [];
-      if (m.ratio > 0 && !spec.cdiExtract) bits.push(m.ratio.toFixed(1) + '% of the original');
-      if (isFinite(eta)) bits.push(fmtDur(eta) + ' left');
-      setProgress(job, pct, phase + ' ' + pct.toFixed(1) + '%', bits);
-      if (job === current) document.title = Math.floor(pct) + '% · ' + job.title + ' · Discpress';
+      binary = true;
+      if (!customWorker && m.phase === 5) { setProgress(job, 100, 'Finishing…'); return; }
+      var phase = spec.xisoRepack ? 'Repacking XISO' : spec.cdiExtract ? 'Extracting .cdi' :
+        !customWorker && m.phase === 2 ? 'Examining parent' : 'Compressing';
+      progress(phase, pct, m.ratio > 0 && !spec.cdiExtract ? m.ratio.toFixed(1) : '');
     },
     onCkpt: function (m) {
       job.ckptPct = m.pct;
-      Recovery.checkpoint({
+      safeCheckpoint = {
         jobId: storeId, session: storeSess, title: job.title, outName: runBase + '.chd',
         pct: m.pct, nextHunk: m.nextHunk, hunkCount: m.hunkCount, inputs: inputsMeta || [],
         argsSig: ckptOpt && ckptOpt.meta ? ckptOpt.meta.argsSig : '', ts: Date.now()
-      }, storeSess);
+      };
+      Recovery.checkpoint(safeCheckpoint, storeSess);
     },
     onResumed: function (m) {
       job.resumedAt = m.pct;
-      resumeBasePct = m.pct;
-      phaseStart = performance.now();
-      hiddenMs = 0;
-      hiddenAt = document.hidden ? phaseStart : 0;
+      safeCheckpoint = resumeInfo;
+      rates = [];
       appendLog(job, 'Resumed from checkpoint at ' + m.pct.toFixed(1) + '% (hunk ' + m.nextHunk + ' of ' + m.hunkCount + ').');
       setProgress(job, m.pct, 'Resuming ' + m.pct.toFixed(1) + '%');
     },
@@ -4749,25 +5020,15 @@ async function runJobNow(job) {
       if (stalledProgress(t)) { if (!job.stalled) { job.stalled = true; job.run.cancel(); } return; }
       var m = /^\s*([A-Za-z][A-Za-z ]*?),\s*([\d.]+)% complete(?:.*ratio=([\d.]+)%)?/.exec(t);
       if (!m) return;
-      var phase = m[1], pct = parseFloat(m[2]);
-      if (phase !== lastPhase) {
-        lastPhase = phase; phaseStart = performance.now(); hiddenMs = 0; hiddenAt = document.hidden ? phaseStart : 0;
-        if (!/^Compressing/i.test(phase)) resumeBasePct = 0;
-      }
-      var curHidden = hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0);
-      var el2 = Math.max(0.1, (performance.now() - phaseStart - curHidden) / 1000);
-      var deltaPct = pct - resumeBasePct;
-      var eta = deltaPct > 1.5 ? el2 * (100 - pct) / deltaPct : NaN;
-      var bits = [];
-      if (m[3]) bits.push(m[3] + '% of the original');
-      if (isFinite(eta)) bits.push(fmtDur(eta) + ' left');
-      setProgress(job, pct, phase + ' ' + pct.toFixed(1) + '%', bits);
-      if (job === current) document.title = Math.floor(pct) + '% · ' + job.title + ' · Discpress';
+      if (!binary || !/^(Compressing|Examining parent)$/i.test(m[1])) progress(m[1], parseFloat(m[2]), m[3]);
     },
     onNotice: function (m) {
       if (m.level !== 'debug') appendLog(job, m.message);
       if (m.level === 'error') { toast(m.message, 'err'); workerError = workerError || m.message; }
-      if (/^A helper thread stopped/.test(m.message)) job.helperStopped = true;
+      if (/^A helper thread stopped/.test(m.message)) {
+        job.helperStopped = true;
+        if (!/no result after a second deadline/.test(m.message)) suspect = true;
+      }
     },
     onScan: function (f) { setProgress(job, null, 'Reading the ECM image\u2026 ' + Math.floor(f * 100) + '%'); },
     onStorage: storageGuard(spec.outMode, memoryNeed(Object.assign({}, spec, { outMode: 'mem' })))
@@ -4776,6 +5037,18 @@ async function runJobNow(job) {
   try {
     var res = await job.run.promise;
     job.elapsed = performance.now() - t0;
+    phases.hiddenMs = hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0);
+    phases.identQueueMs = job.selectionMs;
+    phases.identMs = job.identMs;
+    phases.worker = res.metrics;
+    phases.heapBytes = res.memBytes;
+    phases.warmBytes = Engine.pooledBytes();
+    phases.storage = job.storage;
+    phases.helpers = spec.helpers;
+    phases.cap = Tuning.cap;
+    phases.selection = settings.threads !== 'auto' ? 'manual' : Tuning.result ? 'measured' : 'provisional';
+    phases.helperReplay = !!job.helperStopped;
+    lastConversion = phases;
     if (res.error) appendLog(job, res.error);
     if (res.code === 0) {
       if (job.kind === 'chd' && job.action === 'verify') {
@@ -4806,8 +5079,9 @@ async function runJobNow(job) {
       if (spec.outMode === 'stream' && runRootDir) await autoWriteM3u(job, runRootDir);
       // done (a reload from now on loses nothing that ran: the results are recorded instead)
       Recovery.running(null);
-      Recovery.finished(job);
-      if (ckptOpt) await Store.clearCheckpoint(storeId, storeSess);
+      var published = await publishOutputs(job, res);
+      if (job.aborted || jobs.indexOf(job) < 0) return;
+      if (published && ckptOpt) await Store.clearCheckpoint(storeId, storeSess);
       if (job.kind === 'create' || job.action === 'repair') await verifyNewOutput(job);
       // During multi-job batches, prune finished zip OPFS staging if free space gets tight (< 2 GiB)
       if (queue.length > 0 && job.files.some(function (f) { return f.file && f.file.unzipDir; })) {
@@ -4823,7 +5097,7 @@ async function runJobNow(job) {
     } else {
       Recovery.running(null);
       job.state = 'error';
-      if (res.readFail) { job.errorText = readFailHint(res.error); Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined); refreshJob(job, true); return; }
+      if (res.readFail) { job.resumeFrom = null; job.errorText = readFailHint(res.error); Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined); refreshJob(job, true); return; }
       // (a helper that stopped, whose work the others did, isn't why)
       var errs = job.log.filter(function (l) { return /error|failed|invalid|unsupported|missing|not /i.test(l) && !/^\$ |^A helper thread stopped/.test(l); });
       job.errorText = (errs.slice(-3).join('\n') || res.error || 'chdman exited with code ' + res.code) + (job.action === 'verify' ? '' : '');
@@ -4831,7 +5105,13 @@ async function runJobNow(job) {
       // the worker's own report (a damaged compressed ISO, an unreadable input, full storage) explains chdman's error best
       if (workerError && job.errorText.indexOf(workerError) < 0) job.errorText = workerError + '\n' + job.errorText;
       if (job.kind === 'chd' && job.action === 'verify') job.errorText = 'Verification failed. ' + job.errorText;
-      Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined);
+      if (res.prefixKept && safeCheckpoint) {
+        job.resumeFrom = safeCheckpoint;
+        job.errorText += ' The previous checkpoint is still available. Free some space before retrying.';
+      } else {
+        job.resumeFrom = null;
+        if (!engineFailure(job.errorText)) Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined);
+      }
     }
   } catch (e) {
     Recovery.running(null);
@@ -4839,21 +5119,30 @@ async function runJobNow(job) {
     else if (e.canceled && job.storageRefused) { job.state = 'error'; job.errorText = 'The browser\u2019s storage wasn\u2019t available for this job, so it stopped rather than keep its results in memory. Try again in a moment.'; }
     else if (e.canceled) { job.state = 'canceled'; }
     else { job.state = 'error'; job.errorText = readFailHint(e.message); appendLog(job, e.message); }
-    Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined);
+    // Only a missed deadline leaves the coordinator's last flushed prefix trusted.
+    if (!e.canceled && !suspect && safeCheckpoint && /^Multi-core compression failed \(no result/.test(e.message)) {
+      job.resumeFrom = safeCheckpoint;
+    } else {
+      safeCheckpoint = job.resumeFrom = null;
+      if (!engineFailure(job.errorText)) Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined);
+    }
   } finally {
+    clearInterval(monitor);
     job.runBase = '';
     document.removeEventListener('visibilitychange', onRunVis);
   }
   if (job.state === 'error' && engineFailure(job.errorText)) {
-    // the browser's WebAssembly engine failed, not the conversion: once, run it again from the start
-    // (the same CHD when it works); a second failure says what to do about the browser
+    // Retry once at reduced concurrency. An engine trap always starts fresh.
     if (!job.engineRetried && !job.aborted && jobs.indexOf(job) >= 0) {
       job.engineRetried = true;
+      phases.retryReason = job.resumeFrom ? 'helper deadline, checkpoint' : 'engine failure, restart';
+      phases.retryMs = performance.now() - t0;
       appendLog(job, 'The browser\u2019s WebAssembly engine failed (' + job.errorText.split('\n')[0] + '). Converting again\u2026');
       job.retryLog = job.log.slice();
-      if (await stopped(Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined))) return;
+      if (!job.resumeFrom && await stopped(Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined))) return;
       if (!job.aborted && jobs.indexOf(job) >= 0) return runJobNow(job);
     }
+    if (!job.resumeFrom) Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined);
     job.errorText += '\n' + ENGINE_HINT;
   }
   job.engineRetried = false;
@@ -4871,9 +5160,20 @@ function memoryNeed(spec) {
   (spec.writable || []).forEach(function (w) { n += w.blob.size; });
   return n;
 }
+// Reserve the coordinator, codec heaps, reorder buffers and recovery log.
+function memoryReserve(helpers, bytes, mode) {
+  var held = (jobs || []).reduce(function (sum, job) {
+    return sum + (job.outputs || []).reduce(function (n, o) { return n + (o.kind === 'blob' && !o.input ? o.size : 0); }, 0);
+  }, 0);
+  return held + ((64 + 24 * helpers + Math.min(16, 2 * helpers) + (mode === 'stream' ? 64 : 0)) * 1048576) +
+    Math.ceil(bytes / 2048) * 32;
+}
 function memoryLimit() { return DEBUG.memMax || (isMobile ? 1 : 2) * 1073741824; }
 function confirmMemory(bytes) {
-  if (!(bytes > memoryLimit())) return true;
+  if (!bytes) return true;
+  bytes += memoryReserve(threadCount(), bytes, 'mem');
+  if (bytes + Engine.pooledBytes() > memoryLimit()) Engine.reapPools();
+  if (bytes <= memoryLimit()) return true;
   return confirm('This browser keeps results in memory here, and this one could take about ' + fmtBytes(bytes) +
     ': more than the page may be able to hold. If the browser closes the page, the work is lost.\n\n' +
     keepResultsAdvice() + '\n\nConvert anyway?');
@@ -4885,8 +5185,11 @@ function confirmMemory(bytes) {
 // during which a helper failed. job.verify: {state: 'running' | 'ok' | 'failed', pct, text}
 async function verifyNewOutput(job) {
   if (!settings.verifyAfter && !job.helperStopped && !job.engineRetried) return;
+  if (!job.outputs.some(function (o) { return /\.chd$/i.test(o.name); })) return;
   job.verifyWhy = settings.verifyAfter ? '' : 'A helper thread failed during the conversion, so the CHD was checked.';
+  var start = performance.now();
   await verifyResult(job);
+  if (job.phases) job.phases.verifyMs = performance.now() - start;
 }
 function verificationGap(lines) {
   if (lines.some(function (l) { return /Raw SHA1 verification successful/i.test(l); })) return '';
@@ -5639,6 +5942,11 @@ function saveButton(outs, onclick, many) {
     busy ? 'Saving\u2026' : many ? (share ? 'Save all ' + outs.length + ' to Files' : 'Download all ' + outs.length) : (share ? 'Save to Files' : 'Download'));
 }
 async function saveOutput(job, out) {
+  var start = performance.now();
+  try { return await saveOne(job, out); }
+  finally { if (job.phases && out.downloaded) job.phases.exportMs = performance.now() - start; }
+}
+async function saveOne(job, out) {
   if (!viaShare([out])) return downloadOutput(job, out);
   var f;
   try { f = await outputFile(job, out); }
@@ -5819,7 +6127,10 @@ function estimateJobOut(job) {
 function estimateJobSec(job) {
   var sz = job.kind === 'create' ? jobImageBytes(job) : (job.info && job.info.logical) || 0;
   if (!sz) return 0;
-  var baseRate = (Tuning.result && Tuning.result.rate) ? Tuning.result.rate : Math.max(8, threadCount() * 14);
+  var sample = Tuning.result;
+  if (!sample || sample.workload !== tuningClass(job) || sample.threads !== threadCount()) return 0;
+  if (sample.workload !== 'general') return sz / (1048576 * sample.rate);
+  var baseRate = sample.rate;
   var p = job.opts.preset || 'default';
   var mult = job.kind === 'chd' ? 3.0 : p === 'none' ? 6.0 : (p === 'fast' || p === 'zstd' || p === 'mister') ? 2.2 : p === 'plan' ? 1.5 : p === 'ultra' ? 0.55 : 1.0;
   return sz / (1048576 * baseRate * mult);
@@ -6203,6 +6514,7 @@ async function cliRun() {
     var ci = args.indexOf('-c');
     if (ci < 0) ci = args.indexOf('--compression');
     var comp = ci >= 0 ? args[ci + 1] : '';
+    if (!Tuning.running) Tuning.select('general');
     if (Tuning.running || (isCreate && comp !== 'none' && needsCalibration(inputs.reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0)))) {
       ptext.textContent = 'Measuring this device\u2019s speed\u2026';
       await Promise.race([(Tuning.running ? Tuning.running.catch(function () {}) : ensureTuned()), cliAborted]);
@@ -6240,6 +6552,10 @@ async function cliRun() {
     con.scrollTop = con.scrollHeight;
     prog.hidden = true;
     cjob.outputs = r.code === 0 ? (r.outputs || []) : [];
+    if (cjob.outputs.some(function (o) { return o.kind === 'opfs'; })) {
+      cjob.title = 'Advanced conversion';
+      if (!await publishOutputs(cjob, r)) con.textContent += cjob.recoveryWarning + '\n';
+    }
     cjob.outputs.forEach(function (o) {
       if (o.kind === 'disk') { outs.append(outputRow({ folderName: runDir && runDir.name }, o)); return; }
       outs.append(el('div', { class: 'out' }, el('div', { class: 'nm' }, o.name, el('small', null, fmtBytes(o.size))),
@@ -6532,6 +6848,9 @@ function fillDiag() {
     'speed test: ' + (Tuning.result ? Tuning.result.steps.map(function (x) { return x[0] + ' → ' + x[1] + ' MB/s'; }).join(', ') + ' (' + new Date(Tuning.result.date).toISOString().slice(0, 10) + ')' : 'not run yet'),
     'agent: ' + navigator.userAgent
   ];
+  if (lastConversion) lines.push('Last conversion (local counters) ' + JSON.stringify(lastConversion, function (_, v) {
+    return typeof v === 'number' ? Math.round(v) : v;
+  }));
   out.textContent = lines.join('\n');
 }
 
@@ -6753,8 +7072,8 @@ function init() {
     if (current || cli.run) { info.textContent = 'Wait for the running job to finish first.'; return; }
     b.disabled = true;
     try {
-      await Tuning.measure(function (n, rate) { info.textContent = plural(n, 'thread') + ': ' + rate.toFixed(1) + ' MB/s'; });
-      info.textContent = '';
+      var result = await Tuning.measure(function (n, rate) { info.textContent = plural(n, 'thread') + ': ' + rate.toFixed(1) + ' MB/s'; });
+      info.textContent = result.skewed ? 'Measurement interrupted. Keep the page visible and try again.' : '';
     } catch (e) { info.textContent = 'Measuring failed: ' + e.message; }
     b.disabled = false;
     fillDiag();

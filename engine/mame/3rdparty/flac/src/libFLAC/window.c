@@ -35,6 +35,7 @@
 #endif
 
 #include <math.h>
+#include <string.h>
 #include "share/compat.h"
 #include "FLAC/assert.h"
 #include "FLAC/format.h"
@@ -208,6 +209,17 @@ void FLAC__window_tukey(FLAC__real *window, const FLAC__int32 L, const FLAC__rea
 		 * Default to 0.5 */
 		FLAC__window_tukey(window, L, 0.5f);
 	else {
+#ifdef __EMSCRIPTEN__
+		/* Discpress: each single-threaded wasm instance builds this same
+		 * window twice per DVD hunk. Reuse only exact (length, p) matches,
+		 * preserving the original cosf results and all per-stream resets. */
+		static FLAC__real cached[2048], cached_p;
+		static FLAC__int32 cached_length;
+		if (L > 0 && L == cached_length && p == cached_p) {
+			memcpy(window, cached, L * sizeof(*cached));
+			return;
+		}
+#endif
 		const FLAC__int32 Np = (FLAC__int32)(p / 2.0f * L) - 1;
 		FLAC__int32 n;
 		/* start with rectangle... */
@@ -219,6 +231,13 @@ void FLAC__window_tukey(FLAC__real *window, const FLAC__int32 L, const FLAC__rea
 				window[L-Np-1+n] = (FLAC__real)(0.5f - 0.5f * discpress_cosf(M_PI * (n+Np) / Np));
 			}
 		}
+#ifdef __EMSCRIPTEN__
+		if (L > 0 && L <= 2048) {
+			memcpy(cached, window, L * sizeof(*cached));
+			cached_p = p;
+			cached_length = L;
+		}
+#endif
 	}
 }
 

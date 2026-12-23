@@ -254,3 +254,69 @@ test('recovery availability follows the chosen storage before a run', async ({ a
   await expect(mode).toContainText('after the first checkpoint');
   await page.click('#settingsClose');
 });
+
+
+test('OPFS results survive loss of all localStorage session writes', async ({ app, page }) => {
+  await app.open({ settings: { threads: 4 } });
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'chdman-web-sessions') throw new DOMException('quota', 'QuotaExceededError');
+      return set.call(this, key, value);
+    };
+  });
+  await app.add(['agent.iso']);
+  const card = app.jobs().first();
+  await app.settled(card);
+  await app.run(card);
+  expect(await page.evaluate(() => localStorage.getItem('chdman-web-sessions'))).toBeNull();
+  await page.reload();
+  const row = page.locator('#earlier .out');
+  await expect(row).toHaveCount(1);
+  const [dl] = await Promise.all([page.waitForEvent('download'), row.locator('button', { hasText: 'Download' }).click()]);
+  const file = test.info().outputPath('recovered.chd');
+  await dl.saveAs(file);
+  if (nativeChdman() && sameVersion()) expect(sha1File(file)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+  await page.reload();
+  await expect(page.locator('#chipEngine')).toContainText(/ready/i);
+  await expect(row).toHaveCount(0);
+});
+
+for (const fault of ['completion metadata', 'final flush']) {
+  test(`failed ${fault} keeps the last checkpoint and prompts to save`, async ({ app, page }) => {
+    await app.open({ settings: { threads: 2 }, debug: { ckptStride: 256 } });
+    await page.evaluate(fault => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (m, ...rest) {
+        if (m.type === 'record-result') {
+          m.record.outputs[0].size++;
+          window.fault = 'completion metadata';
+        }
+        if (fault === 'final flush' && m.type === 'run') {
+          // Simulate the coordinator reporting a failed flush after the last
+          // checkpoint. The page must not try to publish a success marker.
+          const receive = this.onmessage;
+          this.onmessage = function (event) {
+            if (event.data.type === 'done') {
+              event.data.flushFailed = true;
+              window.fault = 'final flush';
+            }
+            return receive.call(this, event);
+          };
+        }
+        return post.call(this, m, ...rest);
+      };
+    }, fault);
+    await app.add(['agent.iso']);
+    const card = app.jobs().first();
+    await app.settled(card);
+    await app.run(card);
+    expect(await page.evaluate(() => window.fault)).toBe(fault);
+    await expect(card.locator('.result')).toContainText('Save it now');
+    await expect(card.locator('.result .out button').first()).toBeVisible();
+    await page.evaluate(() => localStorage.removeItem('chdman-web-sessions'));
+    await page.reload();
+    await expect(page.locator('#earlier .resume-item')).toBeVisible();
+    await expect(page.locator('#earlier .out:not(.resume-item)')).toHaveCount(0);
+  });
+}

@@ -27,6 +27,12 @@
 #include <new>
 #include <type_traits>
 
+#ifdef DISCPRESS_CODEC_PROFILE
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#endif
+
 
 namespace {
 
@@ -408,7 +414,7 @@ public:
 		m_base_compressor.set_limit((m_limit > header_bytes) ? (m_limit - header_bytes) : 1);
 		uint32_t complen = m_base_compressor.compress(prep.base_data.data(), frames * cdrom_file::MAX_SECTOR_DATA, &dest[header_bytes]);
 		if (complen >= srclen)
-			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+			return UINT32_MAX;
 
 		// write compressed length
 		if (complen_bytes > 2)
@@ -420,7 +426,7 @@ public:
 		// up to frames * 96 bytes past it. A result that doesn't fit reaches the limit, so it never wins)
 		uint32_t const limit = std::min(m_limit, hunkbytes());
 		if (header_bytes + complen >= limit)
-			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+			return UINT32_MAX;
 		uint32_t const sub_limit = limit - header_bytes - complen;
 		uint32_t const sub_srclen = frames * cdrom_file::MAX_SUBCODE_DATA;
 		if constexpr (std::is_same_v<SubcodeCompressor, chd_zlib_compressor>)
@@ -429,25 +435,19 @@ public:
 			{
 				prep.subcode_zlib_tried = true;
 				prep.subcode_zlib.resize(sub_srclen);
-				try
-				{
-					m_subcode_compressor.set_limit(sub_srclen);
-					prep.subcode_zlib_len = m_subcode_compressor.compress(prep.subcode_data.data(), sub_srclen, prep.subcode_zlib.data());
-				}
-				catch (...)
-				{
-					prep.subcode_zlib_len = UINT32_MAX;
-				}
+				m_subcode_compressor.set_limit(sub_srclen);
+				prep.subcode_zlib_len = m_subcode_compressor.compress(prep.subcode_data.data(), sub_srclen, prep.subcode_zlib.data());
 			}
-			if (prep.subcode_zlib_len == UINT32_MAX || prep.subcode_zlib_len >= sub_limit)
-				throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+			if (prep.subcode_zlib_len >= sub_limit)
+				return UINT32_MAX;
 			memcpy(&dest[header_bytes + complen], prep.subcode_zlib.data(), prep.subcode_zlib_len);
 			return header_bytes + complen + prep.subcode_zlib_len;
 		}
 		else
 		{
 			m_subcode_compressor.set_limit(sub_limit);
-			return header_bytes + complen + m_subcode_compressor.compress(prep.subcode_data.data(), sub_srclen, &dest[header_bytes + complen]);
+			uint32_t const sub = m_subcode_compressor.compress(prep.subcode_data.data(), sub_srclen, &dest[header_bytes + complen]);
+			return sub >= sub_limit ? UINT32_MAX : header_bytes + complen + sub;
 		}
 	}
 
@@ -802,7 +802,7 @@ chd_compressor_group::~chd_compressor_group()
 //  compression for this hunk
 //-------------------------------------------------
 
-int8_t chd_compressor_group::find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen, uint32_t codecs)
+int8_t chd_compressor_group::find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen, uint32_t codecs, bool copy_stored)
 {
 	// determine best compression technique
 	complen = m_hunkbytes;
@@ -877,6 +877,23 @@ int8_t chd_compressor_group::find_best_compressor(const uint8_t *src, uint8_t *c
 		if (codecnum != m_last_best)
 			order[count++] = codecnum;
 
+#ifdef DISCPRESS_CODEC_PROFILE
+	// Diagnostic native build only. Sample one attempt per 64 per slot.
+	struct slot_stats
+	{
+		std::atomic<uint64_t> attempts{}, capacity{}, wins{}, errors{}, samples{}, nanos{};
+		~slot_stats()
+		{
+			if (attempts)
+				std::fprintf(stderr, "slot %d attempts %llu capacity %llu wins %llu exceptions %llu samples %llu ns %llu\n",
+					slot, (unsigned long long)attempts.load(), (unsigned long long)capacity.load(),
+					(unsigned long long)wins.load(), (unsigned long long)errors.load(),
+					(unsigned long long)samples.load(), (unsigned long long)nanos.load());
+		}
+		int slot;
+	};
+	static slot_stats stats[4] = { { .slot = 0 }, { .slot = 1 }, { .slot = 2 }, { .slot = 3 } };
+#endif
 	auto try_slot = [&](int codecnum)
 	{
 		try
@@ -884,7 +901,23 @@ int8_t chd_compressor_group::find_best_compressor(const uint8_t *src, uint8_t *c
 			bool const precedes = (compression >= 0) && (codecnum < compression);
 			m_compressor[codecnum]->set_limit(precedes ? complen + 1 : complen);
 
+#ifdef DISCPRESS_CODEC_PROFILE
+			auto &stat = stats[codecnum];
+			bool const sample = (stat.attempts.fetch_add(1) % 64 == 0);
+			auto const start = sample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+#endif
 			uint32_t compbytes = m_compressor[codecnum]->compress_prepared(m_cd_prep, src, m_hunkbytes, &m_compress_test[0]);
+#ifdef DISCPRESS_CODEC_PROFILE
+			if (sample)
+			{
+				stat.nanos += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+				stat.samples++;
+			}
+			if (compbytes == UINT32_MAX)
+				stat.capacity++;
+#endif
+			if (compbytes == UINT32_MAX)
+				return;
 #if CHDCODEC_VERIFY_COMPRESSION
 			try
 			{
@@ -916,8 +949,14 @@ printf("   codec%d=%d bytes            \n", codecnum, compbytes);
 				memcpy(compressed, &m_compress_test[0], compbytes);
 			}
 		}
-		catch (...)
+		catch (std::error_condition const &err)
 		{
+#ifdef DISCPRESS_CODEC_PROFILE
+			stats[codecnum].errors++;
+#endif
+			// AVHU uses compression errors to decline individual frames.
+			if (m_codec_types[codecnum] != CHD_CODEC_AVHUFF || err != chd_file::error::COMPRESSION_ERROR)
+				throw;
 		}
 	};
 
@@ -934,8 +973,12 @@ printf("   codec%d=%d bytes            \n", codecnum, compbytes);
 				try_slot(slot);
 	}
 
+#ifdef DISCPRESS_CODEC_PROFILE
+	if (compression >= 0)
+		stats[compression].wins++;
+#endif
 	// if the best is none, copy it over
-	if (compression == -1)
+	if (compression == -1 && copy_stored)
 		memcpy(compressed, src, m_hunkbytes);
 	m_last_best = compression;
 	return compression;
@@ -1109,7 +1152,7 @@ uint32_t chd_zlib_compressor::compress(const uint8_t *src, uint32_t srclen, uint
 		uint32_t const destlen = std::min(srclen, m_limit);
 		size_t const complen = (destlen > 1) ? libdeflate_deflate_compress(m_libdeflate, src, srclen, dest, destlen - 1) : 0;
 		if (!complen)
-			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+			return UINT32_MAX;
 		return uint32_t(complen);
 	}
 
@@ -1128,8 +1171,10 @@ uint32_t chd_zlib_compressor::compress(const uint8_t *src, uint32_t srclen, uint
 	// do it
 	zerr = deflate(&m_deflater, Z_FINISH);
 
-	// if we ended up with more data than we started with, return an error
-	if (zerr != Z_STREAM_END || m_deflater.total_out >= destlen)
+	// Full output buffers are expected for incompressible input.
+	if (zerr == Z_OK || zerr == Z_BUF_ERROR || (zerr == Z_STREAM_END && m_deflater.total_out >= destlen))
+		return UINT32_MAX;
+	if (zerr != Z_STREAM_END)
 		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
 
 	// otherwise, return the length
@@ -1256,9 +1301,9 @@ uint32_t chd_zstd_compressor::compress(const uint8_t *src, uint32_t srclen, uint
 			break;
 	}
 
-	// if we ended up with more data than we started with, return an error
+	// Full output buffers are expected for incompressible input.
 	if (output.pos == output.size)
-		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+		return UINT32_MAX;
 
 	// otherwise, return the length
 	return output.pos;
@@ -1471,6 +1516,8 @@ uint32_t chd_lzma_compressor::compress(const uint8_t *src, uint32_t srclen, uint
 	// run it (Discpress: reuse persistent m_encoder; stop early once output reaches m_limit)
 	SizeT complen = std::min<SizeT>(srclen, SizeT(m_limit) - 1);
 	SRes res = LzmaEnc_MemEncode(m_encoder, dest, &complen, src, srclen, 0, nullptr, &m_allocator, &m_allocator);
+	if (res == SZ_ERROR_OUTPUT_EOF)
+		return UINT32_MAX;
 	if (res != SZ_OK)
 		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
 	return complen;
@@ -1602,7 +1649,10 @@ chd_huffman_compressor::chd_huffman_compressor(chd_file &chd, uint32_t hunkbytes
 uint32_t chd_huffman_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
 {
 	uint32_t complen;
-	if (m_encoder.encode(src, srclen, dest, std::min(srclen, m_limit - 1), complen) != HUFFERR_NONE) // Discpress: limit
+	auto const err = m_encoder.encode(src, srclen, dest, std::min(srclen, m_limit - 1), complen);
+	if (err == HUFFERR_OUTPUT_BUFFER_TOO_SMALL)
+		return UINT32_MAX;
+	if (err != HUFFERR_NONE)
 		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
 	return complen;
 }
@@ -1696,12 +1746,12 @@ uint32_t chd_flac_compressor::compress(const uint8_t *src, uint32_t srclen, uint
 		complen_le = UINT32_MAX;
 	}
 	if ((complen_be == UINT32_MAX) && (complen_le == UINT32_MAX))
-		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+		return UINT32_MAX;
 
 	// pick the best one and add a byte (Discpress: the caller can't use complen + 1 >= limit either)
 	uint32_t complen = std::min(complen_le, complen_be);
 	if (complen + 1 >= hunkbytes() || complen + 1 >= m_limit)
-		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+		return UINT32_MAX;
 
 	// if big-endian was better, use it (Discpress: copied, not encoded a third time)
 	dest[0] = 'L';
@@ -1866,20 +1916,22 @@ uint32_t chd_cd_flac_compressor::compress(const uint8_t *src, uint32_t srclen, u
 
 	// finish up
 	uint32_t complen = m_encoder.finish();
-	if (!encoded || complen >= std::min(m_limit, hunkbytes()))
+	if (!encoded && !m_encoder.gave_up())
 		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+	if (!encoded || complen >= std::min(m_limit, hunkbytes()))
+		return UINT32_MAX;
 
 	// deflate the subcode data
 	if (m_libdeflate)
 	{
 		uint32_t const limit = std::min(m_limit, srclen);
 		if (complen >= limit)
-			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+			return UINT32_MAX;
 		size_t const sublen = (limit - complen > 1)
 			? libdeflate_deflate_compress(m_libdeflate, &m_buffer[frames * cdrom_file::MAX_SECTOR_DATA], frames * cdrom_file::MAX_SUBCODE_DATA, &dest[complen], limit - complen - 1)
 			: 0;
 		if (!sublen)
-			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+			return UINT32_MAX;
 		return complen + uint32_t(sublen);
 	}
 	m_deflater.next_in = const_cast<Bytef *>(&m_buffer[frames * cdrom_file::MAX_SECTOR_DATA]);
@@ -1895,9 +1947,11 @@ uint32_t chd_cd_flac_compressor::compress(const uint8_t *src, uint32_t srclen, u
 	// do it
 	zerr = deflate(&m_deflater, Z_FINISH);
 
-	// if we ended up with more data than we started with, return an error
+	// Full output buffers are expected for incompressible input.
 	complen += m_deflater.total_out;
-	if (zerr != Z_STREAM_END || complen >= srclen)
+	if (zerr == Z_OK || zerr == Z_BUF_ERROR || (zerr == Z_STREAM_END && complen >= srclen))
+		return UINT32_MAX;
+	if (zerr != Z_STREAM_END)
 		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
 	return complen;
 }

@@ -1217,6 +1217,9 @@ async function makeBacking(msg) {
       dir = await navigator.storage.getDirectory();
       var path = msg.dirPath || ['chdman-work', msg.jobId];
       for (var pi = 0; pi < path.length; pi++) dir = await dir.getDirectoryHandle(path[pi], { create: true });
+      if (!msg.resume) {
+        try { await dir.removeEntry('result.v1'); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
+      }
       for (var i = 0; i < msg.slots; i++) {
         var name = 'slot' + i;
         var fh = await dir.getFileHandle(name, { create: true });
@@ -1265,7 +1268,7 @@ async function makeBacking(msg) {
       }
       return null;
     },
-    finalize: async function (keep) {
+    finalize: async function (keep, preservePrefix) {
       var outputs = [];
       registry.forEach(function (st) {
         if (st instanceof CrcStore) {
@@ -1287,16 +1290,19 @@ async function makeBacking(msg) {
         if (st.deleted || !keep) return;
         if (st instanceof OpfsStore) {
           // (the backing's flush, run before, reported a failed write; this one only makes it durable)
-          try { st.flush(); st.h.flush(); } catch (e) { postMessage({ type: 'notice', level: 'info', message: 'Storage: ' + st.name + ' could not be flushed (' + (e && e.name || e) + ').' }); }
+          try { st.flush(); st.h.flush(); } catch (e) { backing.flushFailed = true; postMessage({ type: 'notice', level: 'info', message: 'Storage: ' + st.name + ' could not be flushed (' + (e && e.name || e) + ').' }); }
           outputs.push({ name: st.name, size: st.sizeV, header: header, kind: 'opfs', slot: st.slot.name });
         } else {
           outputs.push({ name: st.name, size: st.sizeV, header: header, kind: 'blob', blob: st.toBlob() });
           st.chunks = [];
         }
       });
-      slots.forEach(function (s) { try { s.handle.close(); } catch (e) { /* ignore */ } });
+      slots.forEach(function (s) {
+        try { s.handle.close(); } catch (e) { if (keep && s.used) backing.flushFailed = true; }
+      });
       for (var i = 0; i < slots.length; i++) {
         var s = slots[i];
+        if (preservePrefix && i === 0) continue;
         if (!keep || !s.used || (s.store && s.store.deleted)) {
           try { await dir.removeEntry(s.name); } catch (e) { /* ignore */ }
         }
@@ -1332,6 +1338,7 @@ async function stageTarget(msg, name, stages) {
     var dir = await navigator.storage.getDirectory();
     var path = msg.dirPath || ['chdman-work', msg.jobId];
     for (var i = 0; i < path.length; i++) dir = await dir.getDirectoryHandle(path[i], { create: true });
+    if (msg.debugStorage) throw new Error('no staging storage');
     var fname = 'stage-' + stages.length;
     var fh = await dir.getFileHandle(fname, { create: true });
     h = await openSyncHandle(fh);
@@ -1354,9 +1361,18 @@ async function stageTarget(msg, name, stages) {
 async function stageInput(msg, index, stages) {
   var inp = msg.inputs[index], blob = inp.blob, size = blob.size;
   var dst = await stageTarget(msg, inp.name, stages);
+  if (dst instanceof MemStore) {
+    if (size > msg.stageBudget) {
+      var limit = new Error('Private storage is unavailable for this copy. Save and clear finished results or free storage before trying again.');
+      limit.budget = true;
+      throw limit;
+    }
+    msg.stageBudget -= size;
+    metrics.stagedMemory = (metrics.stagedMemory || 0) + size;
+  }
   dst.name = inp.name;
   var step = 4 << 20, pos = 0, last = 0;
-  postMessage({ type: 'notice', level: 'info', message: 'This browser cannot read "' + inp.name + '" directly in the background, so it is copied to private storage first.' });
+  postMessage({ type: 'notice', level: 'info', message: 'This browser cannot read "' + inp.name + '" directly in the background, so it is copied to ' + (dst instanceof MemStore ? 'memory' : 'private storage') + ' first.' });
   function prog() {
     var now = Date.now();
     if (now - last > 300) { last = now; postMessage({ type: 'progress', text: 'Copying input, ' + (size ? 100 * pos / size : 100).toFixed(1) + '% complete' }); }
@@ -1388,13 +1404,59 @@ async function stageInput(msg, index, stages) {
 
 /* ---------------- multi-core compression and decompression (job side) ---------------- */
 
+// Each run owns fresh MessagePorts. Track the oldest unanswered request on each
+// port, even when newer replies arrive. A pong alone cannot replace a lost batch.
+var jobHidden = false, visibilityEpoch = 0, metrics;
+function watchHelpers(helpers, fail) {
+  var samples = [], last = performance.now(), epoch = visibilityEpoch;
+  helpers.forEach(function (h) { h.pending = new Map(); });
+  var timer = setInterval(function () {
+    var now = performance.now(), reset = jobHidden || visibilityEpoch !== epoch || now - last > 3000 || sinkFull() || !!sinkWaiter;
+    last = now; epoch = visibilityEpoch;
+    var sorted = samples.slice().sort(function (a, b) { return a - b; });
+    var grace = Math.max(5000, Math.min(60000, 10 * (sorted[Math.ceil(sorted.length * 0.95) - 1] || 0)));
+    helpers.forEach(function (h) {
+      if (h.dead || !h.pending.size) return;
+      if (reset) {
+        h.pending.forEach(function (_, id) { h.pending.set(id, now); });
+        h.probe = null;
+        return;
+      }
+      var id = h.pending.keys().next().value, age = now - h.pending.get(id);
+      metrics.oldestMs = Math.max(metrics.oldestMs, Math.round(age));
+      if (age < grace) return;
+      if (h.probe && h.probe.id === id) {
+        if (now - h.probe.at >= grace) fail(h, 'no result after a second deadline');
+      } else {
+        h.probe = { id: id, at: now };
+        h.port.postMessage({ type: 'ping', id: id });
+      }
+    });
+  }, 1000);
+  return {
+    sent: function (h, id) { h.pending.set(id, performance.now()); },
+    answered: function (h, id) {
+      var age = performance.now() - h.pending.get(id);
+      h.pending.delete(id);
+      if (!jobHidden && age < 6000) { samples.push(age); if (samples.length > 64) samples.shift(); }
+      metrics.batches[h.id]++;
+      metrics.oldestMs = Math.max(metrics.oldestMs, Math.round(age));
+    },
+    close: function () { clearInterval(timer); }
+  };
+}
+function quarantine(h) {
+  h.dead = true;
+  postMessage({ type: 'quarantine', index: h.id });
+}
+
 function setupParallel(M, ports) {
   // sent/dsent: the batches a helper has and hasn't answered yet, kept until it does. A helper that fails
   // (a WebAssembly trap: some Safari versions' optimizing compiler miscompiles now and then) is dropped,
   // and the others do its batches: compression is deterministic, so the CHD is the same
   var helpers = ports.map(function (port, i) { return { port: port, inflight: 0, id: i, dead: false, sent: {}, dsent: {} }; });
   function liveHelpers() { return helpers.filter(function (h) { return !h.dead; }); }
-  var hunkbytes = 0, batchSize = 1, scratch = 0, parComps = [], bufPool = [], open = null, pending = [], fifo = [], done = new Set();
+  var hunkbytes = 0, batchSize = 1, scratch = 0, parComps = [], bufPool = [], open = null, pending = [], fifo = [], watch = watchHelpers(helpers, helperDown);
   var sleeper = null, seq = 0, failed = null, closed = false, maxActive = helpers.length;
   M.setThrottle = function (n) { maxActive = Math.max(1, Math.min(helpers.length, n | 0)); };
   var mc = new MessageChannel(), wakeFn = null;
@@ -1406,7 +1468,7 @@ function setupParallel(M, ports) {
   }
 
   function flushOpen() {
-    if (open && open.n) { pending.push(open); }
+    if (open && open.n) { pending.push(open); fifo.push(open); }
     open = null;
   }
   function dispatch() {
@@ -1421,6 +1483,7 @@ function setupParallel(M, ports) {
         var b = pending.shift(), id = ++seq;
         h.inflight++;
         h.sent[id] = b;
+        watch.sent(h, id);
         // Zero-copy ping-pong transfer: b.buf is transferred directly and recycled on reply;
         // if retried after a helper died (b.buf was neutered), refill from chdman's untouched item.m_data.
         var sendBuf = (b.buf && b.buf.buffer.byteLength >= b.n * hunkbytes) ? b.buf : null;
@@ -1436,7 +1499,7 @@ function setupParallel(M, ports) {
     }
   }
   function headDone() {
-    while (fifo.length && done.has(fifo[0])) { done.delete(fifo[0]); fifo.shift(); }
+    while (fifo.length && fifo[0].done) fifo.shift();
   }
   function maybeWake() {
     if (!sleeper) return;
@@ -1445,7 +1508,7 @@ function setupParallel(M, ports) {
       postMessage({ type: 'fatal', engine: true, message: 'Multi-core compression failed (' + failed + ').' });
       return;
     }
-    if (fifo.length === 0 || done.has(fifo[0])) {
+    if (fifo.length === 0 || fifo[0].done) {
       headDone();
       var s = sleeper; sleeper = null; wake(s);
     }
@@ -1454,7 +1517,7 @@ function setupParallel(M, ports) {
   // compression fails (the page runs the job again once), and the job worker decompresses by itself
   function helperDown(h, message) {
     if (h.dead) return;
-    h.dead = true;
+    quarantine(h);
     h.inflight = 0;
     var lost = Object.keys(h.sent).map(function (k) { return h.sent[k]; });
     var dlost = Object.keys(h.dsent).map(function (k) { return h.dsent[k]; });
@@ -1462,31 +1525,44 @@ function setupParallel(M, ports) {
     var left = liveHelpers().length;
     // (compressing, nothing can take new hunks now: the run stops, and the page runs the job again;
     // an extract or verify decompresses by itself instead)
-    if (!left && M.parActive) failed = message;
+    // One replay per compression batch. A second loss takes the bounded
+    // restart path even when idle helpers have yet to receive any work.
+    if (M.parActive && (!left || lost.some(function (b) { return b.replayed; }))) failed = message;
+    lost.forEach(function (b) { b.replayed = true; });
     postMessage({ type: 'notice', level: 'info', message: 'A helper thread stopped (' + message + ')' + (left ? '; the ' + (left === 1 ? 'other took' : left + ' others took') + ' over its work.' : '.') });
     pending = lost.concat(pending);
     rd.queue = dlost.filter(function (b) { return b.gen === rd.gen; }).concat(rd.queue);
     rd.busy -= dlost.filter(function (b) { return b.gen !== rd.gen; }).reduce(function (n, b) { return n + b.n; }, 0);
-    if (left) dispatch();
+    if (left && !failed) dispatch();
     rdDispatch();
     maybeWake();
     rdWake();
   }
   helpers.forEach(function (h) {
+    h.port.onmessageerror = function () { if (!closed) helperDown(h, 'unreadable reply'); };
     h.port.onmessage = function (e) {
       var m = e.data;
       // chdman ended (done, or failed): its work items and CHD handles are gone, so nothing more is written to them
       if (closed) return;
+      if (!m) { helperDown(h, 'invalid reply'); return; }
+      if (m.type === 'initialized') {
+        if (m.role === 'init') h.init = m.gen;
+        else if (m.role === 'dinit') h.dinit = m.gen;
+        return;
+      }
       if (m.type === 'error') { helperDown(h, m.message); return; }
       if (h.dead) return; // a result it sent before failing: its batches were given to the others
+      if (m.type !== 'result' && m.type !== 'dresult') return;
+      if (!Number.isSafeInteger(m.id)) { helperDown(h, 'invalid batch number'); return; }
       if (m.type === 'dresult') {
         var db = h.dsent[m.id];
         if (!db) return; // not a batch this helper has (anything else would be a fault)
         // the batch's own hunks, each a hunk long: anything else would count hunks it never had
         var dm = m.meta, dok = m.ok, dlive = db.gen === rd.gen;
-        var dfit = dm && dok && m.gen === db.gen && dm.length === db.n * 3 && dok.length === db.n && (!dlive || (m.out && m.out.length === db.n * rd.hb));
-        for (var dq = 0; dfit && dq < db.n; dq++) if (dm[dq * 3] !== db.meta[dq * 3]) dfit = false;
+        var dfit = dm instanceof Uint32Array && dok instanceof Uint8Array && (!dlive || h.dinit === rd.gen) && m.gen === db.gen && dm.length === db.n * 3 && dok.length === db.n && (!dlive || (m.out instanceof Uint8Array && m.out.length === db.n * rd.hb));
+        for (var dq = 0; dfit && dq < db.n; dq++) if (dok[dq] > 1 || dm[dq * 3] !== db.meta[dq * 3]) dfit = false;
         if (!dfit) { helperDown(h, 'it answered for other hunks'); return; }
+        watch.answered(h, m.id);
         delete h.dsent[m.id];
         h.inflight--;
         rdResult(m);
@@ -1494,42 +1570,41 @@ function setupParallel(M, ports) {
         rdWake();
         return;
       }
-      if (m.type !== 'result') return;
-      if (m.recyc && m.recyc.byteLength === batchSize * hunkbytes && bufPool.length < 16) bufPool.push(new Uint8Array(m.recyc));
       // results go into chdman's work items only for the batch this helper was given, item by item:
       // an answer for another batch, or for other items, would write over hunks it doesn't hold. And
       // each as the compressor gives it: a codec slot that was tried, shorter than a hunk; -1 (stored)
       // a whole hunk; -2 (a repeat, compressed by chdman itself) nothing
       var sentB = h.sent[m.id];
       if (!sentB) return;
-      var items = m.items, meta = m.meta, sha1 = m.sha1, out = m.out, o = 0;
-      var fits = items && meta && sha1 && out && items.length === sentB.n && meta.length === sentB.n * 3 && sha1.length === sentB.n * 20;
+      var items = m.items, meta = m.meta, out = m.out;
+      var fits = h.init === 1 && items instanceof Uint32Array && meta instanceof Uint32Array && out instanceof Uint8Array &&
+        items.length === sentB.n && meta.length === sentB.n * 8;
       for (var q = 0, total = 0; fits && q < sentB.n; q++) {
-        var qc = meta[q * 3], qlen = meta[q * 3 + 1] >>> 0;
-        total += qlen;
-        var allowQc = qc >= 0 && qc <= 3 && (
+        var qc = meta[q * 8] | 0, qlen = meta[q * 8 + 1] >>> 0;
+        if (qc >= 0) total += qlen;
+        var allowQc = qc >= 0 && qc <= 3 && parComps[qc] && (
           ((sentB.codecs[q] >> qc) & 1) === 1 ||
           ((sentB.codecs[q] & 0x10) !== 0 && parComps[qc] === 0x63647a6c) ||
           ((sentB.codecs[q] & 0x20) !== 0 && parComps[qc] === 0x666c6163)
         );
-        fits = items[q] === sentB.items[q] && total <= out.length &&
-          (qc === -2 ? qlen === 0 : qc === -1 ? qlen === hunkbytes : allowQc && qlen < hunkbytes);
+        fits = items[q] === sentB.items[q] && (meta[q * 8 + 2] >>> 0) <= 65535 && total <= out.length &&
+          (qc === -2 ? qlen === 0 : qc === -1 ? qlen === hunkbytes : allowQc && qlen > 0 && qlen < hunkbytes);
       }
-      if (!fits) { helperDown(h, 'it answered for other hunks, or not as the compressor does'); return; }
+      if (!fits || total !== out.length) { helperDown(h, 'it answered for other hunks, or not as the compressor does'); return; }
+      if (m.recyc instanceof ArrayBuffer && m.recyc.byteLength === batchSize * hunkbytes && bufPool.length < 16) bufPool.push(new Uint8Array(m.recyc));
+      watch.answered(h, m.id);
       delete h.sent[m.id];
       h.inflight--;
-      for (var i = 0; i < items.length; i++) {
-        var c = meta[i * 3], len = meta[i * 3 + 1] >>> 0, crc = meta[i * 3 + 2] >>> 0;
-        var heap = M.HEAPU8;
-        heap.set(sha1.subarray(i * 20, i * 20 + 20), scratch);
-        if (len > 0) {
-          var dst = M._wasm_par_item_compbuf(items[i]);
-          heap.set(out.subarray(o, o + len), dst);
-          o += len;
-        }
-        M._wasm_par_complete_inplace(items[i], crc, scratch, c, len);
-        done.add(items[i]);
-      }
+      // Only trusted addresses cross the wasm boundary. No per-hunk heap views.
+      var metaPtr = scratch + batchSize * 4, payload = metaPtr + batchSize * 32;
+      M.HEAPU32.set(sentB.items, scratch >>> 2);
+      M.HEAPU32.set(meta, metaPtr >>> 2);
+      M.HEAPU8.set(out, payload);
+      M._wasm_par_complete_batch(scratch, metaPtr, payload, sentB.n);
+      sentB.done = true;
+      metrics.returnedBytes += out.length;
+      metrics.helperHeap[h.id] = Math.max(metrics.helperHeap[h.id] || 0, m.heap || 0);
+      for (var i = 0; i < sentB.n; i++) if (meta[i * 8] === 0xffffffff) metrics.storedBytes += hunkbytes;
       dispatch();
       maybeWake();
     };
@@ -1549,7 +1624,7 @@ function setupParallel(M, ports) {
     var halfHunks = Math.max(128, Math.floor(targetHunks / 256) * 128);
     batchSize = Math.max(1, Math.min(64, Math.floor((512 * 1024) / hb), Math.floor(halfHunks / (2 * live.length))));
     if (scratch) { M._free(scratch); scratch = 0; }
-    scratch = M._malloc(32);
+    scratch = M._malloc(batchSize * (36 + hb));
     if (!scratch) return false;
     bufPool = [];
     live.forEach(function (h) { h.port.postMessage({ type: 'init', hunkbytes: hb, unitbytes: ub, comps: comps, flags: flags || 0 }); });
@@ -1560,6 +1635,7 @@ function setupParallel(M, ports) {
   // chdman has ended: late answers are dropped (their work items and CHD handles no longer exist)
   M.parClose = function () {
     closed = true;
+    watch.close();
     M.parActive = false;
     if (scratch) { M._free(scratch); scratch = 0; }
     bufPool = [];
@@ -1579,7 +1655,6 @@ function setupParallel(M, ports) {
     open.ptrs[open.n] = ptr;
     open.codecs[open.n] = codecs;
     open.items[open.n++] = item;
-    fifo.push(item);
     if (open.n === batchSize) flushOpen();
   };
   // chdman paused after a compression step: resolves when it can go on (its next hunk is in)
@@ -1622,6 +1697,7 @@ function setupParallel(M, ports) {
       var id = ++seq;
       h.inflight++;
       h.dsent[id] = b;
+      watch.sent(h, id);
       var meta = b.meta.slice(0, b.n * 3), data = b.data.slice(0, b.used);
       h.port.postMessage({ type: 'dbatch', id: id, gen: b.gen, meta: meta, data: data.buffer }, [meta.buffer, data.buffer]);
     }
@@ -1647,7 +1723,7 @@ function setupParallel(M, ports) {
     if (comps.indexOf(0x61766875) >= 0) return false;
     rd.chd = chd; rd.gen++; rd.hb = hb;
     rd.batch = Math.max(1, Math.min(64, Math.floor((512 * 1024) / hb)));
-    live.forEach(function (h) { h.port.postMessage({ type: 'dinit', hunkbytes: hb, unitbytes: ub, comps: comps }); });
+    live.forEach(function (h) { h.port.postMessage({ type: 'dinit', gen: rd.gen, hunkbytes: hb, unitbytes: ub, comps: comps }); });
     postMessage({ type: 'notice', level: 'debug', message: 'multi-core decompression: ' + live.length + ' helper threads, batch ' + rd.batch });
     return true;
   };
@@ -1712,12 +1788,14 @@ function attachHelper(msg) {
   port.onmessage = function (e) {
     var m = e.data;
     try {
+      if (m.type === 'ping') { port.postMessage({ type: 'pong', id: m.id }); return; }
       if (m.type === 'dinit') {
         var dr = M._wasm_helper_dinit(m.hunkbytes, m.unitbytes, m.comps[0], m.comps[1], m.comps[2], m.comps[3]);
         if (dr !== 0) throw new Error('codec init failed (' + dr + ')');
         hs.dinbuf = M._wasm_helper_dinbuf();
         hs.doutbuf = M._wasm_helper_doutbuf();
         hs.dhb = m.hunkbytes;
+        port.postMessage({ type: 'initialized', role: 'dinit', gen: m.gen });
         return;
       }
       if ((m.type === 'dbatch' || m.type === 'batch') && hs.fail) throw new Error('Out of bounds memory access (a test: DEBUG.failHelpers)');
@@ -1741,6 +1819,7 @@ function attachHelper(msg) {
         var r = M._wasm_helper_init(m.hunkbytes, m.unitbytes, m.comps[0], m.comps[1], m.comps[2], m.comps[3], m.flags || 0);
         if (r !== 0) throw new Error('codec init failed (' + r + ')');
         hs.hb = m.hunkbytes;
+        port.postMessage({ type: 'initialized', role: 'init', gen: 1 });
         return;
       }
       if (m.type === 'batch') {
@@ -1755,21 +1834,12 @@ function attachHelper(msg) {
         for (var ci = 0; ci < n; ci++) M.HEAPU32[cp32 + ci] = codecs ? codecs[ci] : 15;
         var total = M._wasm_helper_compress_batch(n, hs.codecsPtr, hs.metaPtr);
         if (total < 0) throw new Error('codec compression failed (' + total + ')');
-        var heap32 = M.HEAPU32, heap8 = M.HEAPU8;
-        var meta = new Int32Array(n * 3), sha1 = new Uint8Array(n * 20);
-        var out = total > 0 ? heap8.slice(outbuf, outbuf + total) : new Uint8Array(0);
-        for (var i = 0; i < n; i++) {
-          var mp32 = (hs.metaPtr >>> 2) + i * 8;
-          var c = heap32[mp32] | 0, len = heap32[mp32 + 1] >>> 0, crc = heap32[mp32 + 2] >>> 0;
-          if (len > hb) throw new Error('compressed hunk exceeds hunk size');
-          meta[i * 3] = c; meta[i * 3 + 1] = len; meta[i * 3 + 2] = crc;
-          var sp = hs.metaPtr + i * 32 + 12;
-          sha1.set(heap8.subarray(sp, sp + 20), i * 20);
-        }
+        var meta = M.HEAPU32.slice(hs.metaPtr >>> 2, (hs.metaPtr >>> 2) + n * 8);
+        var out = M.HEAPU8.slice(outbuf, outbuf + total);
         if (hs.lie) m.items[0] += 64; // a test (DEBUG.failHelpers 'lie'): an answer for another hunk
-        var xfer = [m.items.buffer, meta.buffer, sha1.buffer, out.buffer];
+        var xfer = [m.items.buffer, meta.buffer, out.buffer];
         if (m.data && m.data.byteLength > 0) xfer.push(m.data);
-        port.postMessage({ type: 'result', id: m.id, items: m.items, meta: meta, sha1: sha1, out: out, recyc: m.data }, xfer);
+        port.postMessage({ type: 'result', id: m.id, heap: M.HEAPU8.byteLength, items: m.items, meta: meta, out: out, recyc: m.data }, xfer);
         return;
       }
       if (m.type === 'ciso-batch') {
@@ -1884,6 +1954,18 @@ function writeCkptJson(handle, obj) {
   return true;
 }
 
+// A new result file is published only after the UI received the completed job.
+// A torn record fails CRC/readback, leaving the previous checkpoint intact.
+async function recordResult(msg) {
+  var h;
+  try {
+    h = await openSyncHandle(await msg.dir.getFileHandle('result.v1', { create: true }));
+    if (!writeCkptJson(h, msg.record)) return false;
+    return JSON.stringify(readCkptJson(h)) === JSON.stringify(msg.record);
+  } catch (e) { return false; }
+  finally { if (h) try { h.close(); } catch (e) { /* readback also checked by page */ } }
+}
+
 async function setupCheckpoint(M, backing, inStores, msg) {
   var dir = backing.dir, slot0 = backing.slots && backing.slots[0];
   if (backing.mode !== 'opfs' || !dir || !slot0 || !msg.ckpt || !msg.ckpt.enabled) return null;
@@ -1975,7 +2057,7 @@ async function setupCheckpoint(M, backing, inStores, msg) {
       postMessage({ type: 'resumed', nextHunk: cand.nextHunk, hunkCount: hc, pct: 100 * cand.nextHunk / hc });
       return true;
     };
-    M.ckptSave = function (nextHunk, hunkCount, writeOffset, totalOut, sha1Ptr, deltaPtr, deltaCount) {
+    function saveCheckpoint (nextHunk, hunkCount, writeOffset, totalOut, sha1Ptr, deltaPtr, deltaCount) {
       var st = slot0.store;
       if (!st || !runParams) return false;
       try {
@@ -2019,6 +2101,14 @@ async function setupCheckpoint(M, backing, inStores, msg) {
         return true;
       } catch (e) { return false; }
     };
+    M.ckptSave = function () {
+      var start = performance.now();
+      var ok = saveCheckpoint.apply(null, arguments);
+      metrics.checkpointMs += performance.now() - start;
+      if (ok) metrics.checkpoints++;
+      if (!ok) postMessage({ type: 'notice', level: 'info', message: 'Recovery could not save a new checkpoint. Keep this page open until you save the result.' });
+      return ok;
+    };
     return { close: closeHandles };
   } catch (e) {
     [logH, h0, h1].forEach(function (h) { if (h) { try { h.close(); } catch (x) { /* ignore */ } } });
@@ -2026,17 +2116,26 @@ async function setupCheckpoint(M, backing, inStores, msg) {
   }
 }
 
-function emitBinProgress(M, lastSeq) {
+function emitBinProgress(M, lastSeq, final) {
+  var now = performance.now();
+  if (!metrics.binary) return lastSeq;
+  var skip = !final && lastSeq && now - metrics.lastUpdate < 200;
+  if (skip && metrics.firstCommitMs != null) return lastSeq;
   if (!M._wasm_progress_ptr) return lastSeq;
   var ptr = M._wasm_progress_ptr();
   if (!ptr) return lastSeq;
   var dv = new DataView(M.HEAPU8.buffer, ptr, 48);
   var seq = dv.getUint32(44, true);
   if (seq === lastSeq) return lastSeq;
+  var hunks = dv.getUint32(32, true);
+  if (hunks && metrics.firstCommitMs == null) metrics.firstCommitMs = now - metrics.start;
+  if (skip) return lastSeq;
+  metrics.lastUpdate = now;
+  metrics.updates++;
   postMessage({
     type: 'prog-bin',
-    done: dv.getFloat64(0, true),
-    ratio: dv.getFloat64(8, true),
+    done: 100 * dv.getFloat64(0, true),
+    ratio: 100 * dv.getFloat64(8, true),
     bytesIn: dv.getUint32(16, true) + dv.getUint32(20, true) * 4294967296,
     bytesOut: dv.getUint32(24, true) + dv.getUint32(28, true) * 4294967296,
     hunksDone: dv.getUint32(32, true),
@@ -2058,13 +2157,13 @@ async function runChdman(M, args) {
   var lastSeq = 0, code = -1;
   try {
     code = M._chdman_begin(args.length + 1, argv);
-    lastSeq = emitBinProgress(M, lastSeq);
+    lastSeq = emitBinProgress(M, lastSeq, code !== -1);
     while (code === -1) {
       if (sinkFull()) await sinkDrained();
       if (M.rdBusy && M.rdBusy()) await M.rdWait();
       else if (M.parWait) await M.parWait();
       code = M._chdman_resume();
-      lastSeq = emitBinProgress(M, lastSeq);
+      lastSeq = emitBinProgress(M, lastSeq, code !== -1);
     }
     return code;
   } finally {
@@ -2082,6 +2181,8 @@ async function runJob(msg) {
   var backing = await makeBacking(msg);
   postMessage({ type: 'storage', mode: backing.mode, reason: memReason });
 
+  msg.stageBudget = Math.max(0, (msg.stageBudget || 0) - (backing.mode === 'mem' ? msg.outputBudget || 0 : 0));
+  metrics.stageBudget = msg.stageBudget;
   var stages = [], inStores = [], allStores = [];
   async function dropStages() {
     for (var si = 0; si < stages.length; si++) {
@@ -2162,12 +2263,13 @@ async function runJob(msg) {
     } else {
       bs = new BlobStore(inp.blob);
       if (msg.debugStage || !storeReadable(bs)) {
-        try { bs = await stageInput(msg, ii, stages); }
+        var stageAt = performance.now();
+        try { bs = await stageInput(msg, ii, stages); metrics.stageMs += performance.now() - stageAt; }
         catch (e) {
           await dropStages();
           await backing.finalize(false);
           var full = e && typeof e.errno === 'number';
-          postMessage({ type: 'done', code: -1, readFail: !full, error: full ? 'Could not copy "' + inp.name + '" to private storage: ' + errText(e) + '.' : 'The browser could not read "' + inp.name + '": ' + errText(e), outputs: [] });
+          postMessage({ type: 'done', code: -1, readFail: !full && !e.budget, error: e.budget ? e.message : full ? 'Could not copy "' + inp.name + '" to private storage: ' + errText(e) + '.' : 'The browser could not read "' + inp.name + '": ' + errText(e), outputs: [] });
           return;
         }
       }
@@ -2227,8 +2329,10 @@ async function runJob(msg) {
   activeBacking = backing;
 
   var started = performance.now(), code;
+  metrics.start = started;
   try {
     code = await runChdman(M, msg.args);
+    metrics.engineMs = performance.now() - started;
     M._fflush(0);
   } catch (e) {
     out.flush(); err.flush();
@@ -2248,16 +2352,19 @@ async function runJob(msg) {
   // A stopped worker can finish synchronous wasm before termination takes effect.
   // Keep the checkpoint until the page has recorded the completed OPFS outputs.
   if (ckpt) await ckpt.close(code !== 0);
+  var flushAt = performance.now();
   var flushError = code === 0 ? backing.flush() : null;
   if (flushError) {
-    await backing.finalize(false);
+    await backing.finalize(false, !!ckpt && metrics.checkpoints > 0);
     await dropStages();
-    postMessage({ type: 'done', code: -1, error: flushError, outputs: [], ms: performance.now() - started, aborted: !!curAborted, memBytes: M ? M.HEAPU8.buffer.byteLength : 0 });
+    postMessage({ type: 'done', code: -1, error: flushError, prefixKept: !!ckpt && metrics.checkpoints > 0, outputs: [], ms: performance.now() - started, aborted: !!curAborted, memBytes: M ? M.HEAPU8.buffer.byteLength : 0 });
     return;
   }
   var outputs = await backing.finalize(code === 0);
   await dropStages();
-  postMessage({ type: 'done', code: code, outputs: outputs, ms: performance.now() - started, aborted: !!curAborted, memBytes: M ? M.HEAPU8.buffer.byteLength : 0 },
+  metrics.flushMs = performance.now() - flushAt;
+  delete metrics.start; delete metrics.lastUpdate;
+  postMessage({ type: 'done', code: code, outputs: outputs, metrics: metrics, flushFailed: !!backing.flushFailed, ms: performance.now() - started, aborted: !!curAborted, memBytes: M ? M.HEAPU8.buffer.byteLength : 0 },
     []);
 }
 
@@ -2735,7 +2842,7 @@ async function runCisoWrite(msg) {
   var srcStore = null, chdOpen = false, totalBytes = 0, secBuf = 0;
   var fmt = msg.fmt || 'cso1'; // 'cso1' | 'cso2' | 'zso'
   var level = msg.level || 6;
-  var helpers = (msg.ports || []).map(function (port) { return { port: port, inflight: 0, dead: false }; });
+  var helpers = (msg.ports || []).map(function (port, i) { return { port: port, inflight: 0, id: i, dead: false }; });
 
   try {
     if (msg.sourceKind === 'chd') {
@@ -2840,11 +2947,19 @@ async function runCisoWrite(msg) {
 
     if (helpers.length > 0) {
       var nextSend = 0, nextCommit = 0, totalBatches = Math.ceil(nblocks / BATCH);
-      var readyMap = Object.create(null), batchStarts = Object.create(null);
+      var readyMap = Object.create(null), batchStarts = Object.create(null), owner = Object.create(null);
+      var maxAhead = Math.min(16, helpers.length * 2), watch;
       await new Promise(function (resolve, reject) {
-        var failed = false;
-        function pump() {
+        var failed = false, draining = false;
+        function stop(h, reason) {
           if (failed) return;
+          failed = true;
+          quarantine(h);
+          reject(new Error('Multi-core compression failed (' + reason + ').'));
+        }
+        watch = watchHelpers(helpers, stop);
+        function pump() {
+          if (failed || draining) return;
           while (readyMap[nextCommit]) {
             var res = readyMap[nextCommit];
             delete readyMap[nextCommit];
@@ -2854,8 +2969,8 @@ async function runCisoWrite(msg) {
             nextCommit++;
           }
           if (nextCommit >= totalBatches) { resolve(); return; }
-          if (sinkFull()) { sinkDrained().then(pump); return; }
-          for (var hi = 0; hi < helpers.length && nextSend < totalBatches; hi++) {
+          if (sinkFull()) { draining = true; sinkDrained().then(function () { draining = false; pump(); }); return; }
+          for (var hi = 0; hi < helpers.length && nextSend < totalBatches && nextSend - nextCommit < maxAhead; hi++) {
             var h = helpers[hi];
             if (h.dead || h.inflight >= 2) continue;
             var seq = nextSend++;
@@ -2864,6 +2979,9 @@ async function runCisoWrite(msg) {
             try { blkBuf = readBlocks(sb, cnt); }
             catch (e) { failed = true; reject(e); return; }
             batchStarts[seq] = sb;
+            owner[seq] = h;
+            watch.sent(h, seq);
+            metrics.peakAhead = Math.max(metrics.peakAhead, nextSend - nextCommit);
             h.inflight++;
             h.port.postMessage({ type: 'ciso-batch', id: seq, seq: seq, fmt: fmt, level: level, shift: shift, count: cnt, blocks: blkBuf.buffer }, [blkBuf.buffer]);
           }
@@ -2872,15 +2990,27 @@ async function runCisoWrite(msg) {
           h.port.onmessage = function (e) {
             var m = e.data;
             if (failed) return;
-            if (m.type === 'error') { failed = true; reject(new Error(m.message || 'helper error')); return; }
-            if (m.type !== 'ciso-result') return;
+            if (!m || m.type === 'error') { stop(h, m && m.message || 'helper error'); return; }
+            if (m.type !== 'ciso-result' || !Number.isInteger(m.seq) || owner[m.seq] !== h) return;
+            var count = Math.min(BATCH, nblocks - batchStarts[m.seq]), bytes = 0;
+            var valid = m.id === m.seq && m.lens instanceof Uint16Array && m.flags instanceof Uint8Array &&
+              m.out instanceof Uint8Array && m.lens.length === count && m.flags.length === count;
+            for (var j = 0; valid && j < count; j++) {
+              var len = m.lens[j], flag = m.flags[j];
+              valid = flag <= 1 && (len === 2048 ? flag === (fmt === 'cso2' ? 0 : 1) :
+                len > 0 && len <= 2048 - shift && (fmt === 'cso2' || !flag));
+              bytes += len;
+            }
+            if (!valid || bytes !== m.out.length) { stop(h, 'invalid block result'); return; }
+            watch.answered(h, m.seq);
+            delete owner[m.seq];
             h.inflight--;
             readyMap[m.seq] = m;
             pump();
           };
         });
         pump();
-      });
+      }).finally(function () { if (watch) watch.close(); });
     } else {
       var inP = wasmAlloc(M, bsSize), outA = wasmAlloc(M, bsSize), outB = wasmAlloc(M, bsSize), cmax = bsSize - shift;
       try {
@@ -2926,7 +3056,7 @@ async function runCisoWrite(msg) {
     helpers.forEach(function (h) { h.port.onmessage = null; try { h.port.close(); } catch (e) {} });
     if (srcStore && srcStore.free) srcStore.free();
     if (secBuf) M._free(secBuf);
-    postMessage({ type: 'done', code: 0, outputs: outputs, ms: performance.now() - started });
+    postMessage({ type: 'done', code: 0, outputs: outputs, metrics: metrics, flushFailed: !!backing.flushFailed, memBytes: M.HEAPU8.buffer.byteLength, ms: performance.now() - started });
   } catch (e) {
     helpers.forEach(function (h) { h.port.onmessage = null; try { h.port.close(); } catch (x) {} });
     if (srcStore && srcStore.free) srcStore.free();
@@ -3071,7 +3201,7 @@ async function runXisoRepack(msg) {
     if (ferr) throw new Error(ferr);
     var outputs = await backing.finalize(true);
     postMessage({
-      type: 'done', code: 0, outputs: outputs, ms: performance.now() - started,
+      type: 'done', code: 0, outputs: outputs, flushFailed: !!backing.flushFailed, ms: performance.now() - started,
       xisoMeta: { origBytes: bs.sizeV, outBytes: writePos, fileCount: files.length, dirCount: dirs.length }
     });
   } catch (e) {
@@ -3117,7 +3247,7 @@ async function runCdiExtract(msg) {
     var ferr = backing.flush();
     if (ferr) throw new Error(ferr);
     var outputs = await backing.finalize(true);
-    postMessage({ type: 'done', code: 0, outputs: outputs, ms: performance.now() - started });
+    postMessage({ type: 'done', code: 0, outputs: outputs, metrics: metrics, flushFailed: !!backing.flushFailed, ms: performance.now() - started });
   } catch (e) {
     await backing.finalize(false);
     postMessage({ type: 'done', code: -1, error: errText(e), outputs: [], ms: performance.now() - started });
@@ -3133,6 +3263,10 @@ self.addEventListener('unhandledrejection', function (e) {
 
 self.onmessage = function (e) {
   var msg = e.data;
+  if (msg.type === 'record-result') {
+    recordResult(msg).then(function (ok) { postMessage({ type: 'recorded', ok: ok }); });
+    return;
+  }
   if (msg.type === 'stage-chunk' && stageWaiter) {
     try {
       // each piece where the last one ended (missing bytes would read as zeros)
@@ -3154,7 +3288,8 @@ self.onmessage = function (e) {
   if (msg.type === 'attach') { attachHelper(msg); return; }
   if (msg.type === 'detach') { attachHelper({ port: null }); return; }
   if (msg.type === 'visibility') {
-    ckptUrgent = !!msg.hidden;
+    jobHidden = !!msg.hidden; visibilityEpoch++;
+    ckptUrgent = jobHidden;
     if (msg.hidden && activeBacking && activeBacking.flush) { try { activeBacking.flush(); } catch (err) { /* ignore */ } }
     return;
   }
@@ -3165,6 +3300,9 @@ self.onmessage = function (e) {
   if (msg.type === 'unzip') { runUnzip(msg).catch(function (err) { postMessage({ type: 'unzip-done', reqId: msg.reqId, error: errText(err) }); }); return; }
   if (msg.type === 'un7z') { runUn7z(msg).catch(function (err) { postMessage({ type: 'un7z-done', reqId: msg.reqId, error: errText(err) }); }); return; }
   if (msg.type === 'crc') { runCrc(msg).catch(function (err) { postMessage({ type: 'fatal', message: errText(err) }); }); return; }
+  jobHidden = !!msg.hidden;
+  metrics = { binary: !!msg.binaryProgress, batches: (msg.ports || []).map(function () { return 0; }), oldestMs: 0,
+    helperHeap: [], returnedBytes: 0, storedBytes: 0, stageMs: 0, checkpointMs: 0, checkpoints: 0, peakAhead: 0, updates: 0 };
   var p = msg.type === 'helper' ? runHelper(msg)
     : msg.type === 'run' ? runJob(msg)
     : msg.type === 'ciso-write' ? runCisoWrite(msg)

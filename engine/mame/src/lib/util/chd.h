@@ -509,9 +509,7 @@ public:
 
 #ifdef __EMSCRIPTEN__
 	// browser build: completion callback for hunks compressed by helper workers
-	static void wasm_par_complete_item(void *item, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen, const uint8_t *data);
-	static uint8_t *wasm_par_item_compbuf(void *item) noexcept;
-	static void wasm_par_complete_item_inplace(void *item, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen) noexcept;
+	static void wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count) noexcept;
 	// Discpress: crash-resumable checkpoint restore helper (populates m_rawmap and m_current_map)
 	bool wasm_ckpt_restore_chunk(uint32_t start_hunk, const uint8_t *entries32, uint32_t count);
 	// Discpress: progress & read-ahead introspection for compress_common (copy & -op parent walk)

@@ -562,7 +562,12 @@
  					rice_parameter_limit,
 --- a/3rdparty/flac/src/libFLAC/window.c
 +++ b/3rdparty/flac/src/libFLAC/window.c
-@@ -39,6 +39,7 @@
+@@ -35,10 +35,12 @@
+ #endif
+ 
+ #include <math.h>
++#include <string.h>
+ #include "share/compat.h"
  #include "FLAC/assert.h"
  #include "FLAC/format.h"
  #include "private/window.h"
@@ -570,7 +575,7 @@
  
  #ifndef FLAC__INTEGER_ONLY_LIBRARY
  
-@@ -72,7 +73,7 @@
+@@ -72,7 +74,7 @@
  	FLAC__int32 n;
  
  	for (n = 0; n < L; n++)
@@ -579,7 +584,7 @@
  }
  
  void FLAC__window_blackman(FLAC__real *window, const FLAC__int32 L)
-@@ -81,7 +82,7 @@
+@@ -81,7 +83,7 @@
  	FLAC__int32 n;
  
  	for (n = 0; n < L; n++)
@@ -588,7 +593,7 @@
  }
  
  /* 4-term -92dB side-lobe */
-@@ -91,7 +92,7 @@
+@@ -91,7 +93,7 @@
  	FLAC__int32 n;
  
  	for (n = 0; n <= N; n++)
@@ -597,7 +602,7 @@
  }
  
  void FLAC__window_connes(FLAC__real *window, const FLAC__int32 L)
-@@ -113,7 +114,7 @@
+@@ -113,7 +115,7 @@
  	FLAC__int32 n;
  
  	for (n = 0; n < L; n++)
@@ -606,7 +611,7 @@
  }
  
  void FLAC__window_gauss(FLAC__real *window, const FLAC__int32 L, const FLAC__real stddev)
-@@ -140,7 +141,7 @@
+@@ -140,7 +142,7 @@
  	FLAC__int32 n;
  
  	for (n = 0; n < L; n++)
@@ -615,7 +620,7 @@
  }
  
  void FLAC__window_hann(FLAC__real *window, const FLAC__int32 L)
-@@ -149,7 +150,7 @@
+@@ -149,7 +151,7 @@
  	FLAC__int32 n;
  
  	for (n = 0; n < L; n++)
@@ -624,7 +629,7 @@
  }
  
  void FLAC__window_kaiser_bessel(FLAC__real *window, const FLAC__int32 L)
-@@ -158,7 +159,7 @@
+@@ -158,7 +160,7 @@
  	FLAC__int32 n;
  
  	for (n = 0; n < L; n++)
@@ -633,7 +638,7 @@
  }
  
  void FLAC__window_nuttall(FLAC__real *window, const FLAC__int32 L)
-@@ -167,7 +168,7 @@
+@@ -167,7 +169,7 @@
  	FLAC__int32 n;
  
  	for (n = 0; n < L; n++)
@@ -642,7 +647,25 @@
  }
  
  void FLAC__window_rectangle(FLAC__real *window, const FLAC__int32 L)
-@@ -214,8 +215,8 @@
+@@ -207,6 +209,17 @@
+ 		 * Default to 0.5 */
+ 		FLAC__window_tukey(window, L, 0.5f);
+ 	else {
++#ifdef __EMSCRIPTEN__
++		/* Discpress: each single-threaded wasm instance builds this same
++		 * window twice per DVD hunk. Reuse only exact (length, p) matches,
++		 * preserving the original cosf results and all per-stream resets. */
++		static FLAC__real cached[2048], cached_p;
++		static FLAC__int32 cached_length;
++		if (L > 0 && L == cached_length && p == cached_p) {
++			memcpy(window, cached, L * sizeof(*cached));
++			return;
++		}
++#endif
+ 		const FLAC__int32 Np = (FLAC__int32)(p / 2.0f * L) - 1;
+ 		FLAC__int32 n;
+ 		/* start with rectangle... */
+@@ -214,10 +227,17 @@
  		/* ...replace ends with hann */
  		if (Np > 0) {
  			for (n = 0; n <= Np; n++) {
@@ -652,8 +675,17 @@
 +				window[L-Np-1+n] = (FLAC__real)(0.5f - 0.5f * discpress_cosf(M_PI * (n+Np) / Np));
  			}
  		}
++#ifdef __EMSCRIPTEN__
++		if (L > 0 && L <= 2048) {
++			memcpy(cached, window, L * sizeof(*cached));
++			cached_p = p;
++			cached_length = L;
++		}
++#endif
  	}
-@@ -243,11 +244,11 @@
+ }
+ 
+@@ -243,11 +263,11 @@
  		for (n = 0; n < start_n && n < L; n++)
  			window[n] = 0.0f;
  		for (i = 1; n < (start_n+Np) && n < L; n++, i++)
@@ -667,7 +699,7 @@
  		for (; n < L; n++)
  			window[n] = 0.0f;
  	}
-@@ -273,19 +274,19 @@
+@@ -273,19 +293,19 @@
  		Ne = (FLAC__int32)(p / 2.0f * (L - end_n));
  
  		for (n = 0, i = 1; n < Ns && n < L; n++, i++)
@@ -1589,7 +1621,15 @@
  	// delta-RLE Huffman decoder
 --- a/src/lib/util/bitstream.h
 +++ b/src/lib/util/bitstream.h
-@@ -226,6 +226,8 @@
+@@ -58,6 +58,7 @@
+ 
+ 	// getters
+ 	bool overflow() const { return (m_doffset > m_dlength); }
++	uint64_t bits_written() const { return uint64_t(m_doffset) * 8 + m_bits; }
+ 
+ 	// operations
+ 	void write(uint32_t newbits, int numbits);
+@@ -226,6 +227,8 @@
  
  inline void bitstream_out::write(uint32_t newbits, int numbits)
  {
@@ -4525,7 +4565,7 @@
  }
  
  /**
-@@ -2966,15 +3156,127 @@
+@@ -2966,14 +3156,126 @@
  
  chd_file_compressor::~chd_file_compressor()
  {
@@ -4537,8 +4577,8 @@
 -	for (auto & elem : m_codecs)
 -		delete elem;
 +	compress_abort();
- }
- 
++}
++
 +void chd_file_compressor::compress_abort() noexcept
 +{
 +#ifndef __EMSCRIPTEN__
@@ -4654,12 +4694,11 @@
 +		}
 +		m_done_cv.notify_one();
 +	}
-+}
+ }
 +#endif
-+
+ 
  /**
   * @fn  void chd_file_compressor::compress_begin()
-  *
 @@ -2985,9 +3287,11 @@
  
  void chd_file_compressor::compress_begin()
@@ -4913,7 +4952,7 @@
  			}
  		}
  		else if (!compressed())
-@@ -3123,6 +3549,11 @@
+@@ -3123,33 +3549,112 @@
  			}
  			else
  			{
@@ -4923,9 +4962,11 @@
 +					item.m_compression = item.m_codecs->find_best_compressor(item.m_data, item.m_compressed, item.m_complen, item.m_try);
 +#endif
  				// otherwise, append it compressed and add to the self map
- 				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
+-				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
++				// A parallel helper omits stored payloads. m_data stays live until WS_READY.
++				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compression == -1 ? item.m_data : item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
  				m_total_out += item.m_complen;
-@@ -3130,26 +3561,99 @@
+ 				m_current_map.add(item.m_hunknum, item.m_hash[0].m_crc16, item.m_hash[0].m_sha1);
  			}
  		}
  
@@ -5031,7 +5072,7 @@
  				if (!compressed())
  					return std::error_condition();
  				std::error_condition err = set_raw_sha1(m_compsha1.finish());
-@@ -3162,42 +3666,28 @@
+@@ -3162,42 +3667,28 @@
  
  	// update progress and ratio
  	if (m_walking_parent)
@@ -5088,14 +5129,14 @@
   * @fn  void chd_file_compressor::async_walk_parent(work_item &item)
   *
   * @brief   Asynchronous walk parent.
-@@ -3216,31 +3706,10 @@
+@@ -3216,31 +3707,10 @@
  		item.m_hash[unit].m_crc16 = util::crc16_creator::simple(item.m_data + unit * unit_bytes(), hunk_bytes());
  		item.m_hash[unit].m_sha1 = util::sha1_creator::simple(item.m_data + unit * unit_bytes(), hunk_bytes());
  	}
 -	item.m_status = WS_COMPLETE;
- }
- 
- /**
+-}
+-
+-/**
 - * @fn  void *chd_file_compressor::async_compress_hunk_static(void *param, int threadid)
 - *
 - * @brief   -------------------------------------------------
@@ -5113,15 +5154,15 @@
 -	auto *const item = reinterpret_cast<work_item *>(param);
 -	item->m_compressor->async_compress_hunk(*item, threadid);
 -	return nullptr;
--}
--
--/**
+ }
+ 
+ /**
 - * @fn  void chd_file_compressor::async_compress_hunk(work_item &item, int threadid)
 + * @fn  void chd_file_compressor::async_compress_hunk(work_item &item, uint32_t threadid)
   *
   * @brief   Asynchronous compress hunk.
   *
-@@ -3248,11 +3717,11 @@
+@@ -3248,11 +3718,11 @@
   * @param   threadid        The threadid.
   */
  
@@ -5136,7 +5177,7 @@
  
  	// compute CRC-16 and SHA-1 hashes
  	item.m_hash[0].m_crc16 = util::crc16_creator::simple(item.m_data, hunk_bytes());
-@@ -3260,32 +3729,49 @@
+@@ -3260,32 +3730,49 @@
  
  	// find the best compression scheme, unless we already have a self or parent match
  	// (note we may miss a self match from blocks not yet added, but this just results in extra work)
@@ -5206,7 +5247,7 @@
  }
  
  /**
-@@ -3296,31 +3782,38 @@
+@@ -3296,31 +3783,38 @@
  
  void chd_file_compressor::async_read()
  {
@@ -5259,7 +5300,7 @@
  			while (curoffs < end_offset + 1)
  			{
  				std::error_condition err = m_parent->read_hunk(curhunk, curdest);
-@@ -3334,40 +3827,154 @@
+@@ -3334,40 +3828,154 @@
  		else
  		{
  			// otherwise, call the virtual function
@@ -5430,7 +5471,7 @@
  	}
  }
  
-@@ -3389,7 +3996,8 @@
+@@ -3389,7 +3997,8 @@
  	m_block_list(new entry_block(nullptr))
  {
  	// initialize the map to empty
@@ -5440,7 +5481,7 @@
  }
  
  /**
-@@ -3426,7 +4034,8 @@
+@@ -3426,7 +4035,8 @@
  	m_block_list->m_nextalloc = 0;
  
  	// reset the hash
@@ -5450,7 +5491,7 @@
  }
  
  /**
-@@ -3445,9 +4054,9 @@
+@@ -3445,9 +4055,9 @@
  uint64_t chd_file_compressor::hashmap::find(util::crc16_t crc16, util::sha1_t sha1) const noexcept
  {
  	// look up the entry in the map
@@ -5462,7 +5503,7 @@
  	return NOT_FOUND;
  }
  
-@@ -3469,10 +4078,11 @@
+@@ -3469,10 +4079,11 @@
  	if (m_block_list->m_nextalloc == std::size(m_block_list->m_array))
  		m_block_list = new entry_block(m_block_list);
  	entry_t *entry = &m_block_list->m_array[m_block_list->m_nextalloc++];
@@ -5477,52 +5518,36 @@
  }
  
  std::error_condition chd_file::check_is_hd() const noexcept
-@@ -3512,3 +4122,276 @@
+@@ -3512,3 +4123,260 @@
  	metadata_entry metaentry;
  	return metadata_find(AV_METADATA_TAG, 0, metaentry);
  }
 +
 +
 +#ifdef __EMSCRIPTEN__
-+void chd_file_compressor::wasm_par_complete_item(void *itemp, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen, const uint8_t *data)
++// The coordinator validates the entire reply first. Only it supplies item
++// addresses, in submission order. Meta uses wasm_helper_compress_batch's layout.
++void chd_file_compressor::wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count) noexcept
 +{
-+	work_item &item = *reinterpret_cast<work_item *>(itemp);
-+	item.m_hash[0].m_crc16 = util::crc16_t(uint16_t(crc16));
-+	memcpy(item.m_hash[0].m_sha1.m_raw, sha1, sizeof(item.m_hash[0].m_sha1.m_raw));
-+	item.m_compression = int8_t(compression);
-+	item.m_complen = complen;
-+	memcpy(item.m_compressed, data, complen);
-+	item.m_status = WS_COMPLETE;
++	for (uint32_t i = 0; i < count; ++i, meta += 8)
++	{
++		work_item &item = *reinterpret_cast<work_item *>(items[i]);
++		item.m_compression = int8_t(meta[0]);
++		item.m_complen = meta[1];
++		item.m_hash[0].m_crc16 = util::crc16_t(uint16_t(meta[2]));
++		memcpy(item.m_hash[0].m_sha1.m_raw, meta + 3, 20);
++		if (item.m_compression >= 0)
++		{
++			memcpy(item.m_compressed, data, item.m_complen);
++			data += item.m_complen;
++		}
++		item.m_status = WS_COMPLETE;
++	}
 +}
 +
-+uint8_t *chd_file_compressor::wasm_par_item_compbuf(void *itemp) noexcept
++extern "C" EMSCRIPTEN_KEEPALIVE void wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count)
 +{
-+	return reinterpret_cast<work_item *>(itemp)->m_compressed;
-+}
-+
-+void chd_file_compressor::wasm_par_complete_item_inplace(void *itemp, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen) noexcept
-+{
-+	work_item &item = *reinterpret_cast<work_item *>(itemp);
-+	item.m_hash[0].m_crc16 = util::crc16_t(uint16_t(crc16));
-+	memcpy(item.m_hash[0].m_sha1.m_raw, sha1, sizeof(item.m_hash[0].m_sha1.m_raw));
-+	item.m_compression = int8_t(compression);
-+	item.m_complen = complen;
-+	item.m_status = WS_COMPLETE;
-+}
-+
-+extern "C" EMSCRIPTEN_KEEPALIVE void wasm_par_complete(void *item, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen, const uint8_t *data)
-+{
-+	chd_file_compressor::wasm_par_complete_item(item, crc16, sha1, compression, complen, data);
-+}
-+
-+extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_par_item_compbuf(void *item)
-+{
-+	return chd_file_compressor::wasm_par_item_compbuf(item);
-+}
-+
-+extern "C" EMSCRIPTEN_KEEPALIVE void wasm_par_complete_inplace(void *item, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen)
-+{
-+	chd_file_compressor::wasm_par_complete_item_inplace(item, crc16, sha1, compression, complen);
++	chd_file_compressor::wasm_par_complete_batch(items, meta, data, count);
 +}
 +
 +bool chd_file_compressor::wasm_ckpt_restore_chunk(uint32_t start_hunk, const uint8_t *entries32, uint32_t count)
@@ -5841,7 +5866,7 @@
  };
  
  
-@@ -449,12 +499,42 @@
+@@ -449,12 +499,40 @@
  	// compression management
  	void compress_begin();
  	std::error_condition compress_continue(double &progress, double &ratio);
@@ -5855,9 +5880,7 @@
 +
 +#ifdef __EMSCRIPTEN__
 +	// browser build: completion callback for hunks compressed by helper workers
-+	static void wasm_par_complete_item(void *item, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen, const uint8_t *data);
-+	static uint8_t *wasm_par_item_compbuf(void *item) noexcept;
-+	static void wasm_par_complete_item_inplace(void *item, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen) noexcept;
++	static void wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count) noexcept;
 +	// Discpress: crash-resumable checkpoint restore helper (populates m_rawmap and m_current_map)
 +	bool wasm_ckpt_restore_chunk(uint32_t start_hunk, const uint8_t *entries32, uint32_t count);
 +	// Discpress: progress & read-ahead introspection for compress_common (copy & -op parent walk)
@@ -5884,7 +5907,7 @@
  	// hash map for looking up values
  	class hashmap
  	{
-@@ -472,11 +552,12 @@
+@@ -472,11 +550,12 @@
  		static constexpr uint64_t NOT_FOUND = ~uint64_t(0);
  
  	private:
@@ -5899,7 +5922,7 @@
  			util::sha1_t        m_sha1;             // SHA-1 of the block
  		};
  
-@@ -490,8 +571,8 @@
+@@ -490,8 +569,8 @@
  			entry_t             m_array[16384];     // array of entries
  		};
  
@@ -5910,7 +5933,7 @@
  		entry_block *       m_block_list;           // list of allocated blocks
  	};
  
-@@ -515,8 +596,7 @@
+@@ -515,8 +594,7 @@
  	struct work_item
  	{
  		work_item()
@@ -5920,7 +5943,7 @@
  			, m_status(WS_READY)
  			, m_hunknum(0)
  			, m_data(nullptr)
-@@ -524,12 +604,11 @@
+@@ -524,12 +602,11 @@
  			, m_complen(0)
  			, m_compression(0)
  			, m_codecs(nullptr)
@@ -5935,7 +5958,7 @@
  		std::atomic<int32_t>  m_status;           // current status of this item
  		uint32_t              m_hunknum;          // number of the hunk we're working on
  		uint8_t *             m_data;             // pointer to the data we are working on
-@@ -537,20 +616,25 @@
+@@ -537,20 +614,25 @@
  		uint32_t              m_complen;          // compressed data length
  		int8_t                m_compression;      // type of compression used
  		chd_compressor_group *m_codecs;         // codec instance
@@ -5966,7 +5989,7 @@
  	uint64_t                m_total_out;        // total bytes out
  	util::sha1_creator      m_compsha1;         // running SHA-1 on raw data
  
-@@ -558,22 +642,51 @@
+@@ -558,22 +640,51 @@
  	hashmap                 m_parent_map;       // hash map for parent
  	hashmap                 m_current_map;      // hash map for current
  
@@ -6028,7 +6051,7 @@
  
 --- a/src/lib/util/chdcodec.cpp
 +++ b/src/lib/util/chdcodec.cpp
-@@ -20,9 +20,12 @@
+@@ -20,9 +20,18 @@
  
  #include <zlib.h>
  #include <zstd.h>
@@ -6038,10 +6061,16 @@
  #include <cstring>
  #include <new>
 +#include <type_traits>
++
++#ifdef DISCPRESS_CODEC_PROFILE
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#endif
  
  
  namespace {
-@@ -39,6 +42,11 @@
+@@ -39,6 +48,11 @@
  //  TYPE DEFINITIONS
  //**************************************************************************
  
@@ -6053,7 +6082,7 @@
  // ======================> chd_zlib_allocator
  
  // allocation helper class for zlib
-@@ -59,7 +67,7 @@
+@@ -59,7 +73,7 @@
  
  	static constexpr int MAX_ZLIB_ALLOCS = 64;
  
@@ -6062,7 +6091,7 @@
  };
  
  
-@@ -80,6 +88,7 @@
+@@ -80,6 +94,7 @@
  	// internal state
  	z_stream                m_deflater;
  	chd_zlib_allocator      m_allocator;
@@ -6070,7 +6099,7 @@
  };
  
  
-@@ -157,7 +166,7 @@
+@@ -157,7 +172,7 @@
  	static void fast_free(ISzAllocPtr p, void *address);
  
  	static constexpr int MAX_LZMA_ALLOCS = 64;
@@ -6079,7 +6108,7 @@
  };
  
  
-@@ -175,12 +184,13 @@
+@@ -175,12 +190,13 @@
  	virtual uint32_t compress(const uint8_t *src, uint32_t srclen, uint8_t *dest) override;
  
  	// helpers
@@ -6094,7 +6123,7 @@
  };
  
  
-@@ -259,6 +269,7 @@
+@@ -259,6 +275,7 @@
  	// internal state
  	bool            m_big_endian;
  	flac_encoder    m_encoder;
@@ -6102,7 +6131,7 @@
  };
  
  
-@@ -303,6 +314,7 @@
+@@ -303,6 +320,7 @@
  	flac_encoder        m_encoder;
  	z_stream            m_deflater;
  	chd_zlib_allocator  m_allocator;
@@ -6110,7 +6139,7 @@
  	std::vector<uint8_t>      m_buffer;
  };
  
-@@ -351,33 +363,50 @@
+@@ -351,35 +369,52 @@
  	// core functionality
  	virtual uint32_t compress(const uint8_t *src, uint32_t srclen, uint8_t *dest) override
  	{
@@ -6175,9 +6204,12 @@
 +		m_base_compressor.set_limit((m_limit > header_bytes) ? (m_limit - header_bytes) : 1);
 +		uint32_t complen = m_base_compressor.compress(prep.base_data.data(), frames * cdrom_file::MAX_SECTOR_DATA, &dest[header_bytes]);
  		if (complen >= srclen)
- 			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+-			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++			return UINT32_MAX;
  
-@@ -387,8 +416,39 @@
+ 		// write compressed length
+ 		if (complen_bytes > 2)
+@@ -387,8 +422,33 @@
  		else
  			put_u16be(&dest[ecc_bytes], complen);
  
@@ -6187,7 +6219,7 @@
 +		// up to frames * 96 bytes past it. A result that doesn't fit reaches the limit, so it never wins)
 +		uint32_t const limit = std::min(m_limit, hunkbytes());
 +		if (header_bytes + complen >= limit)
-+			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++			return UINT32_MAX;
 +		uint32_t const sub_limit = limit - header_bytes - complen;
 +		uint32_t const sub_srclen = frames * cdrom_file::MAX_SUBCODE_DATA;
 +		if constexpr (std::is_same_v<SubcodeCompressor, chd_zlib_compressor>)
@@ -6196,25 +6228,19 @@
 +			{
 +				prep.subcode_zlib_tried = true;
 +				prep.subcode_zlib.resize(sub_srclen);
-+				try
-+				{
-+					m_subcode_compressor.set_limit(sub_srclen);
-+					prep.subcode_zlib_len = m_subcode_compressor.compress(prep.subcode_data.data(), sub_srclen, prep.subcode_zlib.data());
-+				}
-+				catch (...)
-+				{
-+					prep.subcode_zlib_len = UINT32_MAX;
-+				}
++				m_subcode_compressor.set_limit(sub_srclen);
++				prep.subcode_zlib_len = m_subcode_compressor.compress(prep.subcode_data.data(), sub_srclen, prep.subcode_zlib.data());
 +			}
-+			if (prep.subcode_zlib_len == UINT32_MAX || prep.subcode_zlib_len >= sub_limit)
-+				throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++			if (prep.subcode_zlib_len >= sub_limit)
++				return UINT32_MAX;
 +			memcpy(&dest[header_bytes + complen], prep.subcode_zlib.data(), prep.subcode_zlib_len);
 +			return header_bytes + complen + prep.subcode_zlib_len;
 +		}
 +		else
 +		{
 +			m_subcode_compressor.set_limit(sub_limit);
-+			return header_bytes + complen + m_subcode_compressor.compress(prep.subcode_data.data(), sub_srclen, &dest[header_bytes + complen]);
++			uint32_t const sub = m_subcode_compressor.compress(prep.subcode_data.data(), sub_srclen, &dest[header_bytes + complen]);
++			return sub >= sub_limit ? UINT32_MAX : header_bytes + complen + sub;
 +		}
  	}
  
@@ -6247,12 +6273,12 @@
  		if (compressor_list[codecnum] != CHD_CODEC_NONE)
  		{
  			m_compressor[codecnum] = chd_codec_list::new_compressor(compressor_list[codecnum], chd);
-@@ -735,58 +802,142 @@
+@@ -735,58 +802,185 @@
  //  compression for this hunk
  //-------------------------------------------------
  
 -int8_t chd_compressor_group::find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen)
-+int8_t chd_compressor_group::find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen, uint32_t codecs)
++int8_t chd_compressor_group::find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen, uint32_t codecs, bool copy_stored)
  {
  	// determine best compression technique
  	complen = m_hunkbytes;
@@ -6328,21 +6354,54 @@
 +		if (codecnum != m_last_best)
 +			order[count++] = codecnum;
 +
++#ifdef DISCPRESS_CODEC_PROFILE
++	// Diagnostic native build only. Sample one attempt per 64 per slot.
++	struct slot_stats
++	{
++		std::atomic<uint64_t> attempts{}, capacity{}, wins{}, errors{}, samples{}, nanos{};
++		~slot_stats()
+ 		{
+-			// attempt to compress, swallowing errors
+-			try
++			if (attempts)
++				std::fprintf(stderr, "slot %d attempts %llu capacity %llu wins %llu exceptions %llu samples %llu ns %llu\n",
++					slot, (unsigned long long)attempts.load(), (unsigned long long)capacity.load(),
++					(unsigned long long)wins.load(), (unsigned long long)errors.load(),
++					(unsigned long long)samples.load(), (unsigned long long)nanos.load());
++		}
++		int slot;
++	};
++	static slot_stats stats[4] = { { .slot = 0 }, { .slot = 1 }, { .slot = 2 }, { .slot = 3 } };
++#endif
 +	auto try_slot = [&](int codecnum)
 +	{
 +		try
- 		{
--			// attempt to compress, swallowing errors
++		{
 +			bool const precedes = (compression >= 0) && (codecnum < compression);
 +			m_compressor[codecnum]->set_limit(precedes ? complen + 1 : complen);
 +
++#ifdef DISCPRESS_CODEC_PROFILE
++			auto &stat = stats[codecnum];
++			bool const sample = (stat.attempts.fetch_add(1) % 64 == 0);
++			auto const start = sample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++#endif
 +			uint32_t compbytes = m_compressor[codecnum]->compress_prepared(m_cd_prep, src, m_hunkbytes, &m_compress_test[0]);
-+#if CHDCODEC_VERIFY_COMPRESSION
- 			try
++#ifdef DISCPRESS_CODEC_PROFILE
++			if (sample)
  			{
 -				// if this is the best one, copy the data into the permanent buffer
 -				uint32_t compbytes = m_compressor[codecnum]->compress(src, m_hunkbytes, &m_compress_test[0]);
--#if CHDCODEC_VERIFY_COMPRESSION
++				stat.nanos += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
++				stat.samples++;
++			}
++			if (compbytes == UINT32_MAX)
++				stat.capacity++;
++#endif
++			if (compbytes == UINT32_MAX)
++				return;
+ #if CHDCODEC_VERIFY_COMPRESSION
++			try
++			{
 +				memset(m_decompressed, 0, m_hunkbytes);
 +				m_decompressor[codecnum]->decompress(m_compress_test, compbytes, m_decompressed, m_hunkbytes);
 +			}
@@ -6393,15 +6452,21 @@
 +				memcpy(compressed, &m_compress_test[0], compbytes);
  			}
  		}
-+		catch (...)
++		catch (std::error_condition const &err)
 +		{
++#ifdef DISCPRESS_CODEC_PROFILE
++			stats[codecnum].errors++;
++#endif
++			// AVHU uses compression errors to decline individual frames.
++			if (m_codec_types[codecnum] != CHD_CODEC_AVHUFF || err != chd_file::error::COMPRESSION_ERROR)
++				throw;
 +		}
 +	};
 +
 +	for (int const codecnum : order)
 +		if (m_compressor[codecnum] && ((active_mask >> codecnum) & 1))
 +			try_slot(codecnum);
-+
+ 
 +	// Discpress: in --codecplan CD data mode, if cdlz output exceeded 75% (high-entropy hunk),
 +	// try cdzl as fallback using the already-prepared ECC/subcode cache
 +	if (adaptive_cdzl && complen > (m_hunkbytes * 3) / 4)
@@ -6410,15 +6475,20 @@
 +			if (m_compressor[slot] && m_codec_types[slot] == CHD_CODEC_CD_ZLIB && !((active_mask >> slot) & 1))
 +				try_slot(slot);
 +	}
- 
++
++#ifdef DISCPRESS_CODEC_PROFILE
++	if (compression >= 0)
++		stats[compression].wins++;
++#endif
  	// if the best is none, copy it over
- 	if (compression == -1)
+-	if (compression == -1)
++	if (compression == -1 && copy_stored)
  		memcpy(compressed, src, m_hunkbytes);
 +	m_last_best = compression;
  	return compression;
  }
  
-@@ -847,27 +998,32 @@
+@@ -847,27 +1041,32 @@
  	// reuse a hunk if we can
  	for (int scan = 0; scan < MAX_ZLIB_ALLOCS; scan++)
  	{
@@ -6459,7 +6529,7 @@
  }
  
  
-@@ -881,12 +1037,12 @@
+@@ -881,12 +1080,12 @@
  	auto *codec = reinterpret_cast<chd_zlib_allocator *>(opaque);
  
  	// find the hunk
@@ -6475,7 +6545,7 @@
  			return;
  		}
  }
-@@ -904,6 +1060,15 @@
+@@ -904,6 +1103,15 @@
  chd_zlib_compressor::chd_zlib_compressor(chd_file &chd, uint32_t hunkbytes, bool lossy)
  	: chd_compressor(chd, hunkbytes, lossy)
  {
@@ -6491,7 +6561,7 @@
  	// initialize the deflater
  	m_deflater.next_in = (Bytef *)this; // bogus, but that's ok
  	m_deflater.avail_in = 0;
-@@ -924,7 +1089,10 @@
+@@ -924,7 +1132,10 @@
  
  chd_zlib_compressor::~chd_zlib_compressor()
  {
@@ -6503,7 +6573,7 @@
  }
  
  
-@@ -934,12 +1102,24 @@
+@@ -934,12 +1145,24 @@
  
  uint32_t chd_zlib_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
@@ -6514,7 +6584,7 @@
 +		uint32_t const destlen = std::min(srclen, m_limit);
 +		size_t const complen = (destlen > 1) ? libdeflate_deflate_compress(m_libdeflate, src, srclen, dest, destlen - 1) : 0;
 +		if (!complen)
-+			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++			return UINT32_MAX;
 +		return uint32_t(complen);
 +	}
 +
@@ -6529,16 +6599,20 @@
  	m_deflater.total_out = 0;
  	int zerr = deflateReset(&m_deflater);
  	if (zerr != Z_OK)
-@@ -949,7 +1129,7 @@
+@@ -948,8 +1171,10 @@
+ 	// do it
  	zerr = deflate(&m_deflater, Z_FINISH);
  
- 	// if we ended up with more data than we started with, return an error
+-	// if we ended up with more data than we started with, return an error
 -	if (zerr != Z_STREAM_END || m_deflater.total_out >= srclen)
-+	if (zerr != Z_STREAM_END || m_deflater.total_out >= destlen)
++	// Full output buffers are expected for incompressible input.
++	if (zerr == Z_OK || zerr == Z_BUF_ERROR || (zerr == Z_STREAM_END && m_deflater.total_out >= destlen))
++		return UINT32_MAX;
++	if (zerr != Z_STREAM_END)
  		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
  
  	// otherwise, return the length
-@@ -1059,14 +1239,14 @@
+@@ -1059,14 +1284,14 @@
  
  uint32_t chd_zstd_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
@@ -6556,7 +6630,19 @@
  	while (output.pos < output.size)
  	{
  		result = ZSTD_compressStream2(m_stream, &output, &input, ZSTD_e_end);
-@@ -1192,27 +1372,32 @@
+@@ -1076,9 +1301,9 @@
+ 			break;
+ 	}
+ 
+-	// if we ended up with more data than we started with, return an error
++	// Full output buffers are expected for incompressible input.
+ 	if (output.pos == output.size)
+-		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++		return UINT32_MAX;
+ 
+ 	// otherwise, return the length
+ 	return output.pos;
+@@ -1192,27 +1417,32 @@
  	// reuse a hunk if we can
  	for (int scan = 0; scan < MAX_LZMA_ALLOCS; scan++)
  	{
@@ -6597,7 +6683,7 @@
  }
  
  
-@@ -1229,12 +1414,12 @@
+@@ -1229,12 +1459,12 @@
  	auto *const codec = static_cast<chd_lzma_allocator *>(const_cast<ISzAlloc *>(p));
  
  	// find the hunk
@@ -6613,7 +6699,7 @@
  			return;
  		}
  }
-@@ -1252,8 +1437,17 @@
+@@ -1252,8 +1482,17 @@
  chd_lzma_compressor::chd_lzma_compressor(chd_file &chd, uint32_t hunkbytes, bool lossy)
  	: chd_compressor(chd, hunkbytes, lossy)
  {
@@ -6633,7 +6719,7 @@
  }
  
  
-@@ -1263,6 +1457,8 @@
+@@ -1263,6 +1502,8 @@
  
  chd_lzma_compressor::~chd_lzma_compressor()
  {
@@ -6642,7 +6728,7 @@
  }
  
  
-@@ -1272,34 +1468,12 @@
+@@ -1272,34 +1513,14 @@
  
  uint32_t chd_lzma_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
@@ -6652,6 +6738,8 @@
 +	// run it (Discpress: reuse persistent m_encoder; stop early once output reaches m_limit)
 +	SizeT complen = std::min<SizeT>(srclen, SizeT(m_limit) - 1);
 +	SRes res = LzmaEnc_MemEncode(m_encoder, dest, &complen, src, srclen, 0, nullptr, &m_allocator, &m_allocator);
++	if (res == SZ_ERROR_OUTPUT_EOF)
++		return UINT32_MAX;
 +	if (res != SZ_OK)
  		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
 -
@@ -6682,7 +6770,7 @@
  }
  
  
-@@ -1308,10 +1482,19 @@
+@@ -1308,10 +1529,19 @@
  //  codec
  //-------------------------------------------------
  
@@ -6704,16 +6792,19 @@
  	props.reduceSize = hunkbytes;
  	LzmaEncProps_Normalize(&props);
  }
-@@ -1419,7 +1602,7 @@
+@@ -1419,7 +1649,10 @@
  uint32_t chd_huffman_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
  	uint32_t complen;
 -	if (m_encoder.encode(src, srclen, dest, srclen, complen) != HUFFERR_NONE)
-+	if (m_encoder.encode(src, srclen, dest, std::min(srclen, m_limit - 1), complen) != HUFFERR_NONE) // Discpress: limit
++	auto const err = m_encoder.encode(src, srclen, dest, std::min(srclen, m_limit - 1), complen);
++	if (err == HUFFERR_OUTPUT_BUFFER_TOO_SMALL)
++		return UINT32_MAX;
++	if (err != HUFFERR_NONE)
  		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
  	return complen;
  }
-@@ -1474,6 +1657,8 @@
+@@ -1474,6 +1707,8 @@
  	m_encoder.set_num_channels(2);
  	m_encoder.set_block_size(blocksize(hunkbytes));
  	m_encoder.set_strip_metadata(true);
@@ -6722,7 +6813,7 @@
  }
  
  
-@@ -1483,32 +1668,47 @@
+@@ -1483,32 +1718,47 @@
  
  uint32_t chd_flac_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
@@ -6760,14 +6851,15 @@
 +		complen_le = UINT32_MAX;
 +	}
 +	if ((complen_be == UINT32_MAX) && (complen_le == UINT32_MAX))
-+		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++		return UINT32_MAX;
  
 -	// pick the best one and add a byte
 +	// pick the best one and add a byte (Discpress: the caller can't use complen + 1 >= limit either)
  	uint32_t complen = std::min(complen_le, complen_be);
 -	if (complen + 1 >= hunkbytes())
+-		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
 +	if (complen + 1 >= hunkbytes() || complen + 1 >= m_limit)
- 		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++		return UINT32_MAX;
  
 -	// if big-endian was better, re-do it
 +	// if big-endian was better, use it (Discpress: copied, not encoded a third time)
@@ -6783,7 +6875,7 @@
  	}
  	return complen + 1;
  }
-@@ -1555,6 +1755,9 @@
+@@ -1555,6 +1805,9 @@
  
  void chd_flac_decompressor::decompress(const uint8_t *src, uint32_t complen, uint8_t *dest, uint32_t destlen)
  {
@@ -6793,7 +6885,7 @@
  	// determine the endianness
  	bool swap_endian;
  	if (src[0] == 'L')
-@@ -1602,6 +1805,16 @@
+@@ -1602,6 +1855,16 @@
  	m_encoder.set_num_channels(2);
  	m_encoder.set_block_size(blocksize((hunkbytes / cdrom_file::FRAME_SIZE) * cdrom_file::MAX_SECTOR_DATA));
  	m_encoder.set_strip_metadata(true);
@@ -6810,7 +6902,7 @@
  
  	// initialize the deflater
  	m_deflater.next_in = (Bytef *)this; // bogus, but that's ok
-@@ -1623,7 +1836,10 @@
+@@ -1623,7 +1886,10 @@
  
  chd_cd_flac_compressor::~chd_cd_flac_compressor()
  {
@@ -6822,7 +6914,7 @@
  }
  
  
-@@ -1642,16 +1858,30 @@
+@@ -1642,16 +1908,32 @@
  		memcpy(&m_buffer[frames * cdrom_file::MAX_SECTOR_DATA + framenum * cdrom_file::MAX_SUBCODE_DATA], &src[framenum * cdrom_file::FRAME_SIZE + cdrom_file::MAX_SECTOR_DATA], cdrom_file::MAX_SUBCODE_DATA);
  	}
  
@@ -6837,26 +6929,42 @@
  
  	// finish up
  	uint32_t complen = m_encoder.finish();
-+	if (!encoded || complen >= std::min(m_limit, hunkbytes()))
++	if (!encoded && !m_encoder.gave_up())
 +		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++	if (!encoded || complen >= std::min(m_limit, hunkbytes()))
++		return UINT32_MAX;
  
  	// deflate the subcode data
 +	if (m_libdeflate)
 +	{
 +		uint32_t const limit = std::min(m_limit, srclen);
 +		if (complen >= limit)
-+			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++			return UINT32_MAX;
 +		size_t const sublen = (limit - complen > 1)
 +			? libdeflate_deflate_compress(m_libdeflate, &m_buffer[frames * cdrom_file::MAX_SECTOR_DATA], frames * cdrom_file::MAX_SUBCODE_DATA, &dest[complen], limit - complen - 1)
 +			: 0;
 +		if (!sublen)
-+			throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
++			return UINT32_MAX;
 +		return complen + uint32_t(sublen);
 +	}
  	m_deflater.next_in = const_cast<Bytef *>(&m_buffer[frames * cdrom_file::MAX_SECTOR_DATA]);
  	m_deflater.avail_in = frames * cdrom_file::MAX_SUBCODE_DATA;
  	m_deflater.total_in = 0;
-@@ -1771,6 +2001,8 @@
+@@ -1665,9 +1947,11 @@
+ 	// do it
+ 	zerr = deflate(&m_deflater, Z_FINISH);
+ 
+-	// if we ended up with more data than we started with, return an error
++	// Full output buffers are expected for incompressible input.
+ 	complen += m_deflater.total_out;
+-	if (zerr != Z_STREAM_END || complen >= srclen)
++	if (zerr == Z_OK || zerr == Z_BUF_ERROR || (zerr == Z_STREAM_END && complen >= srclen))
++		return UINT32_MAX;
++	if (zerr != Z_STREAM_END)
+ 		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
+ 	return complen;
+ }
+@@ -1771,6 +2055,8 @@
  void chd_cd_flac_decompressor::decompress(const uint8_t *src, uint32_t complen, uint8_t *dest, uint32_t destlen)
  {
  	// reset and decode
@@ -6865,7 +6973,7 @@
  	uint32_t frames = destlen / cdrom_file::FRAME_SIZE;
  	if (!m_decoder.reset(44100, 2, chd_cd_flac_compressor::blocksize(frames * cdrom_file::MAX_SECTOR_DATA), src, complen))
  		throw std::error_condition(chd_file::error::DECOMPRESSION_ERROR);
-@@ -1780,6 +2012,8 @@
+@@ -1780,6 +2066,8 @@
  
  	// inflate the subcode data
  	uint32_t offset = m_decoder.finish();
@@ -6874,7 +6982,7 @@
  	m_inflater.next_in = const_cast<Bytef *>(src + offset);
  	m_inflater.avail_in = complen - offset;
  	m_inflater.total_in = 0;
-@@ -1950,8 +2184,8 @@
+@@ -1950,8 +2238,8 @@
  
  void chd_avhuff_decompressor::decompress(const uint8_t *src, uint32_t complen, uint8_t *dest, uint32_t destlen)
  {
@@ -6912,7 +7020,7 @@
  	virtual uint32_t compress(const uint8_t *src, uint32_t srclen, uint8_t *dest) = 0;
 +	virtual uint32_t compress_prepared(cd_prep_cache &prep, const uint8_t *src, uint32_t srclen, uint8_t *dest) { return compress(src, srclen, dest); }
 +
-+	// Discpress: a result of limit bytes or more can't be used, so a codec may give up (throw)
++	// Discpress: a result of limit bytes or more can't be used, so a codec may return UINT32_MAX
 +	// as soon as it knows its output will be that large; results below the limit are unaffected
 +	void set_limit(uint32_t limit) noexcept { m_limit = limit; }
 +
@@ -6929,7 +7037,7 @@
 -	int8_t find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen);
 +	// find the best compressor (Discpress: among the codecs whose slot bits are set in codecs;
 +	// bit 4 = adaptive cdzl fallback when cdlz output exceeds 75% of hunkbytes; bit 5 = 200ns PCM probe for flac)
-+	int8_t find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen, uint32_t codecs = 0x0f);
++	int8_t find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen, uint32_t codecs = 0x0f, bool copy_stored = true);
 +	void reset_batch_state() noexcept { m_last_best = -1; }
  
  private:
@@ -7427,7 +7535,120 @@
  				while (repcount--)
  					m_huffnode[curnode++].m_numbits = nodebits;
  			}
-@@ -631,6 +633,8 @@
+@@ -526,6 +528,7 @@
+ 	// make a list of all non-zero nodes
+ 	std::vector<node_t *> list(m_numcodes * 2);
+ 	int listitems = 0;
++	uint32_t maxweight = 0;
+ 	memset(m_huffnode, 0, m_numcodes * sizeof(m_huffnode[0]));
+ 	for (int curcode = 0; curcode < m_numcodes; curcode++)
+ 		if (m_datahisto[curcode] != 0)
+@@ -535,49 +538,64 @@
+ 			m_huffnode[curcode].m_bits = curcode;
+ 
+ 			// scale the weight by the current effective length, ensuring we don't go to 0
+-			m_huffnode[curcode].m_weight = uint64_t(m_datahisto[curcode]) * uint64_t(totalweight) / uint64_t(totaldata);
++			m_huffnode[curcode].m_weight = (totalweight == totaldata) ? m_datahisto[curcode]
++				: uint64_t(m_datahisto[curcode]) * uint64_t(totalweight) / uint64_t(totaldata);
++			maxweight = std::max(maxweight, m_huffnode[curcode].m_weight);
+ 			if (m_huffnode[curcode].m_weight == 0)
+ 				m_huffnode[curcode].m_weight = 1;
+ 		}
+-/*
+-        fprintf(stderr, "Pre-sort:\n");
+-        for (int i = 0; i < listitems; i++) {
+-            fprintf(stderr, "weight: %d code: %d\n", list[i]->m_weight, list[i]->m_bits);
+-        }
+-*/
+-	// sort the list by weight, largest weight first
+-	qsort(&list[0], listitems, sizeof(list[0]), tree_node_compare);
+-/*
+-        fprintf(stderr, "Post-sort:\n");
+-        for (int i = 0; i < listitems; i++) {
+-            fprintf(stderr, "weight: %d code: %d\n", list[i]->m_weight, list[i]->m_bits);
+-        }
+-        fprintf(stderr, "===================\n");
+-*/
+-	// now build the tree
+-	int nextalloc = m_numcodes;
+-	while (listitems > 1)
+-	{
+-		// remove lowest two items
+-		node_t &node1 = *list[--listitems];
+-		node_t &node0 = *list[--listitems];
+-
+-		// create new node
+-		node_t &newnode = m_huffnode[nextalloc++];
+-		newnode.m_parent = nullptr;
+-		node0.m_parent = node1.m_parent = &newnode;
+-		newnode.m_weight = node0.m_weight + node1.m_weight;
+-
+-		// insert into list at appropriate location
+-		int curitem;
+-		for (curitem = 0; curitem < listitems; curitem++)
+-			if (newnode.m_weight > list[curitem]->m_weight)
+-			{
+-				memmove(&list[curitem+1], &list[curitem], (listitems - curitem) * sizeof(list[0]));
+-				break;
+-			}
+-		list[curitem] = &newnode;
+-		listitems++;
++
++	// Discpress: small hunks usually have a narrow range of symbol counts.
++	// Stable buckets give exactly the original descending weight, ascending
++	// symbol order. Use the original comparison for wider histograms.
++	if (maxweight < 256 && m_numcodes == 256)
++	{
++		unsigned positions[256] = {};
++		for (int i = 0; i < listitems; ++i)
++			++positions[list[i]->m_weight];
++		unsigned offset = 0;
++		for (int w = int(std::max(maxweight, 1u)); w > 0; --w)
++		{
++			unsigned const count = positions[w];
++			positions[w] = offset;
++			offset += count;
++		}
++		for (unsigned code = 0; code < m_numcodes; ++code)
++			if (m_datahisto[code])
++				list[positions[m_huffnode[code].m_weight]++] = &m_huffnode[code];
++	}
++	else
++		qsort(list.data(), listitems, sizeof(list[0]), tree_node_compare);
++
++	// Parent weights never decrease. Keep a second queue in the unused
++	// half of list instead of searching and moving the whole list per merge.
++	// MAME inserts after equal weights and removes from the end, so parents
++	// precede leaves on ties and the newest equal parent is consumed first.
++	node_t **parents = list.data() + m_numcodes;
++	int head = 0, tail = 0;
++	auto take = [&]() -> node_t *
++	{
++		if (head == tail || (listitems && list[listitems - 1]->m_weight < parents[head]->m_weight))
++			return list[--listitems];
++		node_t *result = parents[head];
++		// Before a node is merged its parent link holds the previous equal node.
++		if (result->m_parent)
++			parents[head] = result->m_parent;
++		else
++			++head;
++		return result;
++	};
++	int const merges = listitems - 1;
++	for (int i = 0; i < merges; ++i)
++	{
++		node_t *a = take(), *b = take();
++		node_t &parent = m_huffnode[m_numcodes + i];
++		parent.m_weight = a->m_weight + b->m_weight;
++		a->m_parent = b->m_parent = &parent;
++		parent.m_parent = nullptr;
++		if (head < tail && parents[tail - 1]->m_weight == parent.m_weight)
++			parent.m_parent = parents[--tail];
++		parents[tail++] = &parent;
+ 	}
+ 
+ 	// compute the number of bits in each code, and fill in another histogram
+@@ -631,6 +649,8 @@
  		uint32_t nextstart = (curstart + bithisto[codelen]) >> 1;
  		if (codelen != 1 && nextstart * 2 != (curstart + bithisto[codelen]))
  			return HUFFERR_INTERNAL_INCONSISTENCY;
@@ -7436,7 +7657,7 @@
  		bithisto[codelen] = curstart;
  		curstart = nextstart;
  	}
-@@ -653,6 +657,10 @@
+@@ -653,6 +673,10 @@
  
  void huffman_context_base::build_lookup_table()
  {
@@ -7447,7 +7668,7 @@
  	// iterate over all codes
  	for (int curcode = 0; curcode < m_numcodes; curcode++)
  	{
-@@ -665,10 +673,10 @@
+@@ -665,10 +689,10 @@
  
  			// fill all matching entries
  			int shift = m_maxbits - node.m_numbits;
@@ -7462,6 +7683,21 @@
  		}
  	}
  }
+@@ -710,6 +734,14 @@
+ 	if (err != HUFFERR_NONE)
+ 		return err;
+ 
++	// Discpress: tree bits plus the exact encoded histogram length, before
++	// writing any symbols. Equality still fits, including a lower-slot tie.
++	uint64_t required = bitbuf.bits_written();
++	for (uint32_t code = 0; code < m_numcodes; ++code)
++		required += uint64_t(m_datahisto[code]) * m_huffnode[code].m_numbits;
++	if (required > uint64_t(dlength) * 8)
++		return HUFFERR_OUTPUT_BUFFER_TOO_SMALL;
++
+ 	// then encode the data
+ 	for (uint32_t cur = 0; cur < slength; cur++)
+ 		encode_one(bitbuf, source[cur]);
 --- a/src/lib/util/unicode.cpp
 +++ b/src/lib/util/unicode.cpp
 @@ -16,71 +16,12 @@

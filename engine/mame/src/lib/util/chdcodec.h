@@ -85,7 +85,7 @@ public:
 	virtual uint32_t compress(const uint8_t *src, uint32_t srclen, uint8_t *dest) = 0;
 	virtual uint32_t compress_prepared(cd_prep_cache &prep, const uint8_t *src, uint32_t srclen, uint8_t *dest) { return compress(src, srclen, dest); }
 
-	// Discpress: a result of limit bytes or more can't be used, so a codec may give up (throw)
+	// Discpress: a result of limit bytes or more can't be used, so a codec may return UINT32_MAX
 	// as soon as it knows its output will be that large; results below the limit are unaffected
 	void set_limit(uint32_t limit) noexcept { m_limit = limit; }
 
@@ -140,7 +140,7 @@ public:
 
 	// find the best compressor (Discpress: among the codecs whose slot bits are set in codecs;
 	// bit 4 = adaptive cdzl fallback when cdlz output exceeds 75% of hunkbytes; bit 5 = 200ns PCM probe for flac)
-	int8_t find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen, uint32_t codecs = 0x0f);
+	int8_t find_best_compressor(const uint8_t *src, uint8_t *compressed, uint32_t &complen, uint32_t codecs = 0x0f, bool copy_stored = true);
 	void reset_batch_state() noexcept { m_last_best = -1; }
 
 private:

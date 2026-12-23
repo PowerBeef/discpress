@@ -128,7 +128,7 @@ Synthetic discs can't match real Redump checksums, so `make_fixtures.py` also wr
 database rows matching some fixtures' size and CRC-32. The test server merges them into the page's
 game database when it is requested as `/discpress.html?testdb=1` (`app.open({ testdb: true })`).
 
-## What the tests cover (`ui/`, 25 specs / 494 tests)
+## What the tests cover (`ui/`)
 
 | Spec | Covers |
 |---|---|
@@ -166,15 +166,28 @@ logic problems but not WebKit-specific rendering.
 
 ## Benchmarks (`bench/bench.js`)
 
-Times real conversions through the UI (from pressing the button to the finished state, measured
-with the page's own clock) and the same work with native chdman. Options:
-`--fixtures`, `--quick`, `--ops create,extract`, `--threads 1,2,4`, `--simd on,off`,
-`--presets default,plan,fast,zstd,none` (`plan` and `fast` use the engine's own options and are checked against `build/chdman-native`), `--repeat N`, `--html PATH`, `--label NAME`,
-`--compare FILE|latest`, `--cd-mb`, `--dvd-mb`, `--no-native`, `--no-native-timing`, `--no-verify`.
+The harness times real UI runs and compares outputs to native chdman. It uses a fresh persistent profile per run. Choose `--browser chromium` or `--browser webkit` and optionally `--phone` for touch emulation. Keep device measurements separate.
 
-Each run writes `.cache/bench/<time>-<label>.json` and `.md`: seconds (median), throughput,
-compression ratio, peak memory of the browser, time relative to native chdman, change against a
-previous run, and whether the output was byte-identical to native chdman.
+```sh
+# From the repository root
+npm --prefix tests run bench -- --fixtures psp-umd --browser webkit --phone --ops create --presets default,plan,fast,zstd,ultra --threads 4 --no-native-timing
+npm --prefix tests run bench -- --fixtures bench-psp-96 --ops create,extract,verify --threads 1,4,auto --repeat 5
+npm --prefix tests run bench -- --fixtures bench-cd,bench-dvd --cd-mb 64 --dvd-mb 128 --threads 4 --ops create
+bash tests/bench/check-huffman.sh
+```
+
+Use `--fixtures` to select ordinary fixtures such as `psp-cso` or synthetic UMD images named `bench-psp-` followed by `96`, `512`, `1536`, `mixed`, `pcm`, `random` or `padding`. Large inputs need several GiB of free memory and disk space. They are generated on demand. For a short run use `--quick`. Other options include `--simd on,off`, `--html PATH`, `--label NAME`, `--compare FILE|latest`, `--no-native`, `--no-native-timing` and `--no-verify`. Extraction and verification require native input. Uncompressed CHDs lack the raw checksum required by the verify benchmark.
+
+The expected arguments come from the fixture and preset, independently of the page. PSP uses 2,048-byte hunks. Standard output is checked against upstream 0.289. Engine options require `build/chdman-native`. Extraction compares the file set including cue sheets, normalizing cue line endings. Verify checks both readers. `--adaptive --threads auto` enables a benchmark-only experiment that tries one fewer helper after three comparable slow windows and restores the original limit if throughput drops. It leaves product policy unchanged.
+
+Reports go to `tests/.cache/bench/`. JSON includes worker arguments, helper count, storage path, fallback and quota, progress milestones, worker timing, checkpoint and transfer counters, plus selection-to-ready and export timings. RSS is sampled across the browser process tree. Read it separately from WebAssembly heap sizes. Use a quiet machine and interleave candidate and baseline trials.
+
+The Huffman check compiles a temporary differential driver against both the upstream checkout in `third_party/mame` and the fork. To inspect native codec attempts, capacity rejections, winners, exceptions and sampled time in nanoseconds, build with a separate object directory. The default build excludes this instrumentation.
+
+```sh
+make -s -C wasm -j4 T=native M=../engine/mame O=../build/obj-profile NATIVE=../build/chdman-profile OPT='-O2 -g0 -DDISCPRESS_CODEC_PROFILE' native
+build/chdman-profile createdvd -i tests/.cache/fixtures/frwl.iso -o tests/.cache/profile.chd -hs 2048 -np 1
+```
 
 ## Interaction benchmark
 

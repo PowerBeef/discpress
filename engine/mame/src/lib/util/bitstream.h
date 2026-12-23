@@ -58,6 +58,7 @@ public:
 
 	// getters
 	bool overflow() const { return (m_doffset > m_dlength); }
+	uint64_t bits_written() const { return uint64_t(m_doffset) * 8 + m_bits; }
 
 	// operations
 	void write(uint32_t newbits, int numbits);

@@ -150,10 +150,13 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_compress_batch(uint32_t count, c
 			s_seen[slot] = key;
 
 			uint32_t complen = s_hunkbytes;
-			int8_t const compression = s_group->find_best_compressor(src, s_out.data() + out_pos, complen, codecs_arr ? codecs_arr[k] : 0x0fu);
+			int8_t const compression = s_group->find_best_compressor(src, s_out.data() + out_pos, complen, codecs_arr ? codecs_arr[k] : 0x0fu, false);
 			m[0] = uint32_t(int32_t(compression));
 			m[1] = complen;
-			out_pos += complen;
+			// Stored data is still owned by the coordinator's work item.
+			// Keep its logical length in meta, omit it from the payload.
+			if (compression >= 0)
+				out_pos += complen;
 		}
 		return int(out_pos);
 	}

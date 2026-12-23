@@ -3555,7 +3555,8 @@ std::error_condition chd_file_compressor::compress_continue(double &progress, do
 					item.m_compression = item.m_codecs->find_best_compressor(item.m_data, item.m_compressed, item.m_complen, item.m_try);
 #endif
 				// otherwise, append it compressed and add to the self map
-				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
+				// A parallel helper omits stored payloads. m_data stays live until WS_READY.
+				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compression == -1 ? item.m_data : item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
 				m_total_out += item.m_complen;
 				m_current_map.add(item.m_hunknum, item.m_hash[0].m_crc16, item.m_hash[0].m_sha1);
 			}
@@ -4125,45 +4126,29 @@ std::error_condition chd_file::check_is_av() const noexcept
 
 
 #ifdef __EMSCRIPTEN__
-void chd_file_compressor::wasm_par_complete_item(void *itemp, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen, const uint8_t *data)
+// The coordinator validates the entire reply first. Only it supplies item
+// addresses, in submission order. Meta uses wasm_helper_compress_batch's layout.
+void chd_file_compressor::wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count) noexcept
 {
-	work_item &item = *reinterpret_cast<work_item *>(itemp);
-	item.m_hash[0].m_crc16 = util::crc16_t(uint16_t(crc16));
-	memcpy(item.m_hash[0].m_sha1.m_raw, sha1, sizeof(item.m_hash[0].m_sha1.m_raw));
-	item.m_compression = int8_t(compression);
-	item.m_complen = complen;
-	memcpy(item.m_compressed, data, complen);
-	item.m_status = WS_COMPLETE;
+	for (uint32_t i = 0; i < count; ++i, meta += 8)
+	{
+		work_item &item = *reinterpret_cast<work_item *>(items[i]);
+		item.m_compression = int8_t(meta[0]);
+		item.m_complen = meta[1];
+		item.m_hash[0].m_crc16 = util::crc16_t(uint16_t(meta[2]));
+		memcpy(item.m_hash[0].m_sha1.m_raw, meta + 3, 20);
+		if (item.m_compression >= 0)
+		{
+			memcpy(item.m_compressed, data, item.m_complen);
+			data += item.m_complen;
+		}
+		item.m_status = WS_COMPLETE;
+	}
 }
 
-uint8_t *chd_file_compressor::wasm_par_item_compbuf(void *itemp) noexcept
+extern "C" EMSCRIPTEN_KEEPALIVE void wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count)
 {
-	return reinterpret_cast<work_item *>(itemp)->m_compressed;
-}
-
-void chd_file_compressor::wasm_par_complete_item_inplace(void *itemp, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen) noexcept
-{
-	work_item &item = *reinterpret_cast<work_item *>(itemp);
-	item.m_hash[0].m_crc16 = util::crc16_t(uint16_t(crc16));
-	memcpy(item.m_hash[0].m_sha1.m_raw, sha1, sizeof(item.m_hash[0].m_sha1.m_raw));
-	item.m_compression = int8_t(compression);
-	item.m_complen = complen;
-	item.m_status = WS_COMPLETE;
-}
-
-extern "C" EMSCRIPTEN_KEEPALIVE void wasm_par_complete(void *item, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen, const uint8_t *data)
-{
-	chd_file_compressor::wasm_par_complete_item(item, crc16, sha1, compression, complen, data);
-}
-
-extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_par_item_compbuf(void *item)
-{
-	return chd_file_compressor::wasm_par_item_compbuf(item);
-}
-
-extern "C" EMSCRIPTEN_KEEPALIVE void wasm_par_complete_inplace(void *item, uint32_t crc16, const uint8_t *sha1, int compression, uint32_t complen)
-{
-	chd_file_compressor::wasm_par_complete_item_inplace(item, crc16, sha1, compression, complen);
+	chd_file_compressor::wasm_par_complete_batch(items, meta, data, count);
 }
 
 bool chd_file_compressor::wasm_ckpt_restore_chunk(uint32_t start_hunk, const uint8_t *entries32, uint32_t count)
