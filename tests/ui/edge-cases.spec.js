@@ -379,6 +379,28 @@ test('a running job can be cancelled and run again', async ({ app, page }) => {
   await expect(page.locator('#dock')).toBeVisible();
 });
 
+// Between the end of the conversion and the card saying so, the page records the result. A Cancel there left the
+// card running for ever, with a finished CHD behind it (found by tests/faults, seed 7; 2.3.1 had it too).
+test('Cancel comes too late while the finished result is being recorded', async ({ app, page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, transfer) {
+      if (m.type !== 'record-result') return post.call(this, m, transfer);
+      window.record = () => post.call(this, m, transfer);
+    };
+  });
+  await app.open({ settings: { threads: 1 } });
+  await app.add(fixture('ps2-dvd').add);
+  const card = app.jobs().first();
+  await app.settled(card);
+  await card.locator('.job-foot button.primary').click();
+  await page.waitForFunction(() => window.record);
+  await card.locator('.job-foot button.danger', { hasText: 'Cancel' }).click();
+  await page.evaluate(() => window.record());
+  await app.waitState(card, 'done', 10_000);
+  await expect(card.locator('.result .out')).toHaveCount(1);
+});
+
 // A started job first loads the engine, waits for identification and may measure the device; until
 // chdman runs there was nothing for Cancel to stop, and removing only hid the card (audit, batch 1).
 test('Cancel stops a job that is still identifying the game', async ({ app }) => {

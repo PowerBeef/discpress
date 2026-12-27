@@ -12269,6 +12269,8 @@ function cancelJob(job) {
     updateDock();
     return;
   }
+  // its results are there and being recorded, the card just doesn't say so yet: too late, they stay
+  if (job.state === 'done') return;
   abortStart(job);
   if (job.run) job.cleanupPromise = job.run.cancel();
 }
@@ -12845,8 +12847,8 @@ async function keepResults(job, r, res) {
     if (r.redump.length) await applyRedumpOutputs(job, r.redump);
     else await redumpCheck(job);
   }
-  if (job.aborted || jobs.indexOf(job) < 0) { Recovery.running(null); job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return false; }
-  job.state = 'done';
+  if (job.aborted || jobs.indexOf(job) < 0) { Recovery.running(null); job.resumeFrom = null; forgetStore(r); endCanceled(job); return false; }
+  job.state = 'done'; // (from here on it's too late for Cancel, see cancelJob: only removing the job ends it)
   job.resumeFrom = null;
   job.folderName = spec.outMode === 'stream' && runDir ? (runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name) : '';
   job.outputs = (res.outputs || []).filter(function (o) { return o.name; }).sort(function (a, b) {
