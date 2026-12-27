@@ -124,6 +124,31 @@ The "Default" column is the engine's default on the same inputs, as the "Engine"
 
 In the page (4-core Xeon, SIMD), the "Nearly as small, faster" preset against the default: the benchmark CD in 35.8 s instead of 62.0 s with 1 thread (1.73×) and 10.9 s instead of 17.6 s with 4 (1.62×); the benchmark DVD in 158.0 s instead of 241.3 s (1.53×) and 55.5 s instead of 72.6 s (1.31×). Each CHD equals the native engine's byte for byte. With 4 threads less of the time is compression, so the gain is smaller.
 
+**LZMA only where it can help (part of `--codecplan`, 2026-12-27).** Deflate goes first, and a hunk it can't make 2% smaller skips LZMA, unless its bytes are close to those just before them (pictures and samples, which LZMA packs and deflate can't). `--codecplan --libdeflate`, `-np 2`, user CPU before and after; 0.289 verifies the results:
+
+| Input | Before | After | Less CPU | Size |
+|---|---|---|---|---|
+| DVD (`payload.iso`) | 12.11 s | 11.80 s | 1.03× | ±0 |
+| DVD, half of it compressed already | 9.20 s | 7.61 s | 1.21× | +0.018% |
+| `bench-dvd-mixed`, two thirds | 4.15 s | 2.18 s | 1.90× | +0.004% |
+| `bench-dvd` | 8.86 s | 7.53 s | 1.18× | ±0 |
+| CD data (`data_m2`) | 12.00 s | 11.65 s | 1.03× | ±0 |
+| CD, Mode 1, half compressed already | 3.93 s | 2.00 s | 1.96× | +0.004% |
+| CD, Mode 2, the same | 3.92 s | 2.02 s | 1.94× | +0.008% |
+| CD of MPEG-2 video in Form 2 sectors | 1.58 s | 0.80 s | 1.98× | ±0 |
+
+**Other settings for the LZMA encoder (tried on the same day, not used).** The rule was at least 1.5× faster for at most 0.5% more bytes, on DVD and CD hunks. LZMA alone, one thread, best of 4 interleaved runs:
+
+| Settings | DVD (`payload.iso`, 4 KiB) | CD data (`data_m2`, 18,816 bytes) |
+|---|---|---|
+| `fb=20` | 1.29×, +0.35% | 1.34×, +0.71% |
+| hash chains of 5 bytes, `fb=24`, `mc=16` | 1.43×, +0.42% | 1.58×, +0.68% |
+| the same with `mc=32` | 1.38×, +0.37% | 1.51×, +0.71% |
+| `fb=16` | 1.35×, +0.49% | 1.42×, +0.88% |
+| fast mode (`algo=0`) | 3.4×, +4.2% | 2.6×, +5.2% |
+
+None passes. Half of the time goes to the parser and a third to finding matches. Setting up a hunk takes under 2%, so there is nothing to save there either.
+
 **libdeflate for the deflate codec, as built (milestone 2.6, `--libdeflate`, opt-in).** Raw deflate of each hunk, one core: zlib level 9 (chdman's) against libdeflate v1.24.
 
 | Hunks | zlib-9 | libdeflate-6 | libdeflate-9 | libdeflate-12 |

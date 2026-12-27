@@ -348,6 +348,43 @@ test('the codec plan keeps the checksums, and 0.289 verifies what it makes', () 
   }
 });
 
+// With the plan, deflate goes first where data may be compressed already, and LZMA is left out when deflate
+// can't make a hunk 2% smaller. 'packed': noise with repeats of 3 bytes, worth just less than that to LZMA.
+// 'related': as good as noise to deflate, but a byte's top bit mostly is the one before it's, which LZMA uses.
+test('the codec plan leaves LZMA out for data that is compressed already', () => {
+  const hunks = (file, codec) => +(new RegExp(`^\\s*([\\d,]+)\\s+[\\d.]+%\\s+${codec}\\s*$`, 'm').exec(run(UPSTREAM, ['info', '-v', '-i', file]).out.toString()) || [])[1] || 0;
+  const packed = size => Buffer.concat(Array.from({ length: 64 }, (_, i) => {
+    const b = noise(i + 1, size);
+    for (let at = 100; at + 3 < size; at += 60 + (b[at] & 7)) b.copy(b, at, at - 64, at - 61);
+    return b;
+  }));
+  const related = noise(99, 256 * 2048), dice = noise(100, related.length);
+  for (let i = 1; i < related.length; i++) if (dice[i] < 230) related[i] = (related[i] & 0x7f) | (related[i - 1] & 0x80);
+  const text = Buffer.from(Array.from({ length: 6000 }, (_, i) => `line ${i * 7919 % 10007} of some text\n`).join('')).subarray(0, 32 * 4096);
+  const cases = [
+    ['createdvd', packed(4096), [], false], ['createdvd', related, [], true], ['createdvd', text, [], true],
+    // (a frame to a hunk: with eight, the ends of 2,048-byte sectors would let deflate win)
+    ['createcd', packed(2048), ['-hs', '2448'], false], ['createcd', related, [], true], ['createcd', text, [], true],
+  ];
+  for (const [command, data, extra, keeps] of cases) {
+    const cd = command === 'createcd', lzma = cd ? 'CD LZMA' : 'LZMA', what = `${command}, ${data.length} bytes`;
+    const all = tmp('all.chd'), plan = tmp('plan.chd'), plan1 = tmp('plan1.chd');
+    write('plan.bin', data);
+    write('plan.cue', 'FILE "plan.bin" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n');
+    const args = [command, '-i', tmp(cd ? 'plan.cue' : 'plan.bin'), '-f', ...extra];
+    expect(run(ENGINE, [...args, '-o', all]).code, what).toBe(0);
+    expect(run(ENGINE, [...args, '-o', plan, '--codecplan', '--libdeflate']).code, what).toBe(0);
+    expect(run(ENGINE, [...args, '-o', plan1, '--codecplan', '--libdeflate', '-np', '1']).code, what).toBe(0);
+    const before = hunks(all, lzma), now = hunks(plan, lzma);
+    expect(before, `${what}: every codec tried`).toBeGreaterThan(5);
+    if (keeps) expect(now, what).toBeGreaterThanOrEqual(before - 1);
+    else expect(now, what).toBeLessThan(before / 10);
+    expect(run(UPSTREAM, ['verify', '-i', plan]).code, `upstream verifies ${what}`).toBe(0);
+    expect(sha1of(plan1), `${what}: 1 thread and several`).toBe(sha1of(plan));
+    expect(fs.statSync(plan).size, what).toBeLessThan(fs.statSync(all).size * 1.02);
+  }
+});
+
 // --libdeflate (the page's faster presets): the deflate codec encodes with libdeflate instead of
 // zlib. Standard deflate, so 0.289 decodes it: the same checksums, verified by 0.289, and the same
 // CHD at any thread count, whether deflate wins a hunk, loses it or gives up at the limit.

@@ -5296,7 +5296,7 @@
  
  	// compute CRC-16 and SHA-1 hashes
  	item.m_hash[0].m_crc16 = util::crc16_creator::simple(item.m_data, hunk_bytes());
-@@ -3260,32 +3809,49 @@
+@@ -3260,32 +3809,55 @@
  
  	// find the best compression scheme, unless we already have a self or parent match
  	// (note we may miss a self match from blocks not yet added, but this just results in extra work)
@@ -5336,7 +5336,9 @@
 +	// CD audio: cdfl; CD data: cdlz (with adaptive bit 4 fallback to cdzl if >75% entropy);
 +	// other data: every codec but flac (with bit 5 200ns PCM probe if flac is configured).
 +	// Without those codecs in the list, or for a hunk that holds both kinds, every codec is tried.
-+	uint32_t all = 0, flac = 0, cdlz = 0, cdzl = 0, raw_flac = 0;
++	// Data whose list has LZMA and deflate (or cdlz and cdzl) tries deflate first where that can save LZMA
++	// the work (find_best_compressor; bit 6, and bit 4 for CDs).
++	uint32_t all = 0, flac = 0, cdlz = 0, cdzl = 0, raw_flac = 0, lzma = 0, deflate = 0;
 +	for (int slot = 0; slot < 4; slot++)
 +	{
 +		chd_codec_type const type = m_compression[slot];
@@ -5347,6 +5349,10 @@
 +			flac |= 1u << slot;
 +		if (type == CHD_CODEC_FLAC)
 +			raw_flac |= 1u << slot;
++		if (type == CHD_CODEC_LZMA)
++			lzma |= 1u << slot;
++		if (type == CHD_CODEC_ZLIB)
++			deflate |= 1u << slot;
 +		if (type == CHD_CODEC_CD_LZMA)
 +			cdlz |= 1u << slot;
 +		if (type == CHD_CODEC_CD_ZLIB)
@@ -5360,13 +5366,13 @@
 +		if (cdlz)
 +			codecs = cdlz | (cdzl ? 0x10u : 0u);
 +		else
-+			codecs = (all & ~flac) | (raw_flac ? 0x20u : 0u);
++			codecs = (all & ~flac) | (raw_flac ? 0x20u : 0u) | (lzma && deflate ? 0x40u : 0u);
 +	}
 +	return (codecs & 0x0fu) ? codecs : all;
  }
  
  /**
-@@ -3296,31 +3862,38 @@
+@@ -3296,31 +3868,38 @@
  
  void chd_file_compressor::async_read()
  {
@@ -5419,7 +5425,7 @@
  			while (curoffs < end_offset + 1)
  			{
  				std::error_condition err = m_parent->read_hunk(curhunk, curdest);
-@@ -3331,43 +3904,167 @@
+@@ -3331,43 +3910,167 @@
  				++curhunk;
  			}
  		}
@@ -5603,7 +5609,7 @@
  	}
  }
  
-@@ -3389,7 +4086,8 @@
+@@ -3389,7 +4092,8 @@
  	m_block_list(new entry_block(nullptr))
  {
  	// initialize the map to empty
@@ -5613,7 +5619,7 @@
  }
  
  /**
-@@ -3426,7 +4124,8 @@
+@@ -3426,7 +4130,8 @@
  	m_block_list->m_nextalloc = 0;
  
  	// reset the hash
@@ -5623,7 +5629,7 @@
  }
  
  /**
-@@ -3445,9 +4144,9 @@
+@@ -3445,9 +4150,9 @@
  uint64_t chd_file_compressor::hashmap::find(util::crc16_t crc16, util::sha1_t sha1) const noexcept
  {
  	// look up the entry in the map
@@ -5635,7 +5641,7 @@
  	return NOT_FOUND;
  }
  
-@@ -3469,10 +4168,11 @@
+@@ -3469,10 +4174,11 @@
  	if (m_block_list->m_nextalloc == std::size(m_block_list->m_array))
  		m_block_list = new entry_block(m_block_list);
  	entry_t *entry = &m_block_list->m_array[m_block_list->m_nextalloc++];
@@ -5650,7 +5656,7 @@
  }
  
  std::error_condition chd_file::check_is_hd() const noexcept
-@@ -3512,3 +4212,432 @@
+@@ -3512,3 +4218,432 @@
  	metadata_entry metaentry;
  	return metadata_find(AV_METADATA_TAG, 0, metaentry);
  }
@@ -6391,12 +6397,13 @@
  
 --- a/src/lib/util/chdcodec.cpp
 +++ b/src/lib/util/chdcodec.cpp
-@@ -20,9 +20,18 @@
+@@ -20,9 +20,19 @@
  
  #include <zlib.h>
  #include <zstd.h>
 +#include <libdeflate.h>
  
++#include <algorithm> // Discpress
 +#include <cstddef>
  #include <cstring>
  #include <new>
@@ -6410,7 +6417,7 @@
  
  
  namespace {
-@@ -39,6 +48,11 @@
+@@ -39,6 +49,11 @@
  //  TYPE DEFINITIONS
  //**************************************************************************
  
@@ -6422,7 +6429,7 @@
  // ======================> chd_zlib_allocator
  
  // allocation helper class for zlib
-@@ -59,7 +73,7 @@
+@@ -59,7 +74,7 @@
  
  	static constexpr int MAX_ZLIB_ALLOCS = 64;
  
@@ -6431,7 +6438,7 @@
  };
  
  
-@@ -80,6 +94,7 @@
+@@ -80,6 +95,7 @@
  	// internal state
  	z_stream                m_deflater;
  	chd_zlib_allocator      m_allocator;
@@ -6439,7 +6446,7 @@
  };
  
  
-@@ -157,7 +172,7 @@
+@@ -157,7 +173,7 @@
  	static void fast_free(ISzAllocPtr p, void *address);
  
  	static constexpr int MAX_LZMA_ALLOCS = 64;
@@ -6448,7 +6455,7 @@
  };
  
  
-@@ -175,12 +190,13 @@
+@@ -175,12 +191,13 @@
  	virtual uint32_t compress(const uint8_t *src, uint32_t srclen, uint8_t *dest) override;
  
  	// helpers
@@ -6463,7 +6470,7 @@
  };
  
  
-@@ -259,6 +275,7 @@
+@@ -259,6 +276,7 @@
  	// internal state
  	bool            m_big_endian;
  	flac_encoder    m_encoder;
@@ -6471,7 +6478,7 @@
  };
  
  
-@@ -303,6 +320,7 @@
+@@ -303,6 +321,7 @@
  	flac_encoder        m_encoder;
  	z_stream            m_deflater;
  	chd_zlib_allocator  m_allocator;
@@ -6479,7 +6486,7 @@
  	std::vector<uint8_t>      m_buffer;
  };
  
-@@ -351,35 +369,52 @@
+@@ -351,35 +370,52 @@
  	// core functionality
  	virtual uint32_t compress(const uint8_t *src, uint32_t srclen, uint8_t *dest) override
  	{
@@ -6549,7 +6556,7 @@
  
  		// write compressed length
  		if (complen_bytes > 2)
-@@ -387,8 +422,33 @@
+@@ -387,8 +423,33 @@
  		else
  			put_u16be(&dest[ecc_bytes], complen);
  
@@ -6585,7 +6592,7 @@
  	}
  
  private:
-@@ -421,13 +481,19 @@
+@@ -421,13 +482,19 @@
  	virtual void decompress(const uint8_t *src, uint32_t complen, uint8_t *dest, uint32_t destlen) override
  	{
  		// determine header bytes
@@ -6605,7 +6612,7 @@
  
  		// reset and decode
  		m_base_decompressor.decompress(&src[header_bytes], complen_base, &m_buffer[0], frames * cdrom_file::MAX_SECTOR_DATA);
-@@ -704,6 +770,7 @@
+@@ -704,6 +771,7 @@
  	// verify the compression types and initialize the codecs
  	for (int codecnum = 0; codecnum < std::size(m_compressor); codecnum++)
  	{
@@ -6613,7 +6620,57 @@
  		if (compressor_list[codecnum] != CHD_CODEC_NONE)
  		{
  			m_compressor[codecnum] = chd_codec_list::new_compressor(compressor_list[codecnum], chd);
-@@ -735,58 +802,185 @@
+@@ -730,63 +798,285 @@
+ 
+ 
+ //-------------------------------------------------
++//  cd_data_is_noise - Discpress: do a CD hunk's
++//  sectors hold bytes that all occur about as
++//  often, as compressed data's do? A guess that
++//  costs next to nothing (LZMA takes 1000 times
++//  as long)
++//-------------------------------------------------
++
++static bool cd_data_is_noise(uint8_t const *src, uint32_t length) noexcept
++{
++	// every other byte of what all kinds of data sector keep user data in
++	uint32_t counts[256] = { 0 }, n = 0;
++	for (uint32_t frame = 0; frame + cdrom_file::FRAME_SIZE <= length; frame += cdrom_file::FRAME_SIZE)
++		for (uint32_t i = 24; i < 2048; i += 2, n++)
++			counts[src[frame + i]]++;
++	// how often two of them are the same, against 1 in 256 for noise
++	uint64_t pairs = 0;
++	for (uint32_t const count : counts)
++		pairs += uint64_t(count) * count;
++	return n && (pairs - n) * 256 < uint64_t(n) * n * 3 / 2;
++}
++
++
++//-------------------------------------------------
++//  bytes_are_related - Discpress: is a byte close
++//  to the one 1, 2 or 4 before it more often than
++//  in noise? Pictures and samples can be like that
++//  and give deflate nothing to work with, but LZMA
++//  makes use of it. cd: only the user data of
++//  sectors counts
++//-------------------------------------------------
++
++static bool bytes_are_related(uint8_t const *src, uint32_t length, bool cd) noexcept
++{
++	uint32_t const unit = cd ? uint32_t(cdrom_file::FRAME_SIZE) : length, step = std::max<uint32_t>(1, length / 2048);
++	uint32_t n = 0, near[3] = { 0 };
++	for (uint32_t base = 0; base + unit <= length; base += unit)
++		for (uint32_t i = cd ? 28 : 4; i < (cd ? 2048 : length); i += step, n++)
++			for (int d = 0; d < 3; d++)
++				near[d] += ((src[base + i] ^ src[base + i - (1 << d)]) >> 5) == 0;
++	// 1 in 8 has the same top three bits in noise
++	return std::max({ near[0], near[1], near[2] }) * 32 > n * 5;
++}
++
++
++//-------------------------------------------------
+ //  find_best_compressor - iterate over all codecs
+ //  to determine which one produces the best
  //  compression for this hunk
  //-------------------------------------------------
  
@@ -6803,17 +6860,67 @@
 +		}
 +	};
 +
++	// 98% of what there is to compress in a CD hunk: not the sync and ECC bytes that can be made again, nor
++	// what sectors of 2,048 bytes are filled up with
++	auto const cd_data_left = [this](uint8_t const *src)
++	{
++		uint32_t left = 0;
++		static uint8_t const zeros[cdrom_file::MAX_SECTOR_DATA - 2048] = { 0 };
++		for (uint32_t frame = 0; frame < m_hunkbytes / cdrom_file::FRAME_SIZE; frame++)
++		{
++			bool const ecc = (m_cd_prep.ecc_mask[frame / 8] >> (frame % 8)) & 1;
++			bool const cooked = !ecc && !memcmp(src + frame * cdrom_file::FRAME_SIZE + 2048, zeros, sizeof(zeros));
++			left += cdrom_file::MAX_SECTOR_DATA - (ecc ? 288 : cooked ? sizeof(zeros) : 0);
++		}
++		return left - left / 50;
++	};
++	auto const slot_of = [this](chd_codec_type type)
++	{
++		for (int slot = 0; slot < 4; slot++)
++			if (m_compressor[slot] && m_codec_types[slot] == type)
++				return slot;
++		return -1;
++	};
++
++	// Discpress: with --codecplan, deflate says whether LZMA, which takes most of the time, can do anything
++	// for a hunk of data. What deflate can't make 2% smaller is video, music or an archive that is compressed
++	// already, and LZMA is left out. Deflate goes first, without a limit, so the choice depends on the hunk alone.
++	bool cdzl_tried = false;
++	if ((codecs & 0x40) != 0)
++	{
++		int const deflate = slot_of(CHD_CODEC_ZLIB), lzma = slot_of(CHD_CODEC_LZMA);
++		if (deflate >= 0 && lzma >= 0 && ((active_mask >> deflate) & 1))
++		{
++			try_slot(deflate);
++			active_mask &= ~(1u << deflate);
++			if (complen >= m_hunkbytes - m_hunkbytes / 50 && !bytes_are_related(src, m_hunkbytes, false))
++				active_mask &= ~(1u << lzma);
++		}
++	}
++	// (a CD's data hunks don't try deflate otherwise, so only those whose bytes look like noise do)
++	else if (adaptive_cdzl && cd_data_is_noise(src, m_hunkbytes))
++	{
++		int const deflate = slot_of(CHD_CODEC_CD_ZLIB), lzma = slot_of(CHD_CODEC_CD_LZMA);
++		if (deflate >= 0 && lzma >= 0)
++		{
++			try_slot(deflate);
++			cdzl_tried = true;
++			if (complen >= cd_data_left(src) && !bytes_are_related(src, m_hunkbytes, true))
++				active_mask &= ~(1u << lzma);
++		}
++	}
+ 
 +	for (int const codecnum : order)
 +		if (m_compressor[codecnum] && ((active_mask >> codecnum) & 1))
 +			try_slot(codecnum);
- 
++
 +	// Discpress: in --codecplan CD data mode, if cdlz output exceeded 75% (high-entropy hunk),
 +	// try cdzl as fallback using the already-prepared ECC/subcode cache
-+	if (adaptive_cdzl && complen > (m_hunkbytes * 3) / 4)
++	if (adaptive_cdzl && !cdzl_tried && complen > (m_hunkbytes * 3) / 4)
 +	{
-+		for (int slot = 0; slot < 4; slot++)
-+			if (m_compressor[slot] && m_codec_types[slot] == CHD_CODEC_CD_ZLIB && !((active_mask >> slot) & 1))
-+				try_slot(slot);
++		int const slot = slot_of(CHD_CODEC_CD_ZLIB);
++		if (slot >= 0 && !((active_mask >> slot) & 1))
++			try_slot(slot);
 +	}
 +
 +#ifdef DISCPRESS_CODEC_PROFILE
@@ -6828,7 +6935,7 @@
  	return compression;
  }
  
-@@ -847,27 +1041,32 @@
+@@ -847,27 +1137,32 @@
  	// reuse a hunk if we can
  	for (int scan = 0; scan < MAX_ZLIB_ALLOCS; scan++)
  	{
@@ -6869,7 +6976,7 @@
  }
  
  
-@@ -881,12 +1080,12 @@
+@@ -881,12 +1176,12 @@
  	auto *codec = reinterpret_cast<chd_zlib_allocator *>(opaque);
  
  	// find the hunk
@@ -6885,7 +6992,7 @@
  			return;
  		}
  }
-@@ -904,6 +1103,15 @@
+@@ -904,6 +1199,15 @@
  chd_zlib_compressor::chd_zlib_compressor(chd_file &chd, uint32_t hunkbytes, bool lossy)
  	: chd_compressor(chd, hunkbytes, lossy)
  {
@@ -6901,7 +7008,7 @@
  	// initialize the deflater
  	m_deflater.next_in = (Bytef *)this; // bogus, but that's ok
  	m_deflater.avail_in = 0;
-@@ -924,7 +1132,10 @@
+@@ -924,7 +1228,10 @@
  
  chd_zlib_compressor::~chd_zlib_compressor()
  {
@@ -6913,7 +7020,7 @@
  }
  
  
-@@ -934,12 +1145,24 @@
+@@ -934,12 +1241,24 @@
  
  uint32_t chd_zlib_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
@@ -6939,7 +7046,7 @@
  	m_deflater.total_out = 0;
  	int zerr = deflateReset(&m_deflater);
  	if (zerr != Z_OK)
-@@ -948,8 +1171,10 @@
+@@ -948,8 +1267,10 @@
  	// do it
  	zerr = deflate(&m_deflater, Z_FINISH);
  
@@ -6952,7 +7059,7 @@
  		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
  
  	// otherwise, return the length
-@@ -1059,14 +1284,14 @@
+@@ -1059,14 +1380,14 @@
  
  uint32_t chd_zstd_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
@@ -6970,7 +7077,7 @@
  	while (output.pos < output.size)
  	{
  		result = ZSTD_compressStream2(m_stream, &output, &input, ZSTD_e_end);
-@@ -1076,9 +1301,9 @@
+@@ -1076,9 +1397,9 @@
  			break;
  	}
  
@@ -6982,7 +7089,7 @@
  
  	// otherwise, return the length
  	return output.pos;
-@@ -1192,27 +1417,32 @@
+@@ -1192,27 +1513,32 @@
  	// reuse a hunk if we can
  	for (int scan = 0; scan < MAX_LZMA_ALLOCS; scan++)
  	{
@@ -7023,7 +7130,7 @@
  }
  
  
-@@ -1229,12 +1459,12 @@
+@@ -1229,12 +1555,12 @@
  	auto *const codec = static_cast<chd_lzma_allocator *>(const_cast<ISzAlloc *>(p));
  
  	// find the hunk
@@ -7039,7 +7146,7 @@
  			return;
  		}
  }
-@@ -1252,8 +1482,17 @@
+@@ -1252,8 +1578,17 @@
  chd_lzma_compressor::chd_lzma_compressor(chd_file &chd, uint32_t hunkbytes, bool lossy)
  	: chd_compressor(chd, hunkbytes, lossy)
  {
@@ -7059,7 +7166,7 @@
  }
  
  
-@@ -1263,6 +1502,8 @@
+@@ -1263,6 +1598,8 @@
  
  chd_lzma_compressor::~chd_lzma_compressor()
  {
@@ -7068,7 +7175,7 @@
  }
  
  
-@@ -1272,34 +1513,14 @@
+@@ -1272,34 +1609,14 @@
  
  uint32_t chd_lzma_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
@@ -7110,7 +7217,7 @@
  }
  
  
-@@ -1308,10 +1529,19 @@
+@@ -1308,10 +1625,19 @@
  //  codec
  //-------------------------------------------------
  
@@ -7132,7 +7239,7 @@
  	props.reduceSize = hunkbytes;
  	LzmaEncProps_Normalize(&props);
  }
-@@ -1419,7 +1649,10 @@
+@@ -1419,7 +1745,10 @@
  uint32_t chd_huffman_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
  	uint32_t complen;
@@ -7144,7 +7251,7 @@
  		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
  	return complen;
  }
-@@ -1474,6 +1707,8 @@
+@@ -1474,6 +1803,8 @@
  	m_encoder.set_num_channels(2);
  	m_encoder.set_block_size(blocksize(hunkbytes));
  	m_encoder.set_strip_metadata(true);
@@ -7153,7 +7260,7 @@
  }
  
  
-@@ -1483,32 +1718,47 @@
+@@ -1483,32 +1814,47 @@
  
  uint32_t chd_flac_compressor::compress(const uint8_t *src, uint32_t srclen, uint8_t *dest)
  {
@@ -7215,7 +7322,7 @@
  	}
  	return complen + 1;
  }
-@@ -1555,6 +1805,9 @@
+@@ -1555,6 +1901,9 @@
  
  void chd_flac_decompressor::decompress(const uint8_t *src, uint32_t complen, uint8_t *dest, uint32_t destlen)
  {
@@ -7225,7 +7332,7 @@
  	// determine the endianness
  	bool swap_endian;
  	if (src[0] == 'L')
-@@ -1602,6 +1855,16 @@
+@@ -1602,6 +1951,16 @@
  	m_encoder.set_num_channels(2);
  	m_encoder.set_block_size(blocksize((hunkbytes / cdrom_file::FRAME_SIZE) * cdrom_file::MAX_SECTOR_DATA));
  	m_encoder.set_strip_metadata(true);
@@ -7242,7 +7349,7 @@
  
  	// initialize the deflater
  	m_deflater.next_in = (Bytef *)this; // bogus, but that's ok
-@@ -1623,7 +1886,10 @@
+@@ -1623,7 +1982,10 @@
  
  chd_cd_flac_compressor::~chd_cd_flac_compressor()
  {
@@ -7254,7 +7361,7 @@
  }
  
  
-@@ -1642,16 +1908,32 @@
+@@ -1642,16 +2004,32 @@
  		memcpy(&m_buffer[frames * cdrom_file::MAX_SECTOR_DATA + framenum * cdrom_file::MAX_SUBCODE_DATA], &src[framenum * cdrom_file::FRAME_SIZE + cdrom_file::MAX_SECTOR_DATA], cdrom_file::MAX_SUBCODE_DATA);
  	}
  
@@ -7290,7 +7397,7 @@
  	m_deflater.next_in = const_cast<Bytef *>(&m_buffer[frames * cdrom_file::MAX_SECTOR_DATA]);
  	m_deflater.avail_in = frames * cdrom_file::MAX_SUBCODE_DATA;
  	m_deflater.total_in = 0;
-@@ -1665,9 +1947,11 @@
+@@ -1665,9 +2043,11 @@
  	// do it
  	zerr = deflate(&m_deflater, Z_FINISH);
  
@@ -7304,7 +7411,7 @@
  		throw std::error_condition(chd_file::error::COMPRESSION_ERROR);
  	return complen;
  }
-@@ -1771,6 +2055,8 @@
+@@ -1771,6 +2151,8 @@
  void chd_cd_flac_decompressor::decompress(const uint8_t *src, uint32_t complen, uint8_t *dest, uint32_t destlen)
  {
  	// reset and decode
@@ -7313,7 +7420,7 @@
  	uint32_t frames = destlen / cdrom_file::FRAME_SIZE;
  	if (!m_decoder.reset(44100, 2, chd_cd_flac_compressor::blocksize(frames * cdrom_file::MAX_SECTOR_DATA), src, complen))
  		throw std::error_condition(chd_file::error::DECOMPRESSION_ERROR);
-@@ -1780,6 +2066,8 @@
+@@ -1780,6 +2162,8 @@
  
  	// inflate the subcode data
  	uint32_t offset = m_decoder.finish();
@@ -7322,7 +7429,7 @@
  	m_inflater.next_in = const_cast<Bytef *>(src + offset);
  	m_inflater.avail_in = complen - offset;
  	m_inflater.total_in = 0;
-@@ -1950,8 +2238,8 @@
+@@ -1950,8 +2334,8 @@
  
  void chd_avhuff_decompressor::decompress(const uint8_t *src, uint32_t complen, uint8_t *dest, uint32_t destlen)
  {

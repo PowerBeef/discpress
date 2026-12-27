@@ -341,7 +341,7 @@ function setupParallel(M, ports, hashPort, noPlan, tune) {
         var allowQc = qc >= 0 && qc <= 3 && parComps[qc] && (
           ((sentB.codecs[q] >> qc) & 1) === 1 ||
           ((sentB.codecs[q] & 0x10) !== 0 && parComps[qc] === 0x63647a6c) ||
-          ((sentB.codecs[q] & 0x20) !== 0 && parComps[qc] === 0x666c6163)
+          ((sentB.codecs[q] & 0x20) !== 0 && parComps[qc] === 0x666c6163) // (0x40, deflate first, adds none)
         );
         fits = items[q] === sentB.items[q] && (meta[q * 8 + 2] >>> 0) <= 65535 && total <= out.length &&
           (qc === -2 ? qlen === 0 : qc === -1 ? qlen === hunkbytes : allowQc && qlen > 0 && qlen < hunkbytes);

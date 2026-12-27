@@ -22,6 +22,7 @@
 #include <zstd.h>
 #include <libdeflate.h>
 
+#include <algorithm> // Discpress
 #include <cstddef>
 #include <cstring>
 #include <new>
@@ -797,6 +798,51 @@ chd_compressor_group::~chd_compressor_group()
 
 
 //-------------------------------------------------
+//  cd_data_is_noise - Discpress: do a CD hunk's
+//  sectors hold bytes that all occur about as
+//  often, as compressed data's do? A guess that
+//  costs next to nothing (LZMA takes 1000 times
+//  as long)
+//-------------------------------------------------
+
+static bool cd_data_is_noise(uint8_t const *src, uint32_t length) noexcept
+{
+	// every other byte of what all kinds of data sector keep user data in
+	uint32_t counts[256] = { 0 }, n = 0;
+	for (uint32_t frame = 0; frame + cdrom_file::FRAME_SIZE <= length; frame += cdrom_file::FRAME_SIZE)
+		for (uint32_t i = 24; i < 2048; i += 2, n++)
+			counts[src[frame + i]]++;
+	// how often two of them are the same, against 1 in 256 for noise
+	uint64_t pairs = 0;
+	for (uint32_t const count : counts)
+		pairs += uint64_t(count) * count;
+	return n && (pairs - n) * 256 < uint64_t(n) * n * 3 / 2;
+}
+
+
+//-------------------------------------------------
+//  bytes_are_related - Discpress: is a byte close
+//  to the one 1, 2 or 4 before it more often than
+//  in noise? Pictures and samples can be like that
+//  and give deflate nothing to work with, but LZMA
+//  makes use of it. cd: only the user data of
+//  sectors counts
+//-------------------------------------------------
+
+static bool bytes_are_related(uint8_t const *src, uint32_t length, bool cd) noexcept
+{
+	uint32_t const unit = cd ? uint32_t(cdrom_file::FRAME_SIZE) : length, step = std::max<uint32_t>(1, length / 2048);
+	uint32_t n = 0, near[3] = { 0 };
+	for (uint32_t base = 0; base + unit <= length; base += unit)
+		for (uint32_t i = cd ? 28 : 4; i < (cd ? 2048 : length); i += step, n++)
+			for (int d = 0; d < 3; d++)
+				near[d] += ((src[base + i] ^ src[base + i - (1 << d)]) >> 5) == 0;
+	// 1 in 8 has the same top three bits in noise
+	return std::max({ near[0], near[1], near[2] }) * 32 > n * 5;
+}
+
+
+//-------------------------------------------------
 //  find_best_compressor - iterate over all codecs
 //  to determine which one produces the best
 //  compression for this hunk
@@ -960,17 +1006,67 @@ printf("   codec%d=%d bytes            \n", codecnum, compbytes);
 		}
 	};
 
+	// 98% of what there is to compress in a CD hunk: not the sync and ECC bytes that can be made again, nor
+	// what sectors of 2,048 bytes are filled up with
+	auto const cd_data_left = [this](uint8_t const *src)
+	{
+		uint32_t left = 0;
+		static uint8_t const zeros[cdrom_file::MAX_SECTOR_DATA - 2048] = { 0 };
+		for (uint32_t frame = 0; frame < m_hunkbytes / cdrom_file::FRAME_SIZE; frame++)
+		{
+			bool const ecc = (m_cd_prep.ecc_mask[frame / 8] >> (frame % 8)) & 1;
+			bool const cooked = !ecc && !memcmp(src + frame * cdrom_file::FRAME_SIZE + 2048, zeros, sizeof(zeros));
+			left += cdrom_file::MAX_SECTOR_DATA - (ecc ? 288 : cooked ? sizeof(zeros) : 0);
+		}
+		return left - left / 50;
+	};
+	auto const slot_of = [this](chd_codec_type type)
+	{
+		for (int slot = 0; slot < 4; slot++)
+			if (m_compressor[slot] && m_codec_types[slot] == type)
+				return slot;
+		return -1;
+	};
+
+	// Discpress: with --codecplan, deflate says whether LZMA, which takes most of the time, can do anything
+	// for a hunk of data. What deflate can't make 2% smaller is video, music or an archive that is compressed
+	// already, and LZMA is left out. Deflate goes first, without a limit, so the choice depends on the hunk alone.
+	bool cdzl_tried = false;
+	if ((codecs & 0x40) != 0)
+	{
+		int const deflate = slot_of(CHD_CODEC_ZLIB), lzma = slot_of(CHD_CODEC_LZMA);
+		if (deflate >= 0 && lzma >= 0 && ((active_mask >> deflate) & 1))
+		{
+			try_slot(deflate);
+			active_mask &= ~(1u << deflate);
+			if (complen >= m_hunkbytes - m_hunkbytes / 50 && !bytes_are_related(src, m_hunkbytes, false))
+				active_mask &= ~(1u << lzma);
+		}
+	}
+	// (a CD's data hunks don't try deflate otherwise, so only those whose bytes look like noise do)
+	else if (adaptive_cdzl && cd_data_is_noise(src, m_hunkbytes))
+	{
+		int const deflate = slot_of(CHD_CODEC_CD_ZLIB), lzma = slot_of(CHD_CODEC_CD_LZMA);
+		if (deflate >= 0 && lzma >= 0)
+		{
+			try_slot(deflate);
+			cdzl_tried = true;
+			if (complen >= cd_data_left(src) && !bytes_are_related(src, m_hunkbytes, true))
+				active_mask &= ~(1u << lzma);
+		}
+	}
+
 	for (int const codecnum : order)
 		if (m_compressor[codecnum] && ((active_mask >> codecnum) & 1))
 			try_slot(codecnum);
 
 	// Discpress: in --codecplan CD data mode, if cdlz output exceeded 75% (high-entropy hunk),
 	// try cdzl as fallback using the already-prepared ECC/subcode cache
-	if (adaptive_cdzl && complen > (m_hunkbytes * 3) / 4)
+	if (adaptive_cdzl && !cdzl_tried && complen > (m_hunkbytes * 3) / 4)
 	{
-		for (int slot = 0; slot < 4; slot++)
-			if (m_compressor[slot] && m_codec_types[slot] == CHD_CODEC_CD_ZLIB && !((active_mask >> slot) & 1))
-				try_slot(slot);
+		int const slot = slot_of(CHD_CODEC_CD_ZLIB);
+		if (slot >= 0 && !((active_mask >> slot) & 1))
+			try_slot(slot);
 	}
 
 #ifdef DISCPRESS_CODEC_PROFILE

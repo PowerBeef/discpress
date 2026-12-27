@@ -972,7 +972,7 @@ var Tuning = {
     pauseChecksums();
     var psp = this.workload !== 'general', fast = this.workload === 'psp-fast', plan = this.workload === 'psp-plan';
     var HB = psp ? 2048 : 4096, BATCH = psp ? 64 : 16, WARM = psp ? 160 : 250, WINDOW = psp ? 320 : 500, seq = 0;
-    var mask = new Uint8Array(BATCH).fill(fast ? 1 : plan ? 0x27 : 15);
+    var mask = new Uint8Array(BATCH).fill(fast ? 1 : plan ? 0x67 : 15);
     // the default DVD codecs (lzma, zlib, huff, flac): the same work as a real conversion
     var comps = [0x6c7a6d61, 0x7a6c6962, 0x68756666, 0x666c6163];
     if (fast) comps = [0x7a6c6962, 0, 0, 0];

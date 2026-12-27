@@ -3825,7 +3825,9 @@ uint32_t chd_file_compressor::codec_plan_codecs(hunk_content content) const noex
 	// CD audio: cdfl; CD data: cdlz (with adaptive bit 4 fallback to cdzl if >75% entropy);
 	// other data: every codec but flac (with bit 5 200ns PCM probe if flac is configured).
 	// Without those codecs in the list, or for a hunk that holds both kinds, every codec is tried.
-	uint32_t all = 0, flac = 0, cdlz = 0, cdzl = 0, raw_flac = 0;
+	// Data whose list has LZMA and deflate (or cdlz and cdzl) tries deflate first where that can save LZMA
+	// the work (find_best_compressor; bit 6, and bit 4 for CDs).
+	uint32_t all = 0, flac = 0, cdlz = 0, cdzl = 0, raw_flac = 0, lzma = 0, deflate = 0;
 	for (int slot = 0; slot < 4; slot++)
 	{
 		chd_codec_type const type = m_compression[slot];
@@ -3836,6 +3838,10 @@ uint32_t chd_file_compressor::codec_plan_codecs(hunk_content content) const noex
 			flac |= 1u << slot;
 		if (type == CHD_CODEC_FLAC)
 			raw_flac |= 1u << slot;
+		if (type == CHD_CODEC_LZMA)
+			lzma |= 1u << slot;
+		if (type == CHD_CODEC_ZLIB)
+			deflate |= 1u << slot;
 		if (type == CHD_CODEC_CD_LZMA)
 			cdlz |= 1u << slot;
 		if (type == CHD_CODEC_CD_ZLIB)
@@ -3849,7 +3855,7 @@ uint32_t chd_file_compressor::codec_plan_codecs(hunk_content content) const noex
 		if (cdlz)
 			codecs = cdlz | (cdzl ? 0x10u : 0u);
 		else
-			codecs = (all & ~flac) | (raw_flac ? 0x20u : 0u);
+			codecs = (all & ~flac) | (raw_flac ? 0x20u : 0u) | (lzma && deflate ? 0x40u : 0u);
 	}
 	return (codecs & 0x0fu) ? codecs : all;
 }
