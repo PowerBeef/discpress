@@ -16,7 +16,7 @@
     "report": "playwright show-report .cache/report",
     "bench:ui": "node bench/interactions.js",
     "bench": "node bench/bench.js",
-    "bench:dev": "npm run dev-page && node bench/bench.js --html ../build/discpress-dev.html"
+    "bench:dev": "npm run dev-page && node bench/bench.js --html build/discpress-dev.html"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",
