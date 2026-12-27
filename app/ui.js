@@ -2580,8 +2580,15 @@ async function parseMds(mdsFile, mdfFile) {
     }
   }
   if (!tracks.length) return { problem: 'This .mds file lists no tracks.' };
-  // Fill missing track lengths from adjacent offsets or .mdf file size
+  var cut = 0;
   if (mdfFile) {
+    // An .mdf without all the sectors its .mds lists is damaged, or one part of an image Alcohol split into
+    // several files. A track can end up to 2 seconds early: its run-out holds no data.
+    tracks.forEach(function (tr) {
+      if (tr.length) cut = Math.max(cut, Math.ceil((tr.offset + tr.length * tr.stride - mdfFile.size) / tr.stride));
+    });
+    if (cut > 150) return { problem: 'The .mdf file is incomplete: ' + cut.toLocaleString('en-US') + ' sectors that the .mds file lists are missing. Copy it again, or join its parts first if the image was split into several files.' };
+    // Fill missing track lengths from adjacent offsets or .mdf file size
     for (var i = 0; i < tracks.length; i++) {
       var tr = tracks[i];
       var nextOff = i + 1 < tracks.length ? tracks[i + 1].offset : mdfFile.size;
@@ -2589,7 +2596,7 @@ async function parseMds(mdsFile, mdfFile) {
       if (!tr.length || tr.length > avail) tr.length = avail;
     }
   }
-  return { isDvd: isDvd, sessions: numSessions, tracks: tracks };
+  return { isDvd: isDvd, sessions: numSessions, tracks: tracks, cut: cut };
 }
 
 // Clean-room DiscJuggler .cdi (v2.0 / v3.0 / v3.5) binary header parser
@@ -3031,6 +3038,7 @@ async function completeMdsJob(job, mdfFile, mdfName) {
     return;
   }
   job.fromMds = true;
+  if (parsed.cut) job.warnings.push('The .mdf file ends ' + plural(parsed.cut, 'sector') + ' before the end its .mds file gives. That is usually only the empty run-out after the last track.');
   if (parsed.isDvd) {
     var tr0 = parsed.tracks[0];
     var cnt = tr0.length || Math.floor((mdfFile.size - tr0.offset) / tr0.stride);
@@ -4016,6 +4024,11 @@ function renderNotes(job) {
       el('div', { style: 'margin-top:6px' }, el('button', { class: 'btn sm', onclick: function () { pickFiles('fileInput', function (l) { addEntries(filesFromList(l)); }); } }, 'Add missing files'))));
   }
   if (job.needCue) box.append(el('div', { class: 'note warn' }, el('b', null, 'This is one track of a multi-track disc. '), 'Add its .cue file (and the other track files) to convert the whole disc.'));
+  var cut = job.kind === 'create' && job.ident && job.ident.cut;
+  if (cut) {
+    box.append(el('div', { class: 'note warn cut-note' }, el('b', null, 'This image may be incomplete. '),
+      'Its disc header lists ' + cut.want.toLocaleString('en-US') + ' sectors, but the file holds ' + cut.have.toLocaleString('en-US') + '. Compare its size with the original before you delete anything.'));
+  }
   job.warnings.forEach(function (w) { box.append(el('div', { class: 'note' }, w)); });
   if (job.kind === 'chd' && job.info) {
     if (job.info.parent) {

@@ -1264,12 +1264,23 @@ async function nrgTracks(file) {
   return null;
 }
 
+// an ISO with fewer sectors than its ISO 9660 volume says it has: {have, want}, or null. Tools often leave
+// out the 150 sectors that end a CD's data track, so a few missing ones don't count
+async function isoCutShort(rd, size) {
+  try {
+    var pvd = rd && await rd.read(16);
+    if (!pvd || pvd[0] !== 1 || asc(pvd, 1, 5) !== 'CD001' || (pvd[128] | (pvd[129] << 8)) !== 2048) return null;
+    var want = u32le(pvd, 80), have = Math.floor(size / 2048);
+    return want === u32be(pvd, 84) && want - have > 300 ? { have: have, want: want } : null;
+  } catch (e) { return null; }
+}
+
 /* ---------- the identification itself ---------- */
 // onProvisional(result), if given, receives what is known before the slow checksum step
 // (console, serial, sizes), so a conversion can start while the checksum confirms the release
 async function identifyJob(job, onStatus, onProvisional) {
   await GameDB.ready();
-  var det = null, sizes = [], dataSizes = [], exact = null, damaged = '';
+  var det = null, sizes = [], dataSizes = [], exact = null, damaged = '', cut = null;
   var chd = null, ecm = null;
   try {
     if (job.kind === 'chd') {
@@ -1343,6 +1354,7 @@ async function identifyJob(job, onStatus, onProvisional) {
         var d = await detectTrack(plan.readers[i]);
         if (d && (!det || !d.weak)) det = d;
       }
+      if (job.src === 'iso' || job.src === 'cso') cut = await isoCutShort(plan.readers[0], job.src === 'cso' ? job.isoSize : images && images.get(job.files[0]) ? images.get(job.files[0]).size : job.files[0].file.size);
       // a disc without data tracks: a Jaguar CD's header is in an audio track
       for (var a = 0; a < plan.audio.length && !det; a++) {
         try { if (await detectJaguar(plan.audio[a].file, plan.audio[a].at)) det = { sys: 'jagcd' }; } catch (e) { /* unreadable */ }
@@ -1412,7 +1424,7 @@ async function identifyJob(job, onStatus, onProvisional) {
     return {
       sys: sys, detected: det, entry: entry, method: method,
       name: entry ? entry.name : '', serial: (det && det.serial) || (entry && entry.serial) || '',
-      headerTitle: det && det.title || '', checking: checking, damaged: damaged, related: related, how: how
+      headerTitle: det && det.title || '', checking: checking, damaged: damaged, cut: exact ? null : cut, related: related, how: how
     };
   }
   // the releases the disc's serial names, best first: those on the disc's console (any console when

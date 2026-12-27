@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, expect } from '../support/app.js';
 import { FIXTURES, TESTS } from '../support/paths.js';
 import { chdman, nativeChdman, sha1File } from '../support/native.js';
-import { makeAiffFromPcm, makeExtensibleWav24, makeFlacFromPcm, makeMinimalMp3, makePcm } from '../support/images.js';
+import { makeAiffFromPcm, makeExtensibleWav24, makeFlacFromPcm, makeMdsV1, makeMinimalMp3, makePcm } from '../support/images.js';
 
 // (a folder per worker: tests run side by side)
 const rel = `gen/damage/${process.env.TEST_PARALLEL_INDEX || 0}/`, dir = path.join(FIXTURES, rel);
@@ -185,3 +185,41 @@ function b32(buf) {
   for (const x of buf) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; }
   return ~c;
 }
+
+/* ---- incomplete images ---- */
+
+test('an .mdf without all the sectors of its .mds is refused, on CD and DVD', async ({ app }) => {
+  const cd = read('twine.bin'), dvd = read('frwl.iso'), sectors = cd.length / 2352;
+  const cdMds = makeMdsV1({ isDvd: false, tracks: [{ modeByte: 0xAB, hasSub: false, adrCtl: 0x41, stride: 2352, length: sectors, offset: 0 }] });
+  write('cutcd.mds', cdMds);
+  write('cutcd.mdf', cd.subarray(0, Math.floor(sectors / 2) * 2352));
+  write('cutdvd.mds', makeMdsV1({ isDvd: true, tracks: [{ modeByte: 0xAA, hasSub: false, adrCtl: 0x14, stride: 2048, length: dvd.length / 2048, offset: 0 }] }));
+  write('cutdvd.mdf', dvd.subarray(0, Math.floor(dvd.length / 4096) * 2048));
+  // the run-out after the last track can be missing: converted, with a note
+  write('runout.mds', cdMds);
+  write('runout.mdf', cd.subarray(0, (sectors - 100) * 2352));
+  await app.open();
+  await app.add(['cutcd.mds', 'cutcd.mdf', 'cutdvd.mds', 'cutdvd.mdf', 'runout.mds', 'runout.mdf'].map(n => rel + n));
+  for (const name of ['cutcd', 'cutdvd']) {
+    await expect(app.job(name)).toHaveAttribute('data-state', 'error');
+    await expect(app.job(name).locator('.note.err')).toContainText('The .mdf file is incomplete: ');
+  }
+  const card = app.job('runout');
+  await app.settled(card);
+  await expect(card).toContainText('ends 100 sectors before the end its .mds file gives');
+  await app.run(card);
+});
+
+test('an ISO shorter than its volume says so, and still converts', async ({ app }) => {
+  const iso = read('homebrew.iso'), sectors = iso.readUInt32LE(16 * 2048 + 80);
+  expect(sectors).toBeGreaterThan(700);
+  write('short.iso', iso.subarray(0, Math.floor(sectors / 2) * 2048));
+  await app.open();
+  await app.add([rel + 'short.iso', 'homebrew.iso']);
+  const card = app.job('short');
+  await app.settled(card);
+  await app.settled(app.job('homebrew'));
+  await expect(app.job('homebrew').locator('.cut-note')).toHaveCount(0);
+  await expect(card.locator('.cut-note')).toContainText(`This image may be incomplete. Its disc header lists ${sectors.toLocaleString('en-US')} sectors, but the file holds ${Math.floor(sectors / 2).toLocaleString('en-US')}.`);
+  await app.run(card);
+});

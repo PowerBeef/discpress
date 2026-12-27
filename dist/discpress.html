@@ -7552,12 +7552,23 @@ async function nrgTracks(file) {
   return null;
 }
 
+// an ISO with fewer sectors than its ISO 9660 volume says it has: {have, want}, or null. Tools often leave
+// out the 150 sectors that end a CD's data track, so a few missing ones don't count
+async function isoCutShort(rd, size) {
+  try {
+    var pvd = rd && await rd.read(16);
+    if (!pvd || pvd[0] !== 1 || asc(pvd, 1, 5) !== 'CD001' || (pvd[128] | (pvd[129] << 8)) !== 2048) return null;
+    var want = u32le(pvd, 80), have = Math.floor(size / 2048);
+    return want === u32be(pvd, 84) && want - have > 300 ? { have: have, want: want } : null;
+  } catch (e) { return null; }
+}
+
 /* ---------- the identification itself ---------- */
 // onProvisional(result), if given, receives what is known before the slow checksum step
 // (console, serial, sizes), so a conversion can start while the checksum confirms the release
 async function identifyJob(job, onStatus, onProvisional) {
   await GameDB.ready();
-  var det = null, sizes = [], dataSizes = [], exact = null, damaged = '';
+  var det = null, sizes = [], dataSizes = [], exact = null, damaged = '', cut = null;
   var chd = null, ecm = null;
   try {
     if (job.kind === 'chd') {
@@ -7631,6 +7642,7 @@ async function identifyJob(job, onStatus, onProvisional) {
         var d = await detectTrack(plan.readers[i]);
         if (d && (!det || !d.weak)) det = d;
       }
+      if (job.src === 'iso' || job.src === 'cso') cut = await isoCutShort(plan.readers[0], job.src === 'cso' ? job.isoSize : images && images.get(job.files[0]) ? images.get(job.files[0]).size : job.files[0].file.size);
       // a disc without data tracks: a Jaguar CD's header is in an audio track
       for (var a = 0; a < plan.audio.length && !det; a++) {
         try { if (await detectJaguar(plan.audio[a].file, plan.audio[a].at)) det = { sys: 'jagcd' }; } catch (e) { /* unreadable */ }
@@ -7700,7 +7712,7 @@ async function identifyJob(job, onStatus, onProvisional) {
     return {
       sys: sys, detected: det, entry: entry, method: method,
       name: entry ? entry.name : '', serial: (det && det.serial) || (entry && entry.serial) || '',
-      headerTitle: det && det.title || '', checking: checking, damaged: damaged, related: related, how: how
+      headerTitle: det && det.title || '', checking: checking, damaged: damaged, cut: exact ? null : cut, related: related, how: how
     };
   }
   // the releases the disc's serial names, best first: those on the disc's console (any console when
@@ -9458,8 +9470,15 @@ async function parseMds(mdsFile, mdfFile) {
     }
   }
   if (!tracks.length) return { problem: 'This .mds file lists no tracks.' };
-  // Fill missing track lengths from adjacent offsets or .mdf file size
+  var cut = 0;
   if (mdfFile) {
+    // An .mdf without all the sectors its .mds lists is damaged, or one part of an image Alcohol split into
+    // several files. A track can end up to 2 seconds early: its run-out holds no data.
+    tracks.forEach(function (tr) {
+      if (tr.length) cut = Math.max(cut, Math.ceil((tr.offset + tr.length * tr.stride - mdfFile.size) / tr.stride));
+    });
+    if (cut > 150) return { problem: 'The .mdf file is incomplete: ' + cut.toLocaleString('en-US') + ' sectors that the .mds file lists are missing. Copy it again, or join its parts first if the image was split into several files.' };
+    // Fill missing track lengths from adjacent offsets or .mdf file size
     for (var i = 0; i < tracks.length; i++) {
       var tr = tracks[i];
       var nextOff = i + 1 < tracks.length ? tracks[i + 1].offset : mdfFile.size;
@@ -9467,7 +9486,7 @@ async function parseMds(mdsFile, mdfFile) {
       if (!tr.length || tr.length > avail) tr.length = avail;
     }
   }
-  return { isDvd: isDvd, sessions: numSessions, tracks: tracks };
+  return { isDvd: isDvd, sessions: numSessions, tracks: tracks, cut: cut };
 }
 
 // Clean-room DiscJuggler .cdi (v2.0 / v3.0 / v3.5) binary header parser
@@ -9909,6 +9928,7 @@ async function completeMdsJob(job, mdfFile, mdfName) {
     return;
   }
   job.fromMds = true;
+  if (parsed.cut) job.warnings.push('The .mdf file ends ' + plural(parsed.cut, 'sector') + ' before the end its .mds file gives. That is usually only the empty run-out after the last track.');
   if (parsed.isDvd) {
     var tr0 = parsed.tracks[0];
     var cnt = tr0.length || Math.floor((mdfFile.size - tr0.offset) / tr0.stride);
@@ -10894,6 +10914,11 @@ function renderNotes(job) {
       el('div', { style: 'margin-top:6px' }, el('button', { class: 'btn sm', onclick: function () { pickFiles('fileInput', function (l) { addEntries(filesFromList(l)); }); } }, 'Add missing files'))));
   }
   if (job.needCue) box.append(el('div', { class: 'note warn' }, el('b', null, 'This is one track of a multi-track disc. '), 'Add its .cue file (and the other track files) to convert the whole disc.'));
+  var cut = job.kind === 'create' && job.ident && job.ident.cut;
+  if (cut) {
+    box.append(el('div', { class: 'note warn cut-note' }, el('b', null, 'This image may be incomplete. '),
+      'Its disc header lists ' + cut.want.toLocaleString('en-US') + ' sectors, but the file holds ' + cut.have.toLocaleString('en-US') + '. Compare its size with the original before you delete anything.'));
+  }
   job.warnings.forEach(function (w) { box.append(el('div', { class: 'note' }, w)); });
   if (job.kind === 'chd' && job.info) {
     if (job.info.parent) {
