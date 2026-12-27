@@ -183,7 +183,7 @@ This affects users today, so it ships as its own small release before any fork w
 - The compressing commands are C++20 coroutines, so the page drives them step by step (`chdman_begin`/`chdman_resume`) and the whole CLI keeps working, the Advanced tab included.
 - Asyncify is gone from the build, so the wasm and its glue are smaller.
 - Natively, output, messages and exit codes match upstream.
-- Structured progress & push input: since 2.0.0, `chdman.cpp` exposes a 48-byte binary progress snapshot (`_wasm_progress_ptr`) and `worker.js` emits `prog-bin`, though `app/ui.js` (`onBinProgress`) currently gates binary progress to custom workers (CSO/XISO/CDI) and still scrapes chdman's progress text; push input (retiring `FileReaderSync` / iOS staging) remains open.
+- Structured progress & push input: since 2.0.0, `chdman.cpp` exposes a 48-byte binary progress snapshot (`_wasm_progress_ptr`) and the worker emits `prog-bin`, though `app/ui.js` (`onBinProgress`) currently gates binary progress to custom workers (CSO/XISO/CDI) and still scrapes chdman's progress text; push input (retiring `FileReaderSync` / iOS staging) remains open.
 
 **Steps 3 and 4, the native thread pool and defect fixes: done** (see `engine/README.md`).
 - `verify` exits 1 on a mismatch.

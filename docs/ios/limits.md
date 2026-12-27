@@ -130,7 +130,7 @@ When the host app is killed or suspended, its WebContent process goes with it. H
 ### 1.5 Per-worker costs (in the same WebContent process)
 
 - **Compiled wasm code is shared** when the same `WebAssembly.Module` is posted to workers, as Discpress does
-  (`Engine._load` and `Engine.post` in `app/ui.js`, `loadModule` in `app/worker.js`). JSC keeps one `CalleeGroup`
+  (`Engine._load` and `Engine.post` in `app/ui.js`, `loadModule` in `app/worker/core.js`). JSC keeps one `CalleeGroup`
   per *memory mode* on the Module (`WK/Source/JavaScriptCore/wasm/WasmModule.h#L84-L101`), so there are at most
   **two copies of the JIT code**: one for fast (Signaling) memories and one for bounds-checked ones. High.
 - **Linear memory:** each instance has its own. Fast memory reserves 4 GiB plus 8 MiB of red zone of *virtual*
@@ -489,6 +489,6 @@ Historical 2026-09-28 recommendations; for what shipped and current v2.0.1 statu
   https://github.com/frankhinek/webkit-wasm-compiler-memory-repro ; https://github.com/godotengine/godot/issues/70621 ;
   https://github.com/Nehanth/pooled/issues/207 ; https://powersync.com/blog/sqlite-persistence-on-the-web ;
   https://www.techlicious.com/blog/iphone-low-power-mode-slows-your-phone/ ; https://discussions.apple.com/thread/256102223
-- Discpress repo: `wasm/link.sh`, `Engine` in `app/ui.js`, `loadModule` and `instantiate` in `app/worker.js`,
+- Discpress repo: `wasm/link.sh`, `Engine` in `app/ui.js`, `loadModule` and `instantiate` in `app/worker/core.js`,
   commit `b25d04d`; function sizes measured from `build/chdman.wasm` on 2026-09-28 (see [README.md](README.md) for
   current v2.0.1 measurements).

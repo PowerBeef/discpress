@@ -8,6 +8,8 @@ build/engine-sources.sha256 at the end of the page: the hash of the sources that
 """
 import base64, gzip, html, json, os, re, struct, sys, zlib
 
+from worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 A = os.path.join(ROOT, 'app')
 W = os.path.join(ROOT, 'wasm')
@@ -193,8 +195,8 @@ db_bin = encode_gamedb_bin(db_obj)
 db_b64, db_size = pack_bytes(db_bin)
 
 # The worker is the Emscripten glue followed by our worker code.
-wsrc = inline_script(rd(os.path.join(B, 'chdman.js')) + '\n' + rd(os.path.join(A, 'worker.js')),
-                     'the worker source (build/chdman.js + app/worker.js)')
+wsrc = inline_script(rd(os.path.join(B, 'chdman.js')) + '\n' + worker_source(A),
+                     'the worker source (build/chdman.js + app/worker/)')
 worker_crc = '%08x' % (zlib.crc32(wsrc.encode('utf-8')) & 0xffffffff)
 simd_b64, simd_size = pack(os.path.join(B, 'chdman.wasm'))
 base_b64, base_size = pack(os.path.join(B, 'chdman-nosimd.wasm'))

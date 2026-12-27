@@ -141,7 +141,7 @@ GitHub Pages "is not intended for or allowed to be used as a free web-hosting se
 ### 3.4 Keeping "nothing is uploaded" credible
 - **Add a `<meta>` CSP to the page.** Here is a draft that I haven't tested against the app (superseded: the policy that shipped is the `<meta>` tag at the top of `app/index.html`; it also has `'unsafe-eval'` and `blob:` in `script-src`, a `child-src`, and `'self'` in `img-src`):
   `default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob: 'self'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; manifest-src 'self'; base-uri 'none'; form-action 'none'`.
-  - `'wasm-unsafe-eval'` is needed because the app calls `WebAssembly.compile` (`Engine._load` in `app/ui.js`, `loadModule` in `app/worker.js`). Safari iOS has supported it since 16 (MDN compat data).
+  - `'wasm-unsafe-eval'` is needed because the app calls `WebAssembly.compile` (`Engine._load` in `app/ui.js`, `loadModule` in `app/worker/core.js`). Safari iOS has supported it since 16 (MDN compat data).
   - Workers are created from Blob URLs (`Engine._load` in `app/ui.js`), and blob: workers inherit the page's CSP (MDN, https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy). `connect-src 'none'` therefore also covers the chdman workers.
   - A `<meta>` CSP can't carry `frame-ancestors`, `sandbox` or `report-uri` (same page).
   - `script-src` could use a sha256 hash of the one inline script instead of `'unsafe-inline'`; `assemble.py` could compute it. The inline `style="…"` attributes in `app/index.html` still need `'unsafe-inline'` for styles.

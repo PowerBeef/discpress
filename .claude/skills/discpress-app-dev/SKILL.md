@@ -12,7 +12,7 @@ Use this workflow whenever changes are confined to `app/`, `db/`, or `VERSION` (
 
 ## Step 1. Check constraints before editing
 
-Review `app/CLAUDE.md` (single-file placeholders, ES5/`</script`/`</style` syntax rules, `worker.js` header comment, iOS 26 `mode-shell` header) and root `CLAUDE.md` (zero-network CSP and commit discipline).
+Review `app/CLAUDE.md` (single-file placeholders, ES5/`</script`/`</style` syntax rules, `worker/core.js` header comment, iOS 26 `mode-shell` header) and root `CLAUDE.md` (zero-network CSP and commit discipline).
 
 ## Step 2. Iterate against the dev page
 

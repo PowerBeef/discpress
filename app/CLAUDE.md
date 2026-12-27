@@ -1,6 +1,6 @@
 # App Layer Rules (`app/CLAUDE.md`)
 
-Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker.js`, `style.css`, `help.html`) and how they assemble into `dist/discpress.html`.
+Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker/`, `style.css`, `help.html`) and how they assemble into `dist/discpress.html`.
 
 ## Single-File Assembly (`scripts/assemble.py`)
 
@@ -9,7 +9,7 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker.js`, 
 - `/*STYLE*/` ← `app/style.css`
 - `<!--HELP-->` ← `app/help.html`, with `/*DBVER*/` (database version) and `/*VERSION*/` (root `VERSION`) substituted (contains `#patchBox` / `#patchPre`, lazily populated by `loadPatch()`)
 - `/*UI*/` ← `app/ui.js`, with `/*IDENT*/` (`app/ident.js`), `/*QUIRKS*/` (`app/quirks.js`), `/*VERSION*/` (root `VERSION`), and `/*ENGINE_SHA*/` (first 12 hex chars of `engine-sources.sha256`, or `'dev'`) substituted; `/*GAMEFACTS*/{}` inside `ident.js` ← validated JSON built from `db/facts/*.tsv` (`game_facts`; schema and licensing rules live in `db/facts/README.md` and `discpress-db-and-brand`)
-- `/*WORKER*/` + `/*WORKER_CRC*/` ← Emscripten glue `build/chdman.js` + `app/worker.js`, embedded as `text/plain` with its CRC-32 in `data-crc` (verified at runtime by `Engine.workerUrl()` before creating the Blob URL)
+- `/*WORKER*/` + `/*WORKER_CRC*/` ← Emscripten glue `build/chdman.js` + the files of `app/worker/` joined in the order of `scripts/worker_source.py`, embedded as `text/plain` with its CRC-32 in `data-crc` (verified at runtime by `Engine.workerUrl()` before creating the Blob URL)
 - `/*WASM_SIMD*/`, `/*WASM_BASE*/`, `/*PATCH*/`, `/*GAMEDB*/` ← gzip (`mtime=0`, OS byte `3`) + base64 payloads (plus `/*SIMD_SIZE*/`, `/*BASE_SIZE*/`, `/*PATCH_SIZE*/`, `/*DB_SIZE*/`):
   - `/*GAMEDB*/` packs `db/db.json.gz` compiled into the compact columnar binary format `DPDB\x02` (`encode_gamedb_bin`), then gzipped and base64-encoded
   - `/*PATCH*/` embeds `engine/mame-0.289.diff` + the 10 new files (`wasm_helper.cpp`, `ecm.cpp`, `audio.cpp`, `7z_stream.c`, `lz4_block.c`, `par_lib.js`, `version.cpp`, `shim/SDL2/SDL.h`, `engine/libm/flac_libm.h`, `engine/libm/flac_libm.c`) in `#patch-src`, lazily inflated by `loadPatch()`
@@ -17,9 +17,9 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker.js`, 
 
 **Hard syntax rules:**
 - Plain ES5-style browser JS (`var`/functions, no modules/imports).
-- No inlined JS (`ui.js`, `ident.js`, `quirks.js`, `worker.js`) may contain `</script`, `<!--`, or `<script` (case-insensitive).
+- No inlined JS (`ui.js`, `ident.js`, `quirks.js`, `worker/*.js`) may contain `</script`, `<!--`, or `<script` (case-insensitive).
 - `app/style.css` may not contain `</style`.
-- `app/worker.js` must retain its header comment (`/* chdman web worker:`) because `scripts/extract-build.py` uses it as a fallback boundary when `worker.js` has been edited since `dist/discpress.html` was last built.
+- `app/worker/core.js` must open with its header comment (`/* chdman web worker:`) because `scripts/extract-build.py` uses it as a fallback boundary when `app/worker/` has been edited since `dist/discpress.html` was last built.
 - `ui.js` selects the SIMD or baseline wasm at runtime via `WebAssembly.validate`.
 
 ## Main Thread Architecture (`app/ui.js` & `app/quirks.js`)
@@ -68,7 +68,21 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker.js`, 
   - When `showSaveFilePicker` exists (Chrome/Edge), results ≥ 1 GB (`SAVE_PICKER_MIN`) prompt for destination (`savePicked`) so cancelling keeps them unsaved; plain downloads count as saved once started. Batch folder starts (`startAll` with 2+ folder jobs) show `<dialog id="collisionDlg">` (`showCollisionDialog`: Cancel / Skip existing / Replace all); single-job overwrites use `confirmReplace`.
   - Jobs can be cancelled/removed before chdman starts (`abortStart`); a helper failing to start fails the job immediately instead of hanging.
 
-## Worker & Storage Architecture (`app/worker.js`)
+## Worker & Storage Architecture (`app/worker/`)
+
+One classic script in several files that share a global scope. New files go in the list in `scripts/worker_source.py`.
+
+| File | Holds |
+|---|---|
+| `core.js` | Errors, module loading, `instantiate` |
+| `stores.js` | Every readable and writable store |
+| `fs.js` | The Emscripten filesystem driver over the stores |
+| `output.js` | Where results go (OPFS, memory, folder) and input staging |
+| `scheduler.js` | Batches for the helpers, watchdog, replay (job side) |
+| `helper.js` | The helper role: compress, decompress |
+| `job.js` | Checkpoints and `runJob` |
+| `identify.js`, `archives.js`, `convert.js` | Readers and CRCs; `.zip` and `.7z`; CSO, XISO and CDI output |
+| `main.js` | The page's messages |
 
 Appended to Emscripten glue (`build/chdman.js`). Handles **9 roles**: `run` (`chdman_begin`/`chdman_resume`/`chdman_abort`), `helper` (CHD hunk compress/decompress + `ciso-batch`), `reader` (CHD/CSO/ECM/audio sector reads + `wasm_chd_inspect`/`wasm_chd_metadata_list`/`wasm_chd_sha1`), `crc`, `unzip`, `un7z`, `ciso-write`, `xiso-repack`, and `cdi-extract`, plus pool/lifecycle messages (`attach`, `detach`, `visibility`, `throttle`).
 

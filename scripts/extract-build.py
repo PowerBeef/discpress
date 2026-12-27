@@ -14,6 +14,8 @@ build newer than the page (./build.sh output from newer sources is left alone).
 """
 import base64, gzip, os, re, subprocess, sys, tempfile
 
+from worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 args = sys.argv[1:]
 if_stale = '--if-stale' in args
@@ -42,17 +44,16 @@ def read(path, mode='r'):
         return None
 
 
-# The worker script is the Emscripten glue, a newline, then app/worker.js.
+# The worker script is the Emscripten glue, a newline, then the files of app/worker/.
 worker = script('worker-src')
-with open(os.path.join(ROOT, 'app', 'worker.js'), encoding='utf-8') as f:
-    tail = '\n' + f.read()
+tail = '\n' + worker_source(os.path.join(ROOT, 'app'))
 if worker.endswith(tail):
     glue = worker[:-len(tail)]
 else:
-    # app/worker.js changed since the page was built: cut at the worker's header comment.
+    # app/worker/ changed since the page was built: cut at the worker's header comment.
     i = worker.find('\n/* chdman web worker:')
     if i < 0:
-        sys.exit('cannot find where app/worker.js starts inside the worker script')
+        sys.exit('cannot find where app/worker/ starts inside the worker script')
     glue = worker[:i]
 wasm = {name: gzip.decompress(base64.b64decode(script(id_)))
         for id_, name in [('wasm-simd', 'chdman.wasm'), ('wasm-base', 'chdman-nosimd.wasm')]}
