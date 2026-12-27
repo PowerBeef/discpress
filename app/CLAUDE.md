@@ -60,7 +60,7 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker.js`, 
   - Track matching (`pickTrack`) resolves from the descriptor's own folder, referenced subfolder, or individually picked files—never another game folder's same-named file (e.g., `track01.bin`) or an already-claimed file. Names compare in NFC (`nameKey`, handling macOS NFD `é`), indexed once per added batch (`nameIndex`); duplicates key by path, size, and date (`fileKey`).
 - **Execution, warm worker pool, threading & saving:**
   - `Engine.run` borrows one **job worker** (`coordPool`, max 2) plus `N` **helper workers** (`helperPool`, max `Tuning.cap`) connected via `MessageChannel` (`borrowCoord`/`returnCoord`, `borrowHelpers`/`releaseHelpers`, reattached via `attach`/`detach`), with idle-reap timers (`poolIdleMs`: 60 s desktop / 20 s mobile) and WASM memory-cap eviction (`poolMemCap`: 96 MiB coordinator / 64 MiB helper).
-  - `detectDevice()` treats browser names as labels. Probe SIMD and private storage directly. Reported RAM can lower the 1 GiB mobile or 2 GiB desktop working budget and the 4 iPhone, 8 touch or 16 desktop Auto thread ceiling. Idle workers share 3/16 of the budget and expire after 10 seconds when RAM lowers the budget. CPU pressure limits active batches without changing the stored choice. Preserve the user's target, manual choices and default CHD bytes.
+  - `detectDevice()` treats browser names as labels. Probe SIMD and private storage directly. Reported RAM can lower the 1 GiB mobile or 2 GiB desktop working budget and the 4 iPhone, 8 touch or 16 desktop Auto thread ceiling. Idle workers share 3/16 of the budget and expire after 10 seconds when RAM lowers the budget. Lasting CPU pressure rests helpers one at a time on phones and tablets, never on computers, without changing the stored choice. Preserve the user's target, manual choices and default CHD bytes.
   - `Tuning` measures generic DVD or 2 KiB PSP default, plan and fast workloads. Require a complete foreground sample with initialized helpers. Version 3 caches by browser, CPU count, reported RAM, SIMD support and workload for 45 days. The latest result is also at `chdman-web-tuning`.
   - Extract and verify jobs allocate `readHelpers()`: thread setting capped at `cores - 1` so the job worker stays fed.
   - `verifyResult` runs single-pass `verify --redump` (for CD/GD-ROM/DVD; plain `verify` otherwise) on finished CHDs (button, `verifyAfter` setting, or automatically after a helper failure/retry).
@@ -108,11 +108,12 @@ Runs on the main thread; reads boot headers via ISO 9660 from raw images or from
 
 ## Debug Flags (`localStorage['chdman-web-debug']`)
 
-*(Sole reference for all 15 debug flags.)* JSON object supporting:
+*(Sole reference for all 16 debug flags.)* JSON object supporting:
 - `"stage": 1` (async-copy inputs into storage + main-thread CRC) or `2` (fail worker reads to force page chunk streaming, iOS web-view path)
 - `"identDelay"`, `"crcDelay"`, `"crcSlow"` (ms delays)
 - `"sinkMax"`, `"memMax"`, `"shareMax"`, `"savePickerMin"` (override byte thresholds)
 - `"ckptStride"` (override OPFS checkpoint interval in hunks for deterministic mid-conversion resume testing)
+- `"pressureStep"` (override the ms between resting one more helper under lasting CPU pressure on phones and tablets, default 30000)
 - `"poolIdleMs"`, `"poolMemCap"` (override warm worker pool idle-reap delay in ms and memory-eviction threshold in bytes)
 - `"failHelpers"`: `"one"`, `"all"`, `"always"` (simulate WASM traps), or `"lie"` (wrong hunk response)
 - `"failStorage"`: `"lock"` or truthy (simulate locked/missing OPFS)

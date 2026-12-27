@@ -4600,7 +4600,7 @@ var device = detectDevice();
 var isMobile = device.mobile, isIOS = device.ios, isTouchOS = isIOS || device.android;
 var APP_VERSION = '2.3.1', ENGINE_SHA = '5f60a8e7de39';
 var cores = device.processors || 4;
-var lowBattery = false, cpuPressure = '';
+var lowBattery = false, cpuCritical = false, restingHelpers = 0, restTimer = 0;
 // an iPhone/iPad app's web view (not Safari, not a home-screen web app): usually no downloads (docs/ios)
 var iosWebView = device.webView;
 // opened from the Home Screen as a web app, where iOS may not start downloads (docs/ios/hosting.md)
@@ -5490,8 +5490,28 @@ var Tuning = {
   }
 };
 Tuning.load();
+// Chromium's CPU pressure is plain CPU use, and a conversion fills the CPU on purpose. Its own load would read
+// as "critical", so a computer ignores it (see the observer in init). A phone or tablet eases off instead: one
+// helper rests after each 30 seconds of unbroken "critical", down to half of them, and each quiet 30 seconds
+// brings one back.
 function pressureLimit(n) {
-  return cpuPressure === 'critical' ? 1 : cpuPressure === 'serious' ? Math.max(1, Math.floor(n / 2)) : n;
+  return Math.max(Math.ceil(n / 2), n - restingHelpers);
+}
+function setCpuCritical(critical) {
+  if (critical === cpuCritical) return;
+  cpuCritical = critical;
+  clearInterval(restTimer);
+  restTimer = critical || restingHelpers ? setInterval(restHelpers, DEBUG.pressureStep || 30000) : 0;
+}
+function restHelpers() {
+  var next = Math.max(0, Math.min(Math.floor(threadCount() / 2), restingHelpers + (cpuCritical ? 1 : -1)));
+  if (!next && !cpuCritical) { clearInterval(restTimer); restTimer = 0; }
+  if (next === restingHelpers) return;
+  restingHelpers = next;
+  // Limit active compression batches only, keeping the measurement and the idle worker pool intact.
+  var run = current && current.run || cli.run;
+  if (run && run.applyPressure) run.applyPressure();
+  updateChips();
 }
 // compression threads to use now
 function threadCount() {
@@ -14237,20 +14257,12 @@ function init() {
     if (current && current.run && current.run.postVisibility) current.run.postVisibility(true);
     Engine.reapPools();
   });
-  // Thermal/CPU pressure throttling (Chromium PressureObserver): scale active helpers gracefully
-  if (typeof window.PressureObserver === 'function') {
+  // Phones and tablets with Chromium's PressureObserver ease off under lasting CPU load (pressureLimit)
+  if (isMobile && typeof window.PressureObserver === 'function') {
     try {
       var po = new window.PressureObserver(function (records) {
         var last = records && records[records.length - 1];
-        if (!last) return;
-        var next = last.state === 'critical' || last.state === 'serious' ? last.state : '';
-        if (next === cpuPressure) return;
-        cpuPressure = next;
-        // A speed test can itself raise CPU load. Limit active compression
-        // batches only, keeping the measurement and idle worker pool intact.
-        var run = current && current.run || cli.run;
-        if (run && run.applyPressure) run.applyPressure();
-        updateChips();
+        if (last) setCpuCritical(last.state === 'critical');
       });
       po.observe('cpu', { sampleInterval: 5000 }).catch(function () {});
     } catch (e) { /* unsupported */ }
@@ -14312,7 +14324,7 @@ function updateChips() {
       ? 'Measured on this device: ' + plural(Tuning.result.threads, 'thread') + ' (about ' + Tuning.result.rate.toFixed(1) + ' MB/s of test data).'
       : isMobile ? 'Discpress measures this device before its first compression.'
       : 'Up to 128 MiB, start immediately with ' + plural(nt, 'thread') + '. Larger batches measure this device once. You can measure now.';
-    if (pressureLimit(nt) < nt) advice += ' High CPU load. CHD compression is limited to ' + plural(pressureLimit(nt), 'thread') + ' for now.';
+    if (pressureLimit(nt) < nt) advice += ' This device has been busy for a while. CHD compression is limited to ' + plural(pressureLimit(nt), 'thread') + ' for now.';
     ti.textContent = advice;
     rr.hidden = !auto || Tuning.cap === 1;
     $('#retune').textContent = Tuning.result ? 'Measure again' : 'Measure now';

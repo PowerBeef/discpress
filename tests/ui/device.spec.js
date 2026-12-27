@@ -121,11 +121,13 @@ test('a manual choice survives reload and restoring Auto only resets threads and
   });
 });
 
-test('CPU pressure limits actual compression without changing the saved selection', async ({ app, page }) => {
-  await page.addInitScript(() => {
+// Chromium reports CPU use as "pressure". The fake observer hands the page any state a test asks for,
+// and window.active collects how many helpers compressed something in each finished conversion.
+async function fakePressure(page, initial) {
+  await page.addInitScript(initial => {
     window.PressureObserver = class {
       constructor(fn) { window.signalCPU = state => fn([{ state }]); }
-      async observe() {}
+      async observe() { if (initial) window.signalCPU(initial); }
     };
     const post = Worker.prototype.postMessage;
     window.active = [];
@@ -140,26 +142,50 @@ test('CPU pressure limits actual compression without changing the saved selectio
       }
       return post.call(this, m, ...rest);
     };
-  });
-  await app.open({ cores: 4 });
+  }, initial);
+}
+
+test('a computer keeps every helper busy when its own conversion fills the CPU', async ({ app, page }) => {
+  await fakePressure(page, 'critical');
+  await app.open({ cores: 4, debug: { pressureStep: 20 } });
+  await app.add(['agent.iso']);
+  const card = app.jobs().first();
+  await app.settled(card);
+  await app.run(card);
+  expect(await page.evaluate(() => window.active)).toEqual([4]);
+  await expect(page.locator('#threadsInfo')).not.toContainText('limited');
+});
+
+test('a phone under lasting CPU load rests helpers one at a time, never below half', async ({ app, page }) => {
+  await fakePressure(page);
+  await emulate(page, { userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/150.0 Mobile Safari/537.36' });
+  await app.open({ cores: 4, debug: { pressureStep: 400 } });
   const original = await page.evaluate(() => localStorage.getItem('chdman-web-tuning'));
-  await page.evaluate(() => window.signalCPU('critical'));
-  await expect(page.locator('#threadsInfo')).toContainText('limited to 1 thread');
-  await expect(page.locator('#threadsInfo')).toContainText('Measured on this device');
+  const info = page.locator('#threadsInfo');
+  await page.evaluate(() => window.signalCPU('serious'));
+  await page.evaluate(() => {
+    window.limits = [];
+    new MutationObserver(() => window.limits.push(+(/limited to (\d+)/.exec(document.querySelector('#threadsInfo').textContent) || [])[1] || 0))
+      .observe(document.querySelector('#threadsInfo'), { childList: true, characterData: true, subtree: true });
+    window.signalCPU('critical');
+  });
+  await expect(info).toContainText('limited to 2 threads');
+  await expect(info).toContainText('Measured on this device');
+  await page.waitForTimeout(1000); // two more steps: half the helpers is the floor
+  expect(await page.evaluate(() => window.limits)).toEqual([3, 2]);
   await app.add(['agent.iso']);
   const first = app.jobs().first();
   await app.settled(first);
   await app.run(first);
-  expect(await page.evaluate(() => window.active[0])).toBe(1);
-  await page.evaluate(() => window.signalCPU('serious'));
-  await expect(page.locator('#threadsInfo')).toContainText('limited to 2 threads');
+  expect(await page.evaluate(() => window.active[0])).toBe(2);
   await page.evaluate(() => window.signalCPU('nominal'));
+  await expect(info).not.toContainText('limited');
   await expect(page.locator('#chipThreads')).toHaveText('Auto · 4 threads');
   await app.add(['twine.cue', 'twine.bin']);
   const second = app.job('twine');
   await app.settled(second);
   await app.run(second);
-  expect(await page.evaluate(() => window.active.at(-1))).toBeGreaterThan(1);
+  expect(await page.evaluate(() => window.active.at(-1))).toBeGreaterThan(2);
   expect(await page.evaluate(() => localStorage.getItem('chdman-web-tuning'))).toBe(original);
 });
 
