@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test, expect } from '../support/app.js';
 import { FIXTURES, TESTS } from '../support/paths.js';
 import { chdman, nativeChdman, sha1File } from '../support/native.js';
+import { makeZip } from '../support/zip.js';
 import { makeAiffFromPcm, makeExtensibleWav24, makeFlacFromPcm, makeMdsV1, makeMinimalMp3, makePcm } from '../support/images.js';
 
 // (a folder per worker: tests run side by side)
@@ -222,4 +223,18 @@ test('an ISO shorter than its volume says so, and still converts', async ({ app 
   await expect(app.job('homebrew').locator('.cut-note')).toHaveCount(0);
   await expect(card.locator('.cut-note')).toContainText(`This image may be incomplete. Its disc header lists ${sectors.toLocaleString('en-US')} sectors, but the file holds ${Math.floor(sectors / 2).toLocaleString('en-US')}.`);
   await app.run(card);
+});
+
+test('a damaged file stored without compression in a zip is refused; a good one next to it is added', async ({ app }) => {
+  const iso = Buffer.from(read('homebrew.iso')), good = Buffer.from(iso);
+  iso[iso.length >> 1] ^= 1;
+  const zip = write('stored.zip', makeZip([
+    { name: 'damaged.iso', data: iso, method: 0, crc: b32(good) >>> 0 },
+    { name: 'good.iso', data: good, method: 0 },
+  ]));
+  await app.open();
+  await app.add([zip]);
+  await app.settled(app.job('good'));
+  await expect(app.job('damaged')).toHaveCount(0);
+  await expect(app.jobs().filter({ hasText: 'damaged.iso is damaged in the zip: its checksum doesn’t match.' })).toHaveCount(1);
 });

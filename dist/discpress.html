@@ -837,7 +837,7 @@ body { overflow-x: clip; }
   </div>
   <p class="small muted">A lone <code>.bin</code> without its <code>.cue</code> still works for single-track data discs (a cue is generated), but for discs with music tracks always add the original <code>.cue</code>.</p>
   <p class="small muted">ECM images (<code>.bin.ecm</code>, packed with the ecm tools) can take the place of their <code>.bin</code>: add them with the <code>.cue</code>. They are unpacked as they are read, and a damaged one is reported.</p>
-  <p class="small muted">A <code>.zip</code> or <code>.7z</code> archive works like the files inside it: add the archive of a game (or several), and its cue sheet finds its tracks inside. Compressed files stream straight into the browser's private storage and are checked against their CRC-32 checksums (password-encrypted archives and <code>.rar</code> files must be unpacked externally first).</p>
+  <p class="small muted">A <code>.zip</code> or <code>.7z</code> archive works like the files inside it: add the archive of a game (or several), and its cue sheet finds its tracks inside. Compressed files stream straight into the browser's private storage, files stored without compression are read in place, and both are checked against their CRC-32 checksums (password-encrypted archives and <code>.rar</code> files must be unpacked externally first).</p>
   <p class="small muted">A PlayStation <code>EBOOT.PBP</code> (made with popstation for a PSP or PS Vita) converts to a CD CHD: each disc in it gets its own card, named after the game in the file. PlayStation Store downloads are encrypted and can't be read.</p>
   <p class="small muted">Alcohol 120% v1.x (<code>.mds</code> + <code>.mdf</code>) and DiscJuggler (<code>.cdi</code> v2/v3/v3.5) images are read directly: single-session discs and DVD <code>.mds</code>/<code>.mdf</code> images convert straight to CHD (and PS1 <code>.mdf</code> interleaved subchannels auto-extract LibCrypt <code>.sbi</code> files). Multi-session <code>.cdi</code> images identify the game, recommend keeping the <code>.cdi</code> for Flycast/Redream, and offer 1-click extraction to <code>.cue</code> + <code>.bin</code> (plus an optional Flycast 2.8+ Tier X CHD mode for 2-session Audio+Data Dreamcast MIL-CDs). Daemon Tools v2 <code>.mdx</code> and UltraISO <code>.isz</code> must be converted first.</p>
   <p class="small muted">Cue sheets referencing audio tracks (<code>.flac</code>, extended/24-bit/RF64 <code>.wav</code>, <code>.aiff</code>/<code>.aifc</code>, <code>.ogg</code>, <code>.mp3</code>, and GOG <code>.ins</code>) decode on demand into 44.1 kHz 16-bit stereo Red Book PCM: lossless tracks match Redump/DAT checksums byte-for-byte, while lossy tracks display a warning badge. A track that is damaged or cut short stops the conversion. CD+G cues (<code>TRACK nn CDG</code>) and CloneCD <code>.ccd</code> + <code>.sub</code> (opt-in Tier X toggle in Options) store <code>RW_RAW</code> subchannels with warnings for emulators that reject them (Beetle PCE/Saturn/PC-FX and Flycast ≤ 2.7).</p>
@@ -9342,7 +9342,10 @@ async function zipEntries(e) {
   try { list = await zipDirectory(zip); }
   catch (err) { return { entries: [], problems: ['This zip can\u2019t be read: ' + err.message + '.'], skipped: [] }; }
   var total = 0, doneBefore = 0;
-  list.forEach(function (ent) { if (ent.method === 8) total += ent.usize; });
+  list.forEach(function (ent) { if (ent.method === 8 || ent.method === 0) total += ent.usize; });
+  var progress = function (f) {
+    setChip('chipUnzip', (ent.method ? 'Unpacking ' : 'Checking ') + base(e.path) + ', ' + (total ? Math.floor(100 * (doneBefore + (f || 0) * ent.usize) / total) : 100) + '%', '');
+  };
   // a CloneCD / DiscImageCreator / redumper subchannel file (.sub or .subcode) goes with its descriptor (PS1 LibCrypt data)
   var descStems = new Set(list.filter(function (ent) { return /\.(ccd|cue|toc)$/i.test(ent.name); }).map(function (ent) { return ent.name.replace(/\.(ccd|cue|toc)$/i, '').toLowerCase(); }));
   for (var i = 0; i < list.length; i++) {
@@ -9359,12 +9362,17 @@ async function zipEntries(e) {
     if (ent.method === 0) {
       if (at + ent.usize > zip.size) { problems.push(nm + ' is cut short in the zip.'); continue; }
       file = new File([zip.slice(at, at + ent.usize)], nm, { lastModified: ent.time });
+      // read in place, but checked first, as unpacking checks the others. (crcCached keeps the checksum for
+      // the identification and the DAT check, which would compute it anyway)
+      var got = null;
+      try { got = await crcCached(file, 0, file.size, progress); }
+      catch (err) { problems.push(nm + ' can\u2019t be read.'); continue; }
+      finally { doneBefore += ent.usize; }
+      if (parseInt(got, 16) !== ent.crc >>> 0) { problems.push(nm + ' is damaged in the zip: its checksum doesn\u2019t match.'); continue; }
     } else {
       if (typeof DecompressionStream !== 'function') { problems.push(nm + ' is compressed, and this browser can\u2019t unpack it. Unzip it first.'); continue; }
       try {
-        file = await Unzip.unpack(zip, ent, at, function (n) {
-          setChip('chipUnzip', 'Unpacking ' + base(e.path) + ', ' + (total ? Math.floor(100 * (doneBefore + n) / total) : 100) + '%', '');
-        });
+        file = await Unzip.unpack(zip, ent, at, function (n) { progress(n / ent.usize); });
       } catch (err) { problems.push(err.message); continue; }
       finally { doneBefore += ent.usize; }
     }

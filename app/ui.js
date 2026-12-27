@@ -2452,7 +2452,10 @@ async function zipEntries(e) {
   try { list = await zipDirectory(zip); }
   catch (err) { return { entries: [], problems: ['This zip can\u2019t be read: ' + err.message + '.'], skipped: [] }; }
   var total = 0, doneBefore = 0;
-  list.forEach(function (ent) { if (ent.method === 8) total += ent.usize; });
+  list.forEach(function (ent) { if (ent.method === 8 || ent.method === 0) total += ent.usize; });
+  var progress = function (f) {
+    setChip('chipUnzip', (ent.method ? 'Unpacking ' : 'Checking ') + base(e.path) + ', ' + (total ? Math.floor(100 * (doneBefore + (f || 0) * ent.usize) / total) : 100) + '%', '');
+  };
   // a CloneCD / DiscImageCreator / redumper subchannel file (.sub or .subcode) goes with its descriptor (PS1 LibCrypt data)
   var descStems = new Set(list.filter(function (ent) { return /\.(ccd|cue|toc)$/i.test(ent.name); }).map(function (ent) { return ent.name.replace(/\.(ccd|cue|toc)$/i, '').toLowerCase(); }));
   for (var i = 0; i < list.length; i++) {
@@ -2469,12 +2472,17 @@ async function zipEntries(e) {
     if (ent.method === 0) {
       if (at + ent.usize > zip.size) { problems.push(nm + ' is cut short in the zip.'); continue; }
       file = new File([zip.slice(at, at + ent.usize)], nm, { lastModified: ent.time });
+      // read in place, but checked first, as unpacking checks the others. (crcCached keeps the checksum for
+      // the identification and the DAT check, which would compute it anyway)
+      var got = null;
+      try { got = await crcCached(file, 0, file.size, progress); }
+      catch (err) { problems.push(nm + ' can\u2019t be read.'); continue; }
+      finally { doneBefore += ent.usize; }
+      if (parseInt(got, 16) !== ent.crc >>> 0) { problems.push(nm + ' is damaged in the zip: its checksum doesn\u2019t match.'); continue; }
     } else {
       if (typeof DecompressionStream !== 'function') { problems.push(nm + ' is compressed, and this browser can\u2019t unpack it. Unzip it first.'); continue; }
       try {
-        file = await Unzip.unpack(zip, ent, at, function (n) {
-          setChip('chipUnzip', 'Unpacking ' + base(e.path) + ', ' + (total ? Math.floor(100 * (doneBefore + n) / total) : 100) + '%', '');
-        });
+        file = await Unzip.unpack(zip, ent, at, function (n) { progress(n / ent.usize); });
       } catch (err) { problems.push(err.message); continue; }
       finally { doneBefore += ent.usize; }
     }
