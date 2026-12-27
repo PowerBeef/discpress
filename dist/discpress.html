@@ -9044,8 +9044,8 @@ var KIND = {
 };
 // [value, label, codecs (-c), hint, other options]
 var PRESETS = {
-  cd: [['default', 'Universal (MAME default)', null, 'Standard MAME settings for CD tracks. Uses LZMA, Deflate and FLAC.'], ['ultra', 'Smaller still', null, 'Maximum compression (LZMA level 9, libdeflate 12, exhaustive FLAC). Slower to create, same checksums, works in every emulator.', ['--ultra', '--libdeflate']], ['plan', 'Nearly as small, faster', null, 'About 1.7 times as fast to create, at most 0.3% bigger, same checksums. Works in every emulator. (The same codecs, but each track tries only the one that suits it: LZMA for data, FLAC for audio.)', ['--codecplan', '--libdeflate']], ['fast', 'Faster to create', 'cdzl,cdfl', 'Several times faster to create, a little bigger, same checksums. (Deflate by libdeflate, and FLAC.)', ['--codecplan', '--libdeflate']], ['zstd', 'Faster to load (Zstd)', 'cdzs,cdfl', 'Quicker to load on weak devices. Needs a recent emulator. (Zstandard level 19 and FLAC.)', ['--codecplan', '--zstd-level', '19']], ['mister', 'For MiSTer FPGA', 'cdzs,cdfl', 'Zstandard level 19 and FLAC in 4-sector hunks, which MiSTer\u2019s CD cores decompress fast enough for 8\u00d7 CD speed. Other emulators read it too, if they read Zstd.', ['--codecplan', '-hs', '9792', '--zstd-level', '19']], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']],
-  other: [['default', 'Universal (MAME default)', null, 'Standard MAME settings. Uses LZMA, Deflate, Huffman and FLAC.'], ['ultra', 'Smaller still', null, 'Maximum compression (LZMA level 9, libdeflate 12, exhaustive FLAC). Slower to create, same checksums, works in every emulator.', ['--ultra', '--libdeflate']], ['plan', 'Nearly as small, faster', null, 'About 1.5 times as fast to create, just as small, same checksums. Works in every emulator. (The same codecs but FLAC, which almost never wins on data.)', ['--codecplan', '--libdeflate']], ['fast', 'Faster to create', 'zlib', 'Several times faster to create, a little bigger, same checksums. Also loads in NetherSX2 and AetherSX2. (Deflate by libdeflate.)', ['--libdeflate']], ['zstd', 'Faster to load (Zstd)', 'zstd', 'Quicker to load on weak devices. Needs a recent emulator. (Zstandard level 19.)', ['--zstd-level', '19']], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']],
+  cd: [['default', 'Universal (MAME default)', null, 'Standard MAME settings for CD tracks. Uses LZMA, Deflate and FLAC.'], ['plan', 'Nearly as small, faster', null, 'About 1.7 times as fast to create, at most 0.3% bigger, same checksums. Works in every emulator. (The same codecs, but each track tries only the one that suits it: LZMA for data, FLAC for audio.)', ['--codecplan', '--libdeflate']], ['fast', 'Faster to create', 'cdzl,cdfl', 'Several times faster to create, a little bigger, same checksums. (Deflate by libdeflate, and FLAC.)', ['--codecplan', '--libdeflate']], ['zstd', 'Faster to load (Zstd)', 'cdzs,cdfl', 'Quicker to load on weak devices. Needs a recent emulator. (Zstandard level 19 and FLAC.)', ['--codecplan', '--zstd-level', '19']], ['mister', 'For MiSTer FPGA', 'cdzs,cdfl', 'Zstandard level 19 and FLAC in 4-sector hunks, which MiSTer\u2019s CD cores decompress fast enough for 8\u00d7 CD speed. Other emulators read it too, if they read Zstd.', ['--codecplan', '-hs', '9792', '--zstd-level', '19']], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']],
+  other: [['default', 'Universal (MAME default)', null, 'Standard MAME settings. Uses LZMA, Deflate, Huffman and FLAC.'], ['plan', 'Nearly as small, faster', null, 'About 1.5 times as fast to create, just as small, same checksums. Works in every emulator. (The same codecs but FLAC, which almost never wins on data.)', ['--codecplan', '--libdeflate']], ['fast', 'Faster to create', 'zlib', 'Several times faster to create, a little bigger, same checksums. Also loads in NetherSX2 and AetherSX2. (Deflate by libdeflate.)', ['--libdeflate']], ['zstd', 'Faster to load (Zstd)', 'zstd', 'Quicker to load on weak devices. Needs a recent emulator. (Zstandard level 19.)', ['--zstd-level', '19']], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']],
   ld: [['default', 'Default (A/V Huffman)', null, 'chdman\u2019s own setting for LaserDisc video.'], ['none', 'No compression', 'none', 'Full size: the data is stored as it is.']]
 };
 var HUNKS = {
@@ -13124,7 +13124,7 @@ function estimateJobOut(job) {
     if (!sz) return 0;
     var p = job.opts.preset || 'default';
     var dm = typeof discModel === 'function' ? discModel(job) : null;
-    var ratio = p === 'none' ? 1.01 : p === 'fast' ? 0.62 : (p === 'zstd' || p === 'mister') ? 0.58 : p === 'ultra' ? 0.48 : (dm && dm.audio) ? 0.58 : job.disc === 'dvd' ? 0.56 : 0.52;
+    var ratio = p === 'none' ? 1.01 : p === 'fast' ? 0.62 : (p === 'zstd' || p === 'mister') ? 0.58 : (dm && dm.audio) ? 0.58 : job.disc === 'dvd' ? 0.56 : 0.52;
     return Math.round(sz * ratio);
   }
   if (job.kind === 'chd' && job.action === 'extract' && job.info) return job.info.logical || 0;
@@ -13139,7 +13139,7 @@ function estimateJobSec(job) {
   if (sample.workload !== 'general') return sz / (1048576 * sample.rate);
   var baseRate = sample.rate;
   var p = job.opts.preset || 'default';
-  var mult = job.kind === 'chd' ? 3.0 : p === 'none' ? 6.0 : (p === 'fast' || p === 'zstd' || p === 'mister') ? 2.2 : p === 'plan' ? 1.5 : p === 'ultra' ? 0.55 : 1.0;
+  var mult = job.kind === 'chd' ? 3.0 : p === 'none' ? 6.0 : (p === 'fast' || p === 'zstd' || p === 'mister') ? 2.2 : p === 'plan' ? 1.5 : 1.0;
   return sz / (1048576 * baseRate * mult);
 }
 function formatEstimate(bytes, seconds) {
@@ -13244,6 +13244,7 @@ var OPT = {
   stripmeta: ['sm', 'Drop non-standard metadata tags (such as CUES or CHSE) when copying', 'bool'],
   codecplan: ['cp', 'Try each hunk only with the codecs meant for it (audio: FLAC, CD data: LZMA, other data: all but FLAC); checksums unchanged (Discpress)', 'bool'],
   libdeflate: ['ld', 'Deflate with libdeflate: 2–3× faster, a little smaller; checksums unchanged (Discpress)', 'bool'],
+  ultra: ['ul', 'Smallest file (LZMA level 9, exhaustive FLAC): 6–15× slower to save under 1%. Add -ld too; checksums unchanged (Discpress)', 'bool'],
   verbose: ['v', 'Verbose output', 'bool'], fix: ['f', 'Fix the SHA-1 if it is incorrect', 'bool'],
   inputstartbyte: ['isb', 'Input start byte', 'num'], inputstarthunk: ['ish', 'Input start hunk', 'num'], inputbytes: ['ib', 'Input length (bytes)', 'num'],
   inputhunks: ['ih', 'Input length (hunks)', 'num'], inputstartframe: ['isf', 'Input start frame', 'num'], inputframes: ['if', 'Input length (frames)', 'num'],
@@ -13255,10 +13256,10 @@ var OPT = {
 };
 var SLICE = ['inputstartbyte', 'inputstarthunk', 'inputbytes', 'inputhunks'];
 var CMDS = [
-  ['createcd', 'Create a CD CHD from a .cue, .gdi, .toc, .nrg or .iso', ['*input', '*output', 'compression', 'codecplan', 'libdeflate', 'hunksize', 'outputparent', 'keepcue', 'sessions'], 'Create'],
-  ['createdvd', 'Create a DVD CHD from an .iso', ['*input', '*output', 'compression', 'codecplan', 'libdeflate', 'hunksize', 'outputparent'].concat(SLICE), 'Create'],
-  ['createhd', 'Create a hard disk CHD from a raw image (or a blank one)', ['input', '*output', 'compression', 'codecplan', 'libdeflate', 'hunksize', 'template', 'chs', 'size', 'sectorsize', 'ident', 'outputparent'].concat(SLICE), 'Create'],
-  ['createraw', 'Create a raw CHD from any file', ['*input', '*output', '*hunksize', '*unitsize', 'compression', 'codecplan', 'libdeflate', 'outputparent'].concat(SLICE), 'Create'],
+  ['createcd', 'Create a CD CHD from a .cue, .gdi, .toc, .nrg or .iso', ['*input', '*output', 'compression', 'codecplan', 'libdeflate', 'ultra', 'hunksize', 'outputparent', 'keepcue', 'sessions'], 'Create'],
+  ['createdvd', 'Create a DVD CHD from an .iso', ['*input', '*output', 'compression', 'codecplan', 'libdeflate', 'ultra', 'hunksize', 'outputparent'].concat(SLICE), 'Create'],
+  ['createhd', 'Create a hard disk CHD from a raw image (or a blank one)', ['input', '*output', 'compression', 'codecplan', 'libdeflate', 'ultra', 'hunksize', 'template', 'chs', 'size', 'sectorsize', 'ident', 'outputparent'].concat(SLICE), 'Create'],
+  ['createraw', 'Create a raw CHD from any file', ['*input', '*output', '*hunksize', '*unitsize', 'compression', 'codecplan', 'libdeflate', 'ultra', 'outputparent'].concat(SLICE), 'Create'],
   ['createld', 'Create a LaserDisc CHD from an .avi', ['*input', '*output', 'compression', 'hunksize', 'inputstartframe', 'inputframes', 'outputparent'], 'Create'],
   ['extractcd', 'Extract a CD CHD to .cue/.bin, .gdi or .toc', ['*input', '*output', 'outputbin', 'splitbin', 'redump', 'inputparent'], 'Extract'],
   ['extractdvd', 'Extract a DVD CHD to an .iso', ['*input', '*output', 'inputparent'].concat(SLICE), 'Extract'],
@@ -13267,7 +13268,7 @@ var CMDS = [
   ['extractld', 'Extract a LaserDisc CHD to an .avi', ['*input', '*output', 'inputparent', 'inputstartframe', 'inputframes'], 'Extract'],
   ['info', 'Show information about a CHD', ['*input', 'verbose'], 'Inspect'],
   ['verify', 'Verify the integrity of a CHD', ['*input', 'inputparent', 'fix'], 'Inspect'],
-  ['copy', 'Copy a CHD to a new CHD (re-compress, change hunk size, strip metadata)', ['*input', '*output', 'compression', 'codecplan', 'libdeflate', 'hunksize', 'stripmeta', 'inputparent', 'outputparent'].concat(SLICE), 'Other'],
+  ['copy', 'Copy a CHD to a new CHD (re-compress, change hunk size, strip metadata)', ['*input', '*output', 'compression', 'codecplan', 'libdeflate', 'ultra', 'hunksize', 'stripmeta', 'inputparent', 'outputparent'].concat(SLICE), 'Other'],
   ['addmeta', 'Add metadata to a CHD (uncompressed CHDs only)', ['*input', '*tag', 'index', 'valuetext', 'valuefile', 'nochecksum'], 'Metadata'],
   ['delmeta', 'Remove metadata from a CHD (uncompressed CHDs only)', ['*input', '*tag', 'index'], 'Metadata'],
   ['dumpmeta', 'Dump metadata from a CHD', ['*input', '*tag', 'index', 'output'], 'Metadata'],

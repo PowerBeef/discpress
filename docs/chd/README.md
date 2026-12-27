@@ -150,7 +150,7 @@ There are serial bottlenecks too:
 | FLAC `-p` | −0.2% (2× CPU) | — |
 | **Larger hunks** | −2.3% (16 frames) | **−9% (16 KiB), −16% (64 KiB)** |
 
-*(Shipped in 2.0.0 as the opt-in Tier-C **Smaller still** preset via `--ultra --libdeflate`, combining LZMA level 9 `fb=273`/`mc=1000`, libdeflate-12, and FLAC `-e -p` + custom apodization within max LPC order 12.)*
+*(Shipped in 2.0.0 as the opt-in Tier-C **Smaller still** preset via `--ultra --libdeflate`, combining LZMA level 9 `fb=273`/`mc=1000`, libdeflate-12, and FLAC `-e -p` + custom apodization within max LPC order 12. Since 2.3.2 it is only in Advanced: 6 to 15 times slower for 0.2 to 0.8% smaller files.)*
 
 Larger hunks are the only big lever, and every reader decodes them. But MAME's own DVD reader accepts only 2048-byte hunks, rchd caps hunks at 512 KiB, and random reads cost more. So hunk size is a per-system policy choice, not a free win.
 

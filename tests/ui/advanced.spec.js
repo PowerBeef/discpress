@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../support/app.js';
 import { FIXTURES } from '../support/paths.js';
-import { chdman, extract, nativeChdman, reference, sameVersion, sha1File, sharedCopy, info } from '../support/native.js';
+import { chdman, engineReference, extract, nativeChdman, reference, sameVersion, sha1File, sharedCopy, info } from '../support/native.js';
 
 async function openCli(app, page) {
   await app.open();
@@ -284,6 +284,25 @@ test('copy writes <name>-copy.chd, the CHD desktop chdman copies', async ({ app,
   chdman(['copy', '-i', src.path, '-o', ref, '-c', 'cdzl,cdfl']);
   if (sameVersion()) expect(sha1File(got.path)).toBe(sha1File(ref));
 });
+
+// the smallest files, 6 to 15 times slower: kept out of a job's presets, which suit more people
+for (const [command, input, files] of [['createcd', 'mgs disc1.cue', ['mgs disc1.cue', 'mgs disc1 (Track 1).bin', 'mgs disc1 (Track 2).bin']], ['createdvd', 'agent.iso', ['agent.iso']]]) {
+  test(`${command} --ultra through the form gives the native engine's CHD`, async ({ app, page }) => {
+    test.skip(!nativeChdman(), 'needs native chdman');
+    await openCli(app, page);
+    await addCliFiles(app, files);
+    await pickCommand(page, command, { 'Input file': input });
+    await page.locator('#cliOpts label', { hasText: 'Smallest file' }).locator('input').check();
+    await page.locator('#cliOpts label', { hasText: 'Deflate with libdeflate' }).locator('input').check();
+    await expect(page.locator('#cliPreview')).toContainText(/ (--ultra|-ul)\b/);
+    expect(await runCli(page)).toContain('[exit code 0]');
+    const [got] = await cliResults(page);
+    const ref = info(reference(command, input)), mine = info(got.path);
+    expect([mine.sha1, mine.dataSha1]).toEqual([ref.sha1, ref.dataSha1]);
+    const engine = engineReference(command, input, ['--ultra', '--libdeflate']);
+    if (engine) expect(sha1File(got.path), 'the native engine\'s CHD, byte for byte').toBe(sha1File(engine));
+  });
+}
 
 test('dumpmeta writes a tag’s metadata to <name>.bin, as desktop chdman does', async ({ app, page }) => {
   test.skip(!nativeChdman(), 'needs native chdman');

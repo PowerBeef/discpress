@@ -11,7 +11,7 @@
 //     --adaptive                      one experimental helper reduction, with rollback (Auto only)
 //     --threads 1,2,4                 compression thread counts or auto (default: 1, 2, 4 ... up to the CPU count)
 //     --simd on,off                   WebAssembly SIMD build, baseline build, or both
-//     --presets default,fast          compression presets: default, plan, fast, ultra, zstd, none (plan and fast use the
+//     --presets default,fast          compression presets: default, plan, fast, zstd, none (plan and fast use the
 //                                     engine's own options and are checked against build/chdman-native)
 //     --repeat 1                      runs per configuration; the median is reported
 //     --no-native                     skip the native chdman baseline
@@ -63,8 +63,8 @@ if (cfg.adaptive && cfg.threads.some(t => t !== 'auto')) die('--adaptive require
 const browserType = { chromium, webkit }[cfg.browser];
 if (!browserType?.launchPersistentContext) die('--browser chromium or webkit');
 const CODECS = {
-  cd: { default: [], ultra: ['--ultra', '--libdeflate'], plan: ['--codecplan', '--libdeflate'], fast: ['-c', 'cdzl,cdfl', '--codecplan', '--libdeflate'], zstd: ['-c', 'cdzs,cdfl', '--codecplan', '--zstd-level', '19'], none: ['-c', 'none'] },
-  other: { default: [], ultra: ['--ultra', '--libdeflate'], plan: ['--codecplan', '--libdeflate'], fast: ['-c', 'zlib', '--libdeflate'], zstd: ['-c', 'zstd', '--zstd-level', '19'], none: ['-c', 'none'] },
+  cd: { default: [], plan: ['--codecplan', '--libdeflate'], fast: ['-c', 'cdzl,cdfl', '--codecplan', '--libdeflate'], zstd: ['-c', 'cdzs,cdfl', '--codecplan', '--zstd-level', '19'], none: ['-c', 'none'] },
+  other: { default: [], plan: ['--codecplan', '--libdeflate'], fast: ['-c', 'zlib', '--libdeflate'], zstd: ['-c', 'zstd', '--zstd-level', '19'], none: ['-c', 'none'] },
 };
 
 // ------------------------------------------------------------------ fixtures
@@ -99,7 +99,7 @@ const median = a => { const s = [...a].sort((x, y) => x - y); return s.length % 
 
 // ------------------------------------------------------------------ native baseline
 const work = fs.mkdtempSync(path.join(CACHE, 'bench-work-'));
-const engineOnly = args => ['--codecplan', '--libdeflate', '--ultra', '--zstd-level'].some(arg => args.includes(arg));
+const engineOnly = args => ['--codecplan', '--libdeflate', '--zstd-level'].some(arg => args.includes(arg));
 function nativeRun(args) {
   // the engine's own options need the engine's native build
   const bin = engineOnly(args) ? engineChdman() || die('the engine\'s own options need a current build/chdman-native (scripts/build-native.sh)') : nativeChdman().bin;

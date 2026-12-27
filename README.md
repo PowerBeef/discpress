@@ -162,7 +162,8 @@ Open **Options → Compression** on any disc being converted to CHD. The **Autom
 | **Universal (MAME default)** | Keep the standard MAME settings. |
 | **Nearly as small, faster** | Use the balanced preset that Automatic picks for supported game discs. |
 | **Faster to create** | Prioritize speed. On PSP, this uses Deflate and can produce a larger file. |
-| **Smaller still** | Spend more time looking for size savings. |
+
+For the smallest possible file, use **Advanced** with `--ultra --libdeflate`. In our tests it took 6 to 15 times longer than the standard settings to save less than 1%.
 
 Choose **Faster to load (Zstd)** only if your emulator supports it. **No compression** is useful for some older players, but uncompressed CHDs lack a stored data checksum for Verify.
 

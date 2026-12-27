@@ -259,7 +259,7 @@ The table says what was built and what it measured. CPU figures are native, `-np
 Presets, as the plan named them and as the app has them:
 - **Compatible** (2.1–2.4 and 2.8) is Tier R. The app calls it "Universal (MAME default)" and uses chdman’s default settings and bytes.
 - **Fast** = plus 2.5 and 2.6: tier C. In the app, "Nearly as small, faster" (2.5 and 2.6) and "Faster to create" (the codec list `cdzl,cdfl` on CD or `zlib` on DVD, with 2.6). They are for phones: G measured Snapdragon parts throttling to 30–58% and iPhones exposing 2 performance cores.
-- **Smaller still** (shipped in 2.0.0) = plus 2.7 (`--ultra --libdeflate`): tier C.
+- **Smaller still** (shipped in 2.0.0) = plus 2.7 (`--ultra --libdeflate`): tier C. Since 2.3.2 only in Advanced, no longer a preset.
 - Anything in tier X is an explicit expert choice with reader warnings: "Faster to load (Zstd)" and "For MiSTer FPGA" (both using `--zstd-level 19`), a chosen hunk size, or milestone 7's layout repairs. Settings → Target Environment (`TARGETS` in `app/ui.js`) offers seven profiles including `Automatic`, `Universal`, `Fast Universal`, `ES-DE / PC`, `Handheld`, `MiSTer FPGA`, and `Legacy`.
 
 ### Milestone 3: fidelity and verification (2–3 weeks)
