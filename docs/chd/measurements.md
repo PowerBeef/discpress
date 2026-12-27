@@ -336,3 +336,23 @@ Measured on 2026-11-22 in headless Chromium via Playwright (`tests/bench/bench.j
 - **Memory regression check (`v1.8.2` → `v1.9.0` → `v2.0.1`):** Single-thread peak RSS dropped 33–59 MB from `v1.8.2` to `v1.9.0` (confirming `v1.9.0`'s single-`chd_compressor_group` reduction), and `v2.0.1` holds that 1T footprint (within ~13–15 MB despite added Phase 6 decoders and OPFS checkpointing) while cutting **4-thread peak RSS by an additional 72–116 MB (−11% to −17% vs `v1.9.0`, −96 to −130 MB vs `v1.8.2`)** via early working-memory release, 32-byte packed hash entries, and persistent helper buffer reuse.
 - **Throughput:** Across all four 4-thread workloads, `v2.0.1` matches or beats both `v1.8.2` and `v1.9.0` (up to **9.6% faster** on `bench-dvd` `plan` 4T after refining `chdcodec.cpp`'s PCM probe to eliminate 43.3% non-audio DVD false positives, replacing ARM64-heavy `wasm_i8x16_bitmask` short-match loops with 64-bit `i64` XOR+`ctzll`, and aligning `worker.js` `halfHunks` batching with `chd.cpp`'s 256-hunk work-buffer rounding).
 - **Single-file size:** `dist/discpress.html` grew from 3,095,096 bytes (`v1.9.0`) to 3,337,926 bytes (`v2.0.1`, +243 KB / ~3.18 MiB), reflecting the vendored Public Domain LZMA SDK `.7z` decoder, `stb_vorbis`/`minimp3` audio decoders, `.mds`/`.cdi`/CD+G parsers, and CSO/ZSO/XISO writers shipped in 2.0.
+
+## 9. The engine overhaul, end to end (2.3.1 → December 2026)
+
+Measured on 2026-12-27 in headless Chromium on a two-core Linux host: a fresh profile per run, runs interleaved, means of 2 or 3 runs (one for "automatic threads"). From pressing the button to the card saying done. "Scheduling" is commit `9f5c1c9`, which keeps every helper working under CPU pressure and gives verify and extract one more. "Now" adds what followed: helpers that read the source and the CHD themselves, no wait before the first hunk, and the balanced preset's skipped LZMA.
+
+| Workload, 2 helpers | 2.3.1 | Scheduling | Now | Now against 2.3.1 |
+|---|---:|---:|---:|---:|
+| Create, default, 82 MB DVD | 13.6 s | 10.4 s | 10.2 s | 1.33× |
+| Create, balanced, 495 MB DVD | 64.3 s | 50.9 s | 48.5 s | 1.33× |
+| Create, fast, 495 MB DVD | 13.6 s | 10.8 s | 10.1 s | 1.34× |
+| Create, balanced, 55 MB CD, half of it compressed already | 4.6 s | 3.1 s | 1.8 s | 2.6× |
+| Verify, 495 MB DVD | 8.1 s | 5.7 s | 5.8 s | 1.40× |
+| Extract, 495 MB DVD | 8.0 s | 4.9 s | 5.3 s | 1.49× |
+| Create, default, 495 MB DVD, automatic threads, first conversion on the device | 95.4 s | – | 72.1 s | 1.32× |
+
+**Findings:**
+
+- **On two cores most of the gain is scheduling.** The helpers were busy already, so taking the reading off the job worker saves little time there. What it saves is the job worker's own time, which limits how many helpers it can keep busy: about 2.5 ms per MB in create (it was 9 to 11) and 0.3 in verify (it was 3.4 to 6.1) when a worker of its own hashes, which it does on computers from four cores and three helpers on. Without that worker, as in the table, it is about 6 and 5. That should show with eight cores and more, **which nobody has measured yet**.
+- **Extract is 0.4 s (8%) slower than with the scheduling fixes alone** on this host. The helpers now also read the CHD and check each hunk, and with two cores there is no idle one to do it on.
+- **No wait before the first hunk:** 2.3.1 read the whole source first (1.2 to 1.8 s for 495 MB here, longer from a slow disk) and measured the device. Now 0.02 to 0.03 s.
