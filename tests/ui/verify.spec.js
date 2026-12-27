@@ -18,8 +18,8 @@ test('a finished CHD can be verified from its card', async ({ app }) => {
   const row = card.locator('.verify-row');
   await expect(row).toContainText('Read the CHD back');
   await row.locator('button', { hasText: 'Verify' }).click();
-  await expect(card.locator('.verify-note')).toHaveText('✓ Verified. The CHD holds exactly the data it was made from.');
-  await expect(card.locator('pre.logtext')).toContainText('Verified: the CHD holds exactly the data it was made from.');
+  await expect(card.locator('.verify-note')).toHaveText('✓ Verified. The CHD is intact: its contents match the checksum recorded during the conversion.');
+  await expect(card.locator('pre.logtext')).toContainText('Verified: the CHD is intact: its contents match the checksum recorded during the conversion.');
 });
 
 // Run again, Remove or Clear storage left a Verify running on results already deleted, and its verdict
@@ -51,14 +51,14 @@ test('with the setting, every new CHD is verified', async ({ app, page }) => {
   await expect(page.locator('#setVerify')).toBeChecked();
   await page.keyboard.press('Escape');
   const card = await convert(app, 'ps1-single');
-  await expect(card.locator('.verify-note')).toHaveText('✓ Verified. The CHD holds exactly the data it was made from.');
+  await expect(card.locator('.verify-note')).toHaveText('✓ Verified. The CHD is intact: its contents match the checksum recorded during the conversion.');
 });
 
 test('a helper that answers for other hunks is dropped, and the CHD, the same, is checked', async ({ app }) => {
   await app.open({ settings: { target: 'universal', threads: 4 }, debug: { failHelpers: 'lie' } });
   const card = await convert(app, 'ps2-dvd');
   await expect(card.locator('pre.logtext')).toContainText('A helper thread stopped (it answered for other hunks');
-  await expect(card.locator('.verify-note')).toContainText('✓ Verified. The CHD holds exactly the data it was made from. A helper thread failed during the conversion, so the CHD was checked.');
+  await expect(card.locator('.verify-note')).toContainText('✓ Verified. The CHD is intact: its contents match the checksum recorded during the conversion. A helper thread failed during the conversion, so the CHD was checked.');
   const [out] = await app.downloads(card);
   if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', 'agent.iso')));
 });

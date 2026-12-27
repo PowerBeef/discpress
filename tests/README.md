@@ -159,6 +159,7 @@ game database when it is requested as `/discpress.html?testdb=1` (`app.open({ te
 | `a11y` | axe-core audit of every screen in both themes; serious problems fail |
 | `overhaul5` | Target Environment selector across PS2/Saturn/Dreamcast/PC, reversible `DPRC0001` gap/dcgaps layout repairs, 12-check CHD Health Auditor + 1-click `copy --stripmeta` and `-hs 2048` fixes, console folder grouping, ES-DE `<Game>.m3u/` layout, and pre-flight `#collisionDlg` overwrite dialog |
 | `overhaul6` | lossless FLAC / extended 24-bit WAV / AIFF and lossy GOG `.ins` + MP3 audio cues, streaming `.7z` archives, Alcohol 120% `.mds`/`.mdf` v1.5 (+PS1 interleaved Q `.sbi`, v2 refusal), DiscJuggler `.cdi` v3.5 (1-session CHD, multi-session DC MIL-CD extract & Flycast 2.8+ CHD), CD+G `TRACK nn CDG` & CloneCD `.sub` `RW_RAW`, CSO v1/v2 & ZSO `--block=2048` from ISO/DVD CHD, and scrubbed Original Xbox `.xiso.iso` |
+| `damage` | damaged, cut and mislabelled sources end as an error or a warning, never as a finished CHD: FLAC, MP3, Ogg Vorbis, WAV and AIFF tracks (and healthy ones with odd lengths, sizes and tags that must still convert), `.mdf` without all its sectors, ISO shorter than its volume, a stored zip entry with a wrong CRC-32; 99-track discs with FLAC audio; one BIN of mixed sector sizes against the same disc as separate tracks, on each target that repairs layouts |
 
 A bug found but not fixed yet can be pinned in the relevant spec with `test.fail(true, 'why')`: the
 test passes while the bug exists and Playwright reports it when a fix lands, so the marker can be removed.

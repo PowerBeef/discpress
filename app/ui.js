@@ -5344,9 +5344,11 @@ async function verifyResult(job) {
   }
   if (job.verify !== v) return;
   job.verify = verdict;
-  appendLog(job, verdict && verdict.state === 'unavailable' ? verdict.text : job.verify ? (job.verify.state === 'ok' ? 'Verified: the CHD holds exactly the data it was made from.' : 'Verification failed: ' + job.verify.text) : 'Verification canceled.');
+  appendLog(job, verdict && verdict.state === 'unavailable' ? verdict.text : job.verify ? (job.verify.state === 'ok' ? 'Verified: ' + VERIFIED_TEXT.charAt(0).toLowerCase() + VERIFIED_TEXT.slice(1) : 'Verification failed: ' + job.verify.text) : 'Verification canceled.');
   if (jobs.indexOf(job) >= 0) refreshJob(job, true);
 }
+// what Verify checks. Not that the files it was made from were good: only Redump's or a DAT's checksums say so
+var VERIFIED_TEXT = 'The CHD is intact: its contents match the checksum recorded during the conversion.';
 function verifyRow(job) {
   var v = job.verify, row = el('div', { class: 'row verify-row' });
   if (!v) {
@@ -5360,7 +5362,7 @@ function verifyRow(job) {
     return row;
   }
   if (v.state === 'unavailable') return el('div', { class: 'note warn verify-note' }, v.text);
-  if (v.state === 'ok') return el('div', { class: 'note ok verify-note' }, el('b', null, '\u2713 Verified. '), 'The CHD holds exactly the data it was made from.' + (job.verifyWhy ? ' ' + job.verifyWhy : ''));
+  if (v.state === 'ok') return el('div', { class: 'note ok verify-note' }, el('b', null, '\u2713 Verified. '), VERIFIED_TEXT + (job.verifyWhy ? ' ' + job.verifyWhy : ''));
   return el('div', { class: 'note err verify-note' }, el('b', null, 'Verification failed. '), v.text + ' Don\u2019t keep this CHD: convert the disc again' + (job.helperStopped || job.verifyWhy ? ', in an up-to-date browser.' : '.'));
 }
 

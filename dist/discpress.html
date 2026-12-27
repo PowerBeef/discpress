@@ -850,7 +850,7 @@ body { overflow-x: clip; }
   <h2>Game identification and renaming</h2>
   <p>Every disc you add is examined to find its console (PlayStation 1/2/PSP, Saturn, Sega CD, Dreamcast, PC Engine CD, PC-FX, Neo Geo CD, 3DO, CD-i, Amiga CD32/CDTV, Jaguar CD, NAOMI, GameCube, Wii, Xbox, PS3 and more) and its serial number, read from the disc's own boot files and headers. Video CDs, UMD Video and other video discs (DVD-Video, Blu-ray, HD DVD, DVD-Audio, Photo CD) are recognized as films, with a note that video players don't open CHDs.</p>
   <p>The game is then looked up in a built-in copy of the <a href="https://redump.org" target="_blank" rel="noopener">Redump</a> database (over 33,000 discs, via <a href="https://github.com/libretro/libretro-database" target="_blank" rel="noopener">libretro-database</a>, version 2026.08.01). When a track's size and CRC-32 checksum match, the dump is an exact, verified copy; otherwise the serial number is used, along with the disc's size and, on Sega's consoles, which disc of a set it is and the regions it was sold for. Results are named after the official title, for example <code>Metal Gear Solid (USA) (Disc 1) (Rev 1).chd</code>. You can turn this off in Settings or type your own name in Options.</p>
-  <p>Each finished CHD has a <b>Verify</b> button: it reads the CHD back and checks it holds exactly the data it was made from. Settings → <i>Verify each new CHD after creating it</i> does it every time, and it is done by itself when a helper thread fails during a conversion.</p>
+  <p>Each finished CHD has a <b>Verify</b> button: it reads the CHD back and checks that its contents match the checksum recorded during the conversion. That shows the CHD is intact, not that your files were good copies: a match with Redump or a DAT file shows that. Settings → <i>Verify each new CHD after creating it</i> does it every time, and it is done by itself when a helper thread fails during a conversion.</p>
   <p>For existing <code>.chd</code> files, choose <b>Rename</b> to save a copy with the official name. <b>Verify</b> checks the CHD's own checksums, then compares it with Redump without extracting it: the file the built-in database lists for the disc (its ISO, its only <code>.bin</code>, or its main data track) must have Redump's size and CRC-32.</p>
   <p>To check <i>every</i> track, add Redump's or No-Intro's DAT files for your consoles (the <code>.dat</code> or <code>.xml</code>, or its <code>.zip</code>), or add them in Settings → <i>Your DAT files</i>. They are kept in the browser. Each disc is then checked against them before converting, and each CHD after <b>Verify</b>: when every track matches a game in a DAT, the card says it is verified and the result is named after that game.</p>
 </div>
@@ -1078,7 +1078,7 @@ See https://llvm.org/LICENSE.txt for license information. Under the LLVM Excepti
       <span class="hint">Extracting as Redump then gives back the very same cue sheet, with what CHDs don't otherwise keep (CATALOG, FLAGS, ISRC, extra indexes). The CHD's checksums stay the same and most emulators ignore the sheet, but the file is no longer byte for byte desktop chdman's. Saturn, Sega CD and PC Engine CD games leave it out: Kronos, Yabause and jgenesis reject CHDs that keep one.</span>
     </div>
     <div class="field"><label class="check"><input type="checkbox" id="setVerify"> Verify each new CHD after creating it</label>
-      <span class="hint">Reads the CHD back and checks it holds exactly the data it was made from. Takes a little longer. It is also done when a helper thread fails during a conversion, and each finished CHD has a Verify button.</span>
+      <span class="hint">Reads the CHD back and checks that its contents match the checksum recorded during the conversion. Takes a little longer. It is also done when a helper thread fails during a conversion, and each finished CHD has a Verify button.</span>
     </div>
     <div class="field"><label class="check"><input type="checkbox" id="setCompat"> Compatibility mode for older emulators</label>
       <span class="hint">PS2 games on DVD become CD CHDs, the only kind AetherSX2, NetherSX2 and PCSX2 builds from before April 2023 read. They are about 7–10% larger, and newer emulators read them too. The Zstd presets also say that older emulators can’t open them.</span>
@@ -12234,9 +12234,11 @@ async function verifyResult(job) {
   }
   if (job.verify !== v) return;
   job.verify = verdict;
-  appendLog(job, verdict && verdict.state === 'unavailable' ? verdict.text : job.verify ? (job.verify.state === 'ok' ? 'Verified: the CHD holds exactly the data it was made from.' : 'Verification failed: ' + job.verify.text) : 'Verification canceled.');
+  appendLog(job, verdict && verdict.state === 'unavailable' ? verdict.text : job.verify ? (job.verify.state === 'ok' ? 'Verified: ' + VERIFIED_TEXT.charAt(0).toLowerCase() + VERIFIED_TEXT.slice(1) : 'Verification failed: ' + job.verify.text) : 'Verification canceled.');
   if (jobs.indexOf(job) >= 0) refreshJob(job, true);
 }
+// what Verify checks. Not that the files it was made from were good: only Redump's or a DAT's checksums say so
+var VERIFIED_TEXT = 'The CHD is intact: its contents match the checksum recorded during the conversion.';
 function verifyRow(job) {
   var v = job.verify, row = el('div', { class: 'row verify-row' });
   if (!v) {
@@ -12250,7 +12252,7 @@ function verifyRow(job) {
     return row;
   }
   if (v.state === 'unavailable') return el('div', { class: 'note warn verify-note' }, v.text);
-  if (v.state === 'ok') return el('div', { class: 'note ok verify-note' }, el('b', null, '\u2713 Verified. '), 'The CHD holds exactly the data it was made from.' + (job.verifyWhy ? ' ' + job.verifyWhy : ''));
+  if (v.state === 'ok') return el('div', { class: 'note ok verify-note' }, el('b', null, '\u2713 Verified. '), VERIFIED_TEXT + (job.verifyWhy ? ' ' + job.verifyWhy : ''));
   return el('div', { class: 'note err verify-note' }, el('b', null, 'Verification failed. '), v.text + ' Don\u2019t keep this CHD: convert the disc again' + (job.helperStopped || job.verifyWhy ? ', in an up-to-date browser.' : '.'));
 }
 
