@@ -35,7 +35,7 @@ function watchHelpers(helpers, fail) {
       var age = performance.now() - h.pending.get(id);
       h.pending.delete(id);
       if (!jobHidden && age < 6000) { samples.push(age); if (samples.length > 64) samples.shift(); }
-      metrics.batches[h.id]++;
+      if (h.id >= 0) metrics.batches[h.id]++;
       metrics.oldestMs = Math.max(metrics.oldestMs, Math.round(age));
     },
     close: function () { clearInterval(timer); }
@@ -46,7 +46,55 @@ function quarantine(h) {
   postMessage({ type: 'quarantine', index: h.id });
 }
 
-function setupParallel(M, ports) {
+// Hashes the image in order: in a hash worker (port), or without one in the job worker itself. The job
+// worker reads nothing it converts any more, so what it has left is mostly this SHA-1.
+// progress: more is hashed, and its buffers can be used again; fail: the hash worker is gone.
+function makeHasher(M, port, progress, fail) {
+  var self = { hashed: 0, sent: 0, close: close, begin: begin, add: add }, dead = false, seq = 0;
+  var peer = { port: port, id: -1, dead: false }, watch = port ? watchHelpers([peer], down) : null;
+  function down(h, message) { if (dead) return; dead = h.dead = true; fail('hashing: ' + message); }
+  function close() {
+    dead = true;
+    if (!port) return;
+    watch.close();
+    port.onmessage = port.onmessageerror = null;
+    try { port.close(); } catch (e) { /* ignore */ }
+  }
+  // state: a SHA-1 in progress (92 bytes), or null. segs: verify --redump's tracks (see wasm_hash_begin)
+  function begin(state, segs, tracks, whole) {
+    var msg = { type: 'hash-begin', state: state, segs: segs || null, tracks: tracks || 0, whole: !!whole };
+    if (port) port.postMessage(msg); else hashBegin(M, msg);
+  }
+  // data: an ArrayBuffer, given away. want: also the state after it, and the tracks' CRCs
+  function add(offset, data, len, end, want) {
+    self.sent = end;
+    if (port) {
+      var id = ++seq;
+      watch.sent(peer, id);
+      port.postMessage({ type: 'hash', id: id, offset: offset, data: data, len: len, end: end, want: !!want }, [data]);
+      return;
+    }
+    var state = hashAdd(M, { offset: offset, data: data, len: len, want: want });
+    self.hashed = end;
+    progress(end, state, data);
+  }
+  if (port) {
+    port.onmessageerror = function () { down(peer, 'unreadable reply'); };
+    port.onmessage = function (e) {
+      var m = e.data;
+      if (dead || !m) return;
+      if (m.type === 'error') { down(peer, m.message); return; }
+      if (m.type !== 'hashed' || !peer.pending.has(m.id)) return;
+      watch.answered(peer, m.id);
+      metrics.hashMs += m.ms;
+      self.hashed = m.end;
+      progress(m.end, m.state, m.data);
+    };
+  }
+  return self;
+}
+
+function setupParallel(M, ports, hashPort, noPlan) {
   // sent/dsent: the batches a helper has and hasn't answered yet, kept until it does. A helper that fails
   // (a WebAssembly trap: some Safari versions' optimizing compiler miscompiles now and then) is dropped,
   // and the others do its batches: compression is deterministic, so the CHD is the same
@@ -54,6 +102,9 @@ function setupParallel(M, ports) {
   function liveHelpers() { return helpers.filter(function (h) { return !h.dead; }); }
   var hunkbytes = 0, batchSize = 1, scratch = 0, parComps = [], bufPool = [], open = null, pending = [], fifo = [], watch = watchHelpers(helpers, helperDown);
   var sleeper = null, seq = 0, failed = null, closed = false, maxActive = helpers.length;
+  // plan: the helpers read the source themselves. hasher: raw batches, in order, make the image's SHA-1:
+  // done early, they wait in raw. states: that SHA-1 before some hunks, for checkpoints and the end
+  var runs = [], plan = null, hasher = null, raw = new Map(), nextRaw = 0, states = new Map(), wantState = 0, image = null, unreadable = false;
   M.setThrottle = function (n) { maxActive = Math.max(1, Math.min(helpers.length, n | 0)); };
   if (activeLimit) M.setThrottle(activeLimit);
   var mc = new MessageChannel(), wakeFn = null;
@@ -62,6 +113,17 @@ function setupParallel(M, ports) {
   function takeBuf() {
     if (bufPool.length) return bufPool.pop();
     return new Uint8Array(batchSize * hunkbytes);
+  }
+  function giveBuf(ab) {
+    if (ab instanceof ArrayBuffer && ab.byteLength === batchSize * hunkbytes && bufPool.length < 16) bufPool.push(new Uint8Array(ab));
+  }
+  function hashRaw() {
+    for (var r; (r = raw.get(nextRaw)); ) {
+      raw.delete(nextRaw);
+      var at = nextRaw * hunkbytes, end = nextRaw + r.n;
+      hasher.add(at, r.data, Math.min(end * hunkbytes, image.logical) - at, end, end % 256 === 0 || end === image.count);
+      nextRaw = end;
+    }
   }
 
   function flushOpen() {
@@ -77,10 +139,19 @@ function setupParallel(M, ports) {
         if (h.dead) continue;
         if (activeSeen++ >= maxActive) break;
         if (h.inflight > round) continue;
+        // hashing lags: its batches hold memory that the engine doesn't count
+        if (hasher && pending[0].first - hasher.hashed > Math.max(512, (32 << 20) / hunkbytes)) return;
         var b = pending.shift(), id = ++seq;
         h.inflight++;
         h.sent[id] = b;
         watch.sent(h, id);
+        var items = b.items.slice(0, b.n), codecs = b.codecs.slice(0, b.n), flags = (plan ? 1 : 0) | (plan && b.replayed ? 2 : 0);
+        if (plan && !b.ptrs) {
+          // the helper reads these hunks: it gets a buffer to put them in, if there is one to spare
+          var spare = bufPool.length ? bufPool.pop().buffer : null;
+          h.port.postMessage({ type: 'batch', id: id, items: items, codecs: codecs, flags: flags, first: b.first, size: batchSize * hunkbytes, data: spare }, [items.buffer, codecs.buffer].concat(spare ? [spare] : []));
+          continue;
+        }
         // Zero-copy ping-pong transfer: b.buf is transferred directly and recycled on reply;
         // if retried after a helper died (b.buf was neutered), refill from chdman's untouched item.m_data.
         var sendBuf = (b.buf && b.buf.buffer.byteLength >= b.n * hunkbytes) ? b.buf : null;
@@ -89,9 +160,8 @@ function setupParallel(M, ports) {
           for (var k = 0; k < b.n; k++) sendBuf.set(M.HEAPU8.subarray(b.ptrs[k], b.ptrs[k] + hunkbytes), k * hunkbytes);
         }
         b.buf = null;
-        var items = b.items.slice(0, b.n), codecs = b.codecs.slice(0, b.n);
         var ab = sendBuf.buffer;
-        h.port.postMessage({ type: 'batch', id: id, items: items, codecs: codecs, data: ab, len: b.n * hunkbytes }, [items.buffer, codecs.buffer, ab]);
+        h.port.postMessage({ type: 'batch', id: id, items: items, codecs: codecs, flags: flags, data: ab }, [items.buffer, codecs.buffer, ab]);
       }
     }
   }
@@ -105,7 +175,7 @@ function setupParallel(M, ports) {
       postMessage({ type: 'fatal', engine: true, message: 'Multi-core compression failed (' + failed + ').' });
       return;
     }
-    if (fifo.length === 0 || fifo[0].done) {
+    if (unreadable || (wantState ? hasher.hashed >= wantState : fifo.length === 0 || fifo[0].done)) {
       headDone();
       var s = sleeper; sleeper = null; wake(s);
     }
@@ -154,7 +224,7 @@ function setupParallel(M, ports) {
       }
       if (m.type === 'error') { helperDown(h, m.message); return; }
       if (h.dead) return; // a result it sent before failing: its batches were given to the others
-      if (m.type !== 'result' && m.type !== 'dresult') return;
+      if (m.type !== 'result' && m.type !== 'dresult' && m.type !== 'unread') return;
       if (!Number.isSafeInteger(m.id)) { helperDown(h, 'invalid batch number'); return; }
       if (m.type === 'dresult') {
         var db = h.dsent[m.id];
@@ -179,12 +249,13 @@ function setupParallel(M, ports) {
       // a whole hunk; -2 (a repeat, compressed by chdman itself) nothing
       var sentB = h.sent[m.id];
       if (!sentB) return;
+      if (m.type === 'unread') { unread(h, m.id, sentB); return; }
       var items = m.items, meta = m.meta, out = m.out;
       var fits = h.init === 1 && items instanceof Uint32Array && meta instanceof Uint32Array && out instanceof Uint8Array &&
         items.length === sentB.n && meta.length === sentB.n * 8;
       for (var q = 0, total = 0; fits && q < sentB.n; q++) {
         var qc = meta[q * 8] | 0, qlen = meta[q * 8 + 1] >>> 0;
-        if (qc >= 0) total += qlen;
+        if (qc >= 0 || (qc === -1 && plan)) total += qlen;
         var allowQc = qc >= 0 && qc <= 3 && parComps[qc] && (
           ((sentB.codecs[q] >> qc) & 1) === 1 ||
           ((sentB.codecs[q] & 0x10) !== 0 && parComps[qc] === 0x63647a6c) ||
@@ -193,8 +264,12 @@ function setupParallel(M, ports) {
         fits = items[q] === sentB.items[q] && (meta[q * 8 + 2] >>> 0) <= 65535 && total <= out.length &&
           (qc === -2 ? qlen === 0 : qc === -1 ? qlen === hunkbytes : allowQc && qlen > 0 && qlen < hunkbytes);
       }
-      if (!fits || total !== out.length) { helperDown(h, 'it answered for other hunks, or not as the compressor does'); return; }
-      if (m.recyc instanceof ArrayBuffer && m.recyc.byteLength === batchSize * hunkbytes && bufPool.length < 16) bufPool.push(new Uint8Array(m.recyc));
+      if (!fits || total !== out.length || (hasher && !(m.recyc instanceof ArrayBuffer && m.recyc.byteLength >= sentB.n * hunkbytes))) {
+        helperDown(h, 'it answered for other hunks, or not as the compressor does');
+        return;
+      }
+      if (hasher) raw.set(sentB.first, { n: sentB.n, data: m.recyc });
+      else giveBuf(m.recyc);
       watch.answered(h, m.id);
       delete h.sent[m.id];
       h.inflight--;
@@ -205,6 +280,7 @@ function setupParallel(M, ports) {
       M.HEAPU8.set(out, payload);
       M._wasm_par_complete_batch(scratch, metaPtr, payload, sentB.n);
       sentB.done = true;
+      if (hasher) hashRaw();
       worked(m.ms);
       metrics.returnedBytes += out.length;
       metrics.helperHeap[h.id] = Math.max(metrics.helperHeap[h.id] || 0, m.heap || 0);
@@ -213,6 +289,20 @@ function setupParallel(M, ports) {
       maybeWake();
     }
   });
+  // A helper couldn't read its hunks (the file changed or is gone, or the browser refused): chdman reads
+  // them, and a helper compresses them. If it can't either, it reports the error as it always did.
+  function unread(h, id, b) {
+    watch.answered(h, id);
+    delete h.sent[id];
+    h.inflight--;
+    M.HEAPU32.set(b.items.subarray(0, b.n), scratch >>> 2);
+    if (M._wasm_par_load(scratch, b.n, scratch + batchSize * 4)) {
+      b.ptrs = M.HEAPU32.slice((scratch >>> 2) + batchSize, (scratch >>> 2) + batchSize + b.n);
+      pending.unshift(b);
+    } else unreadable = true;
+    dispatch();
+    maybeWake();
+  }
 
   // flags: bit 0 = libdeflate, bit 1 = ultra, bits 8..15 = zstd level
   M.parSetup = function (hb, ub, comps, flags) {
@@ -226,7 +316,10 @@ function setupParallel(M, ports) {
     // so each half-buffer splits cleanly into >= 2 balanced batches per helper without tail stalls
     var targetHunks = Math.max(256, Math.min(4096, Math.floor((8 << 20) / hb)));
     var halfHunks = Math.max(128, Math.floor(targetHunks / 256) * 128);
-    batchSize = Math.max(1, Math.min(64, Math.floor((512 * 1024) / hb), Math.floor(halfHunks / (2 * live.length))));
+    // (1 MiB, because a small read of a file costs about as much as a big one; a quarter of that with --ultra
+    // and high zstd levels, whose batches would come close to the watchdog's deadline on a slow device)
+    var slow = (flags & 2) !== 0 || ((flags >>> 8) >= 19 && comps.some(function (c) { return c === 0x63647a73 || c === 0x7a737464; }));
+    batchSize = Math.max(1, Math.min(slow ? 64 : 256, Math.floor((slow ? 256 : 1024) * 1024 / hb), Math.floor(halfHunks / (2 * live.length))));
     if (scratch) { M._free(scratch); scratch = 0; }
     scratch = M._malloc(batchSize * (36 + hb));
     if (!scratch) return false;
@@ -236,10 +329,48 @@ function setupParallel(M, ports) {
     postMessage({ type: 'notice', level: 'debug', message: 'multi-core compression: ' + live.length + ' helper threads, batch ' + batchSize });
     return true;
   };
+  // chdman describes its input run by run, then asks whether the helpers can read it
+  M.parSourceRun = function (file, dst, src, units, srcUnit, dstUnit, swap) {
+    runs.push({ file: file, dst: dst, src: src, units: units, srcUnit: srcUnit, dstUnit: dstUnit, swap: swap });
+  };
+  M.parSourceReady = function (logical) {
+    if (!noPlan) plan = planSource(runs, logical, hunkbytes, function (name) {
+      try { return storeParts(M.FS.lookupPath(name, { follow: true }).node.store); }
+      catch (e) { return null; }
+    });
+    runs = [];
+    metrics.planned = !!plan;
+    if (plan) liveHelpers().forEach(function (h) { h.port.postMessage({ type: 'source', plan: plan }); });
+    return !!plan;
+  };
+  M.parHashBegin = function (state, first, count, logical, planned) {
+    if (!hashPort && !planned) return false;
+    image = { count: count, logical: logical };
+    nextRaw = first;
+    hasher = makeHasher(M, hashPort, function (end, state, data) {
+      if (state) states.set(end, state);
+      giveBuf(data);
+      if (hashPort) { dispatch(); maybeWake(); }
+    }, function (message) { failed = message; maybeWake(); });
+    hasher.hashed = hasher.sent = first;
+    hasher.begin(M.HEAPU8.slice(state, state + 92));
+    return true;
+  };
+  M.parHashState = function (hunk, to) {
+    var state = states.get(hunk);
+    wantState = state ? 0 : hunk;
+    if (!state) return false;
+    if (to) M.HEAPU8.set(state, to);
+    states.forEach(function (_, at) { if (at < hunk) states.delete(at); });
+    return true;
+  };
   // chdman has ended: late answers are dropped (their work items and CHD handles no longer exist)
   M.parClose = function () {
     closed = true;
     watch.close();
+    if (hasher) hasher.close();
+    else if (hashPort) try { hashPort.close(); } catch (e) { /* ignore */ }
+    raw.clear();
     M.parActive = false;
     if (scratch) { M._free(scratch); scratch = 0; }
     bufPool = [];
@@ -250,16 +381,20 @@ function setupParallel(M, ports) {
     rd.busy = 0;
     helpers.forEach(function (h) { h.sent = {}; h.dsent = {}; h.port.onmessage = null; try { h.port.close(); } catch (e) { /* ignore */ } });
     try { mc.port1.close(); mc.port2.close(); } catch (e) { /* ignore */ }
-    M.parSetup = M.parSubmit = M.parWait = M.parClose = M.rdSetup = M.rdSubmit = M.rdClose = M.rdBusy = M.rdWait = M.setThrottle = null;
+    M.parSourceRun = M.parSourceReady = M.parHashBegin = M.parHashState = M.parSetup = M.parSubmit = M.parWait = M.parClose = M.rdSetup = M.rdSubmit = M.rdClose = M.rdBusy = M.rdWait = M.setThrottle = null;
   };
   // codecs: the codec slots the codec plan tries for this hunk, a bit each (15 = all; bits 4-5 adaptive)
-  M.parSubmit = function (item, ptr, len, codecs) {
-    if (!open) open = { n: 0, items: new Uint32Array(batchSize), ptrs: new Uint32Array(batchSize), codecs: new Uint8Array(batchSize), buf: takeBuf() };
-    open.buf.set(M.HEAPU8.subarray(ptr, ptr + len), open.n * hunkbytes);
-    open.ptrs[open.n] = ptr;
+  // ptr: the hunk's data, or 0 when the helpers read it
+  M.parSubmit = function (item, ptr, len, codecs, hunk) {
+    if (!open) open = { n: 0, first: hunk, items: new Uint32Array(batchSize), ptrs: ptr ? new Uint32Array(batchSize) : null, codecs: new Uint8Array(batchSize), buf: ptr ? takeBuf() : null };
+    if (ptr) {
+      open.buf.set(M.HEAPU8.subarray(ptr, ptr + len), open.n * hunkbytes);
+      open.ptrs[open.n] = ptr;
+    }
     open.codecs[open.n] = codecs;
     open.items[open.n++] = item;
-    if (open.n === batchSize) flushOpen();
+    // (a batch ends where a checkpoint may need the SHA-1)
+    if (open.n === batchSize || (hasher && (hunk + 1) % 256 === 0)) flushOpen();
   };
   // chdman paused after a compression step: resolves when it can go on (its next hunk is in)
   M.parWait = function () {

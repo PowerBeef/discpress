@@ -6,6 +6,7 @@
 #include "chdcodec.h"
 #include "hashing.h"
 #include "ioprocsvec.h"
+#include "cdrom.h"
 
 #include <emscripten.h>
 
@@ -24,6 +25,13 @@ uint32_t s_unitbytes = 0;
 uint32_t s_comp[4] = { 0, 0, 0, 0 };
 uint32_t s_flags = 0;
 std::vector<uint64_t> s_seen; // hashes of hunks this helper already compressed
+chd_decompressor::ptr s_check[4]; // for HELPER_CHECK, made when it is first used
+std::vector<uint8_t> s_checked;
+
+// wasm_helper_compress_batch's flags
+constexpr uint32_t HELPER_STORED = 1;     // send the data of stored hunks too: the job worker doesn't have it
+constexpr uint32_t HELPER_NO_REPEATS = 2; // compress repeats as well: this batch is another helper's, done again
+constexpr uint32_t HELPER_CHECK = 4;      // decompress each result and compare it with the source
 }
 
 // flags: bit 0 = libdeflate, bit 1 = ultra, bits 8..15 = zstd level (0 => 22)
@@ -41,6 +49,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_init(uint32_t hunkbytes, uint32_
 	}
 	s_hunkbytes = 0;
 	s_unitbytes = 0;
+	for (auto &codec : s_check)
+		codec.reset();
 	s_group.reset();
 	s_chd.reset();
 	s_store.clear();
@@ -113,10 +123,25 @@ extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_helper_outbuf_batch(uint32_t count
 	return s_out.data();
 }
 
+namespace {
+// whether the codec in slot gives the hunk at src back from its compressed data
+bool helper_checks_out(int slot, const uint8_t *data, uint32_t length, const uint8_t *src)
+{
+	if (!s_check[slot])
+		s_check[slot] = chd_codec_list::new_decompressor(s_comp[slot], *s_chd);
+	if (!s_check[slot] || s_check[slot]->lossy())
+		return true; // nothing to compare
+	if (s_checked.size() < s_hunkbytes)
+		s_checked.resize(s_hunkbytes);
+	s_check[slot]->decompress(data, length, s_checked.data(), s_hunkbytes);
+	return !std::memcmp(s_checked.data(), src, s_hunkbytes);
+}
+}
+
 // Compresses count hunks in s_in[k*s_hunkbytes] and packs compressed outputs tightly into s_out.
 // meta_out receives 8 uint32_t (32 bytes) per hunk: [compression(i32), complen, crc16, sha1(20B)].
-// Returns total packed output bytes in s_out, or -1 on error.
-extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_compress_batch(uint32_t count, const uint32_t *codecs_arr, uint32_t *meta_out)
+// Returns total packed output bytes in s_out, -1 on error, or -2 when a result failed HELPER_CHECK.
+extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_compress_batch(uint32_t count, const uint32_t *codecs_arr, uint32_t *meta_out, uint32_t flags)
 {
 	if (!s_group || !s_hunkbytes || !count || count > 256)
 		return -1;
@@ -141,7 +166,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_compress_batch(uint32_t count, c
 			if (key == 0)
 				key = 1;
 			uint32_t const slot = uint32_t(key ^ (key >> 32)) & (SEEN_SLOTS - 1);
-			if (s_seen[slot] == key)
+			if (s_seen[slot] == key && !(flags & HELPER_NO_REPEATS))
 			{
 				m[0] = uint32_t(int32_t(-2));
 				m[1] = 0;
@@ -153,10 +178,17 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_compress_batch(uint32_t count, c
 			int8_t const compression = s_group->find_best_compressor(src, s_out.data() + out_pos, complen, codecs_arr ? codecs_arr[k] : 0x0fu, false);
 			m[0] = uint32_t(int32_t(compression));
 			m[1] = complen;
-			// Stored data is still owned by the coordinator's work item.
-			// Keep its logical length in meta, omit it from the payload.
+			if (compression >= 0 && (flags & HELPER_CHECK) && !helper_checks_out(compression, s_out.data() + out_pos, complen, src))
+				return -2;
+			// Stored data is still owned by the coordinator's work item, unless this helper read it.
+			// Keep its logical length in meta either way.
 			if (compression >= 0)
 				out_pos += complen;
+			else if (flags & HELPER_STORED)
+			{
+				std::memcpy(s_out.data() + out_pos, src, s_hunkbytes);
+				out_pos += s_hunkbytes;
+			}
 		}
 		return int(out_pos);
 	}
@@ -296,6 +328,164 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_decompress(uint32_t codec, uint3
 	catch (...)
 	{
 		return -1;
+	}
+}
+
+
+// Decompresses count hunks whose stored data lies in data, into d_out one after the other.
+// entries: 4 uint32_t per hunk: [codec slot, or 4 = stored as it is; offset in data; length; CRC-16].
+// ok[k] = 2 if the hunk came out with the right CRC, else 0. Returns where the hunks are, or null.
+extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_helper_decompress_batch(uint32_t count, const uint32_t *entries, const uint8_t *data, uint32_t length, uint8_t *ok)
+{
+	if (!d_hunkbytes || !count || count > 256)
+		return nullptr;
+	try
+	{
+		if (d_out.size() < size_t(count) * d_hunkbytes)
+			d_out.resize(size_t(count) * d_hunkbytes);
+	}
+	catch (...)
+	{
+		return nullptr;
+	}
+	for (uint32_t k = 0; k < count; k++, entries += 4)
+	{
+		uint32_t const codec = entries[0], offset = entries[1], len = entries[2];
+		uint8_t *const dest = d_out.data() + size_t(k) * d_hunkbytes;
+		ok[k] = 0;
+		if (offset > length || len > length - offset || len > d_hunkbytes)
+			continue;
+		if (codec == 4)
+		{
+			if (len != d_hunkbytes)
+				continue;
+			std::memcpy(dest, data + offset, len);
+		}
+		else if (codec > 3 || !d_codec[codec])
+			continue;
+		else
+		{
+			try { d_codec[codec]->decompress(data + offset, len, dest, d_hunkbytes); }
+			catch (...) { continue; }
+		}
+		if (util::crc16_creator::simple(dest, d_hunkbytes) == util::crc16_t(uint16_t(entries[3])))
+			ok[k] = 2;
+	}
+	return d_out.data();
+}
+
+
+// ---------------------------------------------------------------------------
+// Hashing a whole image in order, in a worker of its own or in the job worker:
+// the SHA-1 of a CHD's data, and for verify --redump the CRC-32s of its tracks
+// (chdman.cpp's do_verify does the same where no worker does it).
+// ---------------------------------------------------------------------------
+
+namespace {
+struct hash_segment { uint32_t start, end, track, bytes, swap; }; // frames [start, end) of a CD belong to a track
+util::sha1_creator h_sha1;
+std::vector<hash_segment> h_segs;
+std::vector<util::crc32_creator> h_crcs; // one per track, or one for the whole image
+std::vector<double> h_bytes;
+std::vector<uint8_t> h_buf;
+size_t h_seg = 0;
+bool h_whole = false;
+}
+
+// state: 92 bytes as wasm_hash_state gives them, or null to start afresh. segs: count segments of a CD's
+// tracks; without them, whole asks for the CRC-32 of everything
+extern "C" EMSCRIPTEN_KEEPALIVE void wasm_hash_begin(const uint8_t *state, const uint32_t *segs, uint32_t count, uint32_t tracks, int whole)
+{
+	h_sha1.reset();
+	if (state)
+	{
+		util::sha1_creator::state_t st;
+		std::memcpy(&st.cnt, state, 8);
+		std::memcpy(st.st, state + 8, 20);
+		std::memcpy(st.buf, state + 28, 64);
+		h_sha1.load_state(st);
+	}
+	h_segs.clear();
+	for (uint32_t i = 0; i < count; i++, segs += 5)
+		h_segs.push_back(hash_segment{ segs[0], segs[1], segs[2], segs[3], segs[4] });
+	h_whole = whole != 0;
+	h_crcs.assign(count ? tracks : whole ? 1 : 0, util::crc32_creator());
+	h_bytes.assign(h_crcs.size(), 0.0);
+	h_seg = 0;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_hash_buffer(uint32_t size)
+{
+	try
+	{
+		if (h_buf.size() < size)
+			h_buf.resize(size);
+	}
+	catch (...)
+	{
+		return nullptr;
+	}
+	return h_buf.data();
+}
+
+// adds length bytes of wasm_hash_buffer, which start at offset in the image
+extern "C" EMSCRIPTEN_KEEPALIVE void wasm_hash_append(double offset, uint32_t length)
+{
+	h_sha1.append(h_buf.data(), length);
+	if (h_whole)
+	{
+		h_crcs[0].append(h_buf.data(), length);
+		h_bytes[0] += length;
+	}
+	if (h_segs.empty())
+		return;
+	uint32_t const first = uint32_t(offset / cdrom_file::FRAME_SIZE), end = first + length / cdrom_file::FRAME_SIZE;
+	while (h_seg < h_segs.size() && h_segs[h_seg].end <= first)
+		h_seg++;
+	for (size_t i = h_seg; i < h_segs.size() && h_segs[i].start < end; i++)
+	{
+		hash_segment const &seg = h_segs[i];
+		for (uint32_t frame = std::max(first, seg.start); frame < std::min(end, seg.end); frame++)
+		{
+			uint8_t *const data = &h_buf[size_t(frame - first) * cdrom_file::FRAME_SIZE];
+			if (seg.swap)
+			{
+				for (uint32_t k = 0; k + 1 < seg.bytes; k += 2)
+					std::swap(data[k], data[k + 1]);
+			}
+			h_crcs[seg.track].append(data, seg.bytes);
+			h_bytes[seg.track] += seg.bytes;
+		}
+	}
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void wasm_hash_state(uint8_t *state)
+{
+	util::sha1_creator::state_t const st = h_sha1.save_state();
+	std::memcpy(state, &st.cnt, 8);
+	std::memcpy(state + 8, st.st, 20);
+	std::memcpy(state + 28, st.buf, 64);
+}
+
+// the CRC-32 and size of a track (or of the whole image, as track 0); returns how many there are
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t wasm_hash_track(uint32_t track, uint32_t *crc, double *bytes)
+{
+	if (track < h_crcs.size())
+	{
+		*crc = uint32_t(util::crc32_t(h_crcs[track].finish()));
+		*bytes = h_bytes[track];
+	}
+	return h_crcs.size();
+}
+
+// the SHA-1 of each of count hunks in the compression input buffer, 20 bytes each (a resume checks
+// the source of what it already converted against its checkpoint)
+extern "C" EMSCRIPTEN_KEEPALIVE void wasm_helper_sha1_batch(uint32_t count, uint8_t *out)
+{
+	for (uint32_t k = 0; k < count; k++, out += 20)
+	{
+		util::sha1_t const sha1 = util::sha1_creator::simple(s_in.data() + size_t(k) * s_hunkbytes, s_hunkbytes);
+		std::memcpy(out, sha1.m_raw, 20);
 	}
 }
 

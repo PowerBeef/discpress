@@ -9,8 +9,29 @@ async function initHelper(msg) {
     codecsPtr: wasmAlloc(M, 256 * 4), metaPtr: wasmAlloc(M, 256 * 32),
     hb: 0, dinbuf: 0, doutbuf: 0, dhb: 0
   };
-  if (msg.port) attachHelper({ port: msg.port, fail: msg.fail, lie: msg.lie });
+  if (msg.port) attachHelper(msg);
   postMessage({ type: 'helper-ready' });
+}
+
+// The hash role: hashBegin and hashAdd run in a hash worker, or in the job worker when it has none
+function hashBegin(M, m) {
+  var segs = m.segs, at = wasmAlloc(M, 92 + (segs ? segs.length * 4 : 0));
+  if (m.state) M.HEAPU8.set(m.state, at);
+  if (segs) M.HEAPU32.set(segs, (at + 92) >>> 2);
+  M._wasm_hash_begin(m.state ? at : 0, segs ? at + 92 : 0, segs ? segs.length / 5 : 0, m.tracks, m.whole ? 1 : 0);
+  M._free(at);
+}
+function hashAdd(M, m) {
+  var buf = M._wasm_hash_buffer(m.len);
+  if (!buf) throw new Error('out of memory');
+  M.HEAPU8.set(new Uint8Array(m.data, 0, m.len), buf);
+  M._wasm_hash_append(m.offset, m.len);
+  if (!m.want) return null;
+  var at = wasmAlloc(M, 92);
+  M._wasm_hash_state(at);
+  var state = M.HEAPU8.slice(at, at + 92);
+  M._free(at);
+  return state;
 }
 
 function attachHelper(msg) {
@@ -20,11 +41,18 @@ function attachHelper(msg) {
   hs.port = msg.port || null;
   hs.fail = !!msg.fail;
   hs.lie = !!msg.lie;
+  hs.unread = !!msg.unread;
+  hs.plan = null;
   if (!hs.port) {
     postMessage({ type: 'detached', memBytes: hs.M.HEAPU8.buffer.byteLength });
     return;
   }
   var M = hs.M, port = hs.port;
+  function readBlob(index, at, len) {
+    var bytes = new Uint8Array(getReader().readAsArrayBuffer(hs.plan.blobs[index].slice(at, at + len)));
+    if (bytes.length !== len) throw new Error('the file is shorter than it was');
+    return bytes;
+  }
   port.onmessage = function (e) {
     var m = e.data;
     try {
@@ -39,7 +67,7 @@ function attachHelper(msg) {
         return;
       }
       var workAt = performance.now();
-      if ((m.type === 'dbatch' || m.type === 'batch') && hs.fail) throw new Error('Out of bounds memory access (a test: DEBUG.failHelpers)');
+      if ((m.type === 'dbatch' || m.type === 'batch' || m.type === 'hash') && hs.fail) throw new Error('Out of bounds memory access (a test: DEBUG.failHelpers)');
       if (m.type === 'dbatch') {
         var dmeta = m.meta, ddata = new Uint8Array(m.data), dn = dmeta.length / 3;
         var ok = new Uint8Array(dn), dout = new Uint8Array(dn * hs.dhb), doff = 0;
@@ -63,17 +91,38 @@ function attachHelper(msg) {
         port.postMessage({ type: 'initialized', role: 'init', gen: 1 });
         return;
       }
+      if (m.type === 'source') { hs.plan = m.plan; return; }
+      if (m.type === 'hash-begin') { hashBegin(M, m); return; }
+      if (m.type === 'hash') {
+        var state = hashAdd(M, m);
+        port.postMessage({ type: 'hashed', id: m.id, ms: performance.now() - workAt, end: m.end, state: state, data: m.data }, [m.data]);
+        return;
+      }
       if (m.type === 'batch') {
-        var n = m.items.length, hb = hs.hb, codecs = m.codecs;
-        var inLen = m.len != null ? m.len : n * hb;
-        var data = new Uint8Array(m.data, 0, inLen);
+        var n = m.items.length, hb = hs.hb, codecs = m.codecs, data;
+        if (m.first == null) data = new Uint8Array(m.data, 0, n * hb);
+        else {
+          // hunks from m.first on, for this helper to read
+          try {
+            if (hs.unread) throw new Error('a test: DEBUG.failHelpers');
+            var whole = planStretch(hs.plan, m.first, n);
+            if (whole) {
+              data = readBlob(whole.blob, whole.at, whole.len);
+              m.data = data.buffer;
+            } else {
+              if (!m.data) m.data = new ArrayBuffer(m.size);
+              data = new Uint8Array(m.data, 0, n * hb);
+              planHunks(hs.plan, m.first, n, data, readBlob);
+            }
+          } catch (err) { port.postMessage({ type: 'unread', id: m.id, message: errText(err) }); return; }
+        }
         var inbuf = M._wasm_helper_inbuf_batch(n);
         var outbuf = M._wasm_helper_outbuf_batch(n);
         if (!inbuf || !outbuf) throw new Error('helper batch allocation failed');
         M.HEAPU8.set(data, inbuf);
         var cp32 = hs.codecsPtr >>> 2;
         for (var ci = 0; ci < n; ci++) M.HEAPU32[cp32 + ci] = codecs ? codecs[ci] : 15;
-        var total = M._wasm_helper_compress_batch(n, hs.codecsPtr, hs.metaPtr);
+        var total = M._wasm_helper_compress_batch(n, hs.codecsPtr, hs.metaPtr, m.flags || 0);
         if (total < 0) throw new Error('codec compression failed (' + total + ')');
         var meta = M.HEAPU32.slice(hs.metaPtr >>> 2, (hs.metaPtr >>> 2) + n * 8);
         var out = M.HEAPU8.slice(outbuf, outbuf + total);

@@ -48,7 +48,7 @@ self.onmessage = function (e) {
   jobHidden = !!msg.hidden;
   activeLimit = msg.maxActive || 0;
   metrics = { binary: !!msg.binaryProgress, batches: (msg.ports || []).map(function () { return 0; }), oldestMs: 0,
-    helperMs: (msg.ports || []).map(function () { return 0; }), waitMs: 0, replyMs: 0,
+    helperMs: (msg.ports || []).map(function () { return 0; }), waitMs: 0, replyMs: 0, hashMs: 0,
     helperHeap: [], returnedBytes: 0, storedBytes: 0, stageMs: 0, checkpointMs: 0, checkpoints: 0, peakAhead: 0, updates: 0 };
   var p = msg.type === 'helper' ? runHelper(msg)
     : msg.type === 'run' ? runJob(msg)

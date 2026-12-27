@@ -3938,7 +3938,7 @@
  	static uint64_t read_uint64(FILE *infile);
 --- a/src/lib/util/chd.cpp
 +++ b/src/lib/util/chd.cpp
-@@ -28,6 +28,25 @@
+@@ -28,6 +28,53 @@
  #include <new>
  #include <tuple>
  
@@ -3947,10 +3947,17 @@
 +extern "C" {
 +	// provided by the JavaScript host (browser build): offload hunk compression to helper workers
 +	int wasm_par_enabled(uint32_t hunkbytes, uint32_t unitbytes, const uint32_t *compression, uint32_t flags);
-+	void wasm_par_submit(void *item, const uint8_t *data, uint32_t length, uint32_t codecs);
++	void wasm_par_submit(void *item, const uint8_t *data, uint32_t length, uint32_t codecs, uint32_t hunknum);
++	// the page lets helpers read the source (chd_file_compressor::source_run), and hashes the data in order
++	void wasm_par_source_run(const char *file, double dst, double src, double units, uint32_t src_unit, uint32_t dst_unit, int swap);
++	int wasm_par_source_ready(double logical_bytes);
++	int wasm_par_hash_begin(const uint8_t *sha1_state92, uint32_t first_hunk, uint32_t hunk_count, double logical_bytes, int planned);
++	int wasm_par_hash_state(uint32_t hunk, uint8_t *sha1_state92);
 +	// and decompression, for commands that read (see chd_file::wasm_read_ahead)
 +	int wasm_rd_enabled(const void *chd, uint32_t hunkbytes, uint32_t unitbytes, const uint32_t *compression);
 +	void wasm_rd_submit(const void *chd, uint32_t hunknum, uint32_t codec, const uint8_t *data, uint32_t length);
++	int wasm_rd_direct(const void *chd, const uint8_t *header, uint32_t length);
++	void wasm_rd_submit_at(const void *chd, uint32_t hunknum, uint32_t codec, double offset, uint32_t length, uint32_t crc16);
 +	void wasm_rd_close(const void *chd);
 +	// crash-resumable checkpoints (browser build, OPFS-backed compressed non-parent runs)
 +	uint32_t wasm_ckpt_enabled(uint32_t hunkbytes, uint32_t hunkcount);
@@ -3959,12 +3966,33 @@
 +	int wasm_ckpt_try_resume(void *compressor, uint32_t hunk_bytes, uint32_t hunk_count, uint32_t unit_bytes, const uint32_t *comps4, double logical_bytes, double meta_end, uint8_t *out_state112);
 +}
 +static int s_wasm_par = 0;
++
++// a SHA-1 in progress, as 92 bytes: 8 count, 20 state, 64 buffer
++static void put_sha1_state(uint8_t *dst, util::sha1_creator::state_t const &st) noexcept
++{
++	put_u64le(&dst[0], st.cnt);
++	for (int i = 0; i < 5; i++)
++		put_u32le(&dst[8 + i * 4], st.st[i]);
++	for (int i = 0; i < 16; i++)
++		put_u32le(&dst[28 + i * 4], st.buf[i]);
++}
++
++static util::sha1_creator::state_t get_sha1_state(uint8_t const *src) noexcept
++{
++	util::sha1_creator::state_t st{};
++	st.cnt = get_u64le(&src[0]);
++	for (int i = 0; i < 5; i++)
++		st.st[i] = get_u32le(&src[8 + i * 4]);
++	for (int i = 0; i < 16; i++)
++		st.buf[i] = get_u32le(&src[28 + i * 4]);
++	return st;
++}
 +#endif
 +
  
  //**************************************************************************
  //  CONSTANTS
-@@ -853,6 +872,19 @@
+@@ -853,6 +900,19 @@
  
  void chd_file::close()
  {
@@ -3984,7 +4012,7 @@
  	// reset file characteristics
  	m_file.reset();
  	m_allow_reads = false;
-@@ -892,6 +924,48 @@
+@@ -892,6 +952,48 @@
  	m_cachehunk = ~0;
  }
  
@@ -4033,7 +4061,7 @@
  std::error_condition chd_file::codec_process_hunk(uint32_t hunknum)
  {
  	// punt if no file
-@@ -912,13 +986,16 @@
+@@ -912,13 +1014,16 @@
  		case 3:
  		case 4:
  			{
@@ -4051,7 +4079,7 @@
  						std::error_condition err = file_read(blockoffs, &m_compressed[0], blocklen);
  						if (UNEXPECTED(err))
  							return err;
-@@ -931,10 +1008,17 @@
+@@ -931,10 +1036,17 @@
  					return std::error_condition(error::UNSUPPORTED_FORMAT);
  
  				case V34_MAP_ENTRY_TYPE_SELF_HUNK:
@@ -4071,7 +4099,7 @@
  						return std::error_condition(error::REQUIRES_PARENT);
  					return m_parent->codec_process_hunk(blockoffs);
  				}
-@@ -948,7 +1032,7 @@
+@@ -948,7 +1060,7 @@
  					return std::error_condition(error::UNSUPPORTED_FORMAT);
  
  				// compressed case
@@ -4080,7 +4108,7 @@
  				uint32_t const blocklen = get_u24be(&rawmap[1]);
  				uint64_t const blockoffs = get_u48be(&rawmap[4]);
  				switch (rawmap[0])
-@@ -958,6 +1042,9 @@
+@@ -958,6 +1070,9 @@
  				case COMPRESSION_TYPE_2:
  				case COMPRESSION_TYPE_3:
  					{
@@ -4090,7 +4118,7 @@
  						std::error_condition err = file_read(blockoffs, &m_compressed[0], blocklen);
  						if (UNEXPECTED(err))
  							return err;
-@@ -970,10 +1057,17 @@
+@@ -970,10 +1085,17 @@
  					return std::error_condition(error::UNSUPPORTED_FORMAT);
  
  				case COMPRESSION_SELF:
@@ -4110,7 +4138,7 @@
  						return std::error_condition(error::REQUIRES_PARENT);
  					return m_parent->codec_process_hunk(blockoffs / (m_parent->hunk_bytes() / m_parent->unit_bytes()));
  				}
-@@ -1036,7 +1130,7 @@
+@@ -1036,7 +1158,7 @@
  		case 3:
  		case 4:
  			{
@@ -4119,7 +4147,7 @@
  				uint64_t const blockoffs = get_u64be(&rawmap[0]);
  				util::crc32_t const blockcrc = get_u32be(&rawmap[8]);
  				bool const nocrc = rawmap[15] & V34_MAP_ENTRY_FLAG_NO_CRC;
-@@ -1045,6 +1139,9 @@
+@@ -1045,6 +1167,9 @@
  				case V34_MAP_ENTRY_TYPE_COMPRESSED:
  					{
  						uint32_t const blocklen = get_u16be(&rawmap[12]) | (uint32_t(rawmap[14]) << 16);
@@ -4129,7 +4157,7 @@
  						std::error_condition err = file_read(blockoffs, &m_compressed[0], blocklen);
  						if (UNEXPECTED(err))
  							return err;
-@@ -1073,10 +1170,17 @@
+@@ -1073,10 +1198,17 @@
  					return std::error_condition();
  
  				case V34_MAP_ENTRY_TYPE_SELF_HUNK:
@@ -4149,7 +4177,7 @@
  						return std::error_condition(error::REQUIRES_PARENT);
  					return m_parent->read_hunk(blockoffs, dest);
  				}
-@@ -1086,7 +1190,7 @@
+@@ -1086,7 +1218,7 @@
  		// v5 map entries
  		case 5:
  			{
@@ -4158,12 +4186,14 @@
  
  				if (!compressed())
  				{
-@@ -1115,6 +1219,14 @@
+@@ -1115,6 +1247,16 @@
  					case COMPRESSION_TYPE_2:
  					case COMPRESSION_TYPE_3:
  						{
 +#ifdef __EMSCRIPTEN__
 +							// Discpress: the read-ahead may have it (see wasm_read_ahead; lossless codecs only)
++							if (wasm_read_checked(hunknum, dest))
++								return std::error_condition();
 +							if (wasm_read_cached(hunknum, rawmap[0], dest))
 +								return (util::crc16_creator::simple(dest, m_hunkbytes) != blockcrc) ? std::error_condition(error::DECOMPRESSION_ERROR) : std::error_condition();
 +#endif
@@ -4173,12 +4203,14 @@
  							std::error_condition err = file_read(blockoffs, &m_compressed[0], blocklen);
  							if (UNEXPECTED(err))
  								return err;
-@@ -1130,19 +1242,32 @@
+@@ -1130,19 +1272,38 @@
  
  					case COMPRESSION_NONE:
  						{
 +#ifdef __EMSCRIPTEN__
 +							// Discpress: the read-ahead may have read it already
++							if (wasm_read_checked(hunknum, dest))
++								return std::error_condition();
 +							if (!wasm_read_cached(hunknum, rawmap[0], dest))
 +#endif
 +							{
@@ -4195,6 +4227,10 @@
 -						return read_hunk(blockoffs, dest);
 +						{
 +							// Discpress: a copy of another hunk of this file (see self_target)
++#ifdef __EMSCRIPTEN__
++							if (wasm_read_checked(hunknum, dest))
++								return std::error_condition();
++#endif
 +							uint32_t target;
 +							std::error_condition const err = self_target(blockoffs, target);
 +							if (UNEXPECTED(err))
@@ -4208,7 +4244,7 @@
  							return std::error_condition(error::REQUIRES_PARENT);
  						return m_parent->read_bytes(blockoffs * m_parent->unit_bytes(), dest, m_hunkbytes);
  					}
-@@ -1512,12 +1637,15 @@
+@@ -1512,12 +1673,15 @@
  	if (err)
  		return err;
  
@@ -4228,7 +4264,7 @@
  	resulttag = metaentry.metatag;
  	resultflags = metaentry.flags;
  	return std::error_condition();
-@@ -1864,7 +1992,7 @@
+@@ -1864,7 +2028,7 @@
  	// look for hard disk metadata; if found, then the unit size == sector size
  	std::string metadata;
  	int i0, i1, i2, i3;
@@ -4237,7 +4273,7 @@
  		return i3;
  
  	// look for CD-ROM metadata; if found, then the unit size == CD frame size
-@@ -1907,6 +2035,8 @@
+@@ -1907,6 +2071,8 @@
  	m_metaoffset = get_u64be(&rawheader[36]);
  	m_hunkbytes = get_u32be(&rawheader[76]);
  	m_hunkcount = get_u32be(&rawheader[24]);
@@ -4246,7 +4282,7 @@
  
  	// extract parent SHA-1
  	uint32_t flags = get_u32be(&rawheader[16]);
-@@ -1939,7 +2069,9 @@
+@@ -1939,7 +2105,9 @@
  
  	// guess at the units based on snooping the metadata
  	m_unitbytes = guess_unitbytes();
@@ -4257,7 +4293,7 @@
  }
  
  /**
-@@ -1970,6 +2102,8 @@
+@@ -1970,6 +2138,8 @@
  	m_metaoffset = get_u64be(&rawheader[36]);
  	m_hunkbytes = get_u32be(&rawheader[44]);
  	m_hunkcount = get_u32be(&rawheader[24]);
@@ -4266,7 +4302,7 @@
  
  	// extract parent SHA-1
  	uint32_t flags = get_u32be(&rawheader[16]);
-@@ -2002,7 +2136,9 @@
+@@ -2002,7 +2172,9 @@
  
  	// guess at the units based on snooping the metadata
  	m_unitbytes = guess_unitbytes();
@@ -4277,7 +4313,7 @@
  }
  
  /**
-@@ -2024,14 +2160,19 @@
+@@ -2024,14 +2196,19 @@
  	if (UNEXPECTED(get_u32be(&rawheader[8]) != V5_HEADER_SIZE))
  		throw std::error_condition(error::INVALID_FILE);
  
@@ -4300,7 +4336,7 @@
  
  	// determine compression
  	m_compression[0] = get_u32be(&rawheader[16]);
-@@ -2073,7 +2214,7 @@
+@@ -2073,7 +2250,7 @@
  	try
  	{
  		// first get a CRC-16 of the original rawmap
@@ -4309,7 +4345,7 @@
  
  		// create a buffer to hold the RLE data
  		std::vector<uint8_t> compression_rle(m_hunkcount);
-@@ -2093,12 +2234,12 @@
+@@ -2093,12 +2270,12 @@
  		int count = 0;
  		for (uint32_t hunknum = 0; hunknum < m_hunkcount; hunknum++)
  		{
@@ -4324,7 +4360,7 @@
  				if (refhunk == last_self)
  					curcomp = COMPRESSION_SELF_0;
  				else if (refhunk == last_self + 1)
-@@ -2110,7 +2251,7 @@
+@@ -2110,7 +2287,7 @@
  			else if (curcomp == COMPRESSION_PARENT)
  			{
  				// promote parent block references to more compact forms
@@ -4333,7 +4369,7 @@
  				if (refunit == mulu_32x32(hunknum, m_hunkbytes) / m_unitbytes)
  					curcomp = COMPRESSION_PARENT_SELF;
  				else if (refunit == last_parent)
-@@ -2124,7 +2265,7 @@
+@@ -2124,7 +2301,7 @@
  
  			// track maximum compressed length
  			else //if (curcomp >= COMPRESSION_TYPE_0 && curcomp <= COMPRESSION_TYPE_3)
@@ -4342,7 +4378,7 @@
  
  			// track repeats
  			if (curcomp == lastcomp)
-@@ -2172,8 +2313,15 @@
+@@ -2172,8 +2349,15 @@
  		// for COMPRESSION_SELF: selfbits
  		// for COMPRESSION_PARENT: parentbits
  		// the overall size is clamped later with bitbuf.flush()
@@ -4360,7 +4396,7 @@
  		bitstream_out bitbuf(&compressed[16], compressed.size() - 16);
  
  		// compute a tree and export it to the buffer
-@@ -2195,7 +2343,7 @@
+@@ -2195,7 +2379,7 @@
  		uint64_t firstoffs = 0;
  		for (uint32_t hunknum = 0; hunknum < m_hunkcount; hunknum++)
  		{
@@ -4369,7 +4405,7 @@
  			uint32_t length = get_u24be(&rawmap[1]);
  			uint64_t offset = get_u48be(&rawmap[4]);
  			uint16_t crc = get_u16be(&rawmap[10]);
-@@ -2255,7 +2403,8 @@
+@@ -2255,7 +2439,8 @@
  
  		// write the map header
  		uint32_t complen = bitbuf.flush();
@@ -4379,7 +4415,7 @@
  		put_u32be(&compressed[0], complen);
  		put_u48be(&compressed[4], firstoffs);
  		put_u16be(&compressed[10], mapcrc);
-@@ -2315,12 +2464,18 @@
+@@ -2315,12 +2500,18 @@
  	uint8_t const selfbits = rawbuf[13];
  	uint8_t const parentbits = rawbuf[14];
  
@@ -4400,7 +4436,7 @@
  
  	// first decode the compression types
  	huffman_decoder<16, 8> decoder;
-@@ -2331,7 +2486,7 @@
+@@ -2331,7 +2522,7 @@
  	int repcount = 0;
  	for (uint32_t hunknum = 0; hunknum < m_hunkcount; hunknum++)
  	{
@@ -4409,7 +4445,7 @@
  		if (repcount > 0)
  			rawmap[0] = lastcomp, repcount--;
  		else
-@@ -2352,7 +2507,7 @@
+@@ -2352,7 +2543,7 @@
  	uint64_t last_parent = 0;
  	for (uint32_t hunknum = 0; hunknum < m_hunkcount; hunknum++)
  	{
@@ -4418,7 +4454,7 @@
  		uint64_t offset = curoffset;
  		uint32_t length = 0;
  		uint16_t crc = 0;
-@@ -2377,7 +2532,9 @@
+@@ -2377,7 +2568,9 @@
  				break;
  
  			case COMPRESSION_PARENT:
@@ -4429,7 +4465,7 @@
  				last_parent = offset;
  				break;
  
-@@ -2409,7 +2566,7 @@
+@@ -2409,7 +2602,7 @@
  	}
  
  	// verify the final CRC
@@ -4438,7 +4474,7 @@
  		throw std::error_condition(error::DECOMPRESSION_ERROR);
  }
  
-@@ -2443,7 +2600,7 @@
+@@ -2443,7 +2636,7 @@
  			throw std::error_condition(error::UNSUPPORTED_VERSION);
  
  		// must be an even number of units per hunk
@@ -4447,7 +4483,7 @@
  			throw std::error_condition(std::errc::invalid_argument);
  		if (UNEXPECTED(m_parent && m_unitbytes != m_parent->unit_bytes()))
  			throw std::error_condition(std::errc::invalid_argument);
-@@ -2495,12 +2652,12 @@
+@@ -2495,12 +2688,12 @@
  		// write out the map (if not compressed)
  		if (!compressed())
  		{
@@ -4462,7 +4498,7 @@
  				err = file_write(offset, buffer, bytes_to_write);
  				if (UNEXPECTED(err))
  					throw err;
-@@ -2518,6 +2675,11 @@
+@@ -2518,6 +2711,11 @@
  		close();
  		return err;
  	}
@@ -4474,7 +4510,7 @@
  	catch (...)
  	{
  		close();
-@@ -2612,6 +2774,11 @@
+@@ -2612,6 +2810,11 @@
  		close();
  		return err;
  	}
@@ -4486,7 +4522,7 @@
  }
  
  /**
-@@ -2636,14 +2803,18 @@
+@@ -2636,14 +2839,18 @@
  	}
  
  	// read the map; v5+ compressed drives need to read and decompress their map
@@ -4507,7 +4543,7 @@
  		if (UNEXPECTED(err))
  			throw err;
  	}
-@@ -2683,7 +2854,7 @@
+@@ -2683,7 +2890,7 @@
  		return std::error_condition(error::FILE_NOT_WRITEABLE);
  
  	// only permitted to write new blocks
@@ -4516,7 +4552,7 @@
  	if (UNEXPECTED(rawmap[0] != 0xff))
  		return std::error_condition(error::COMPRESSION_ERROR);
  
-@@ -2720,7 +2891,7 @@
+@@ -2720,7 +2927,7 @@
  	uint64_t offset = file_append(compressed, complength);
  
  	// update the map entry
@@ -4525,7 +4561,7 @@
  	rawmap[0] = (compression == -1) ? COMPRESSION_NONE : compression;
  	put_u24be(&rawmap[1], complength);
  	put_u48be(&rawmap[4], offset);
-@@ -2753,7 +2924,7 @@
+@@ -2753,7 +2960,7 @@
  		throw std::error_condition(error::HUNK_OUT_OF_RANGE);
  
  	// update the map entry
@@ -4534,7 +4570,7 @@
  	rawmap[0] = COMPRESSION_SELF;
  	put_u24be(&rawmap[1], 0);
  	put_u48be(&rawmap[4], otherhunk);
-@@ -2779,7 +2950,7 @@
+@@ -2779,7 +2986,7 @@
  		throw err;
  
  	// update the map entry
@@ -4543,7 +4579,7 @@
  	rawmap[0] = COMPRESSION_PARENT;
  	put_u24be(&rawmap[1], 0);
  	put_u48be(&rawmap[4], parentunit);
-@@ -2815,9 +2986,14 @@
+@@ -2815,9 +3022,14 @@
  		metaentry.offset = metaentry.next;
  	}
  
@@ -4559,7 +4595,7 @@
  		// read the raw header
  		uint8_t raw_meta_header[METADATA_HEADER_SIZE];
  		std::error_condition err = file_read(metaentry.offset, raw_meta_header, sizeof(raw_meta_header));
-@@ -2838,6 +3014,17 @@
+@@ -2838,6 +3050,17 @@
  		// no match, fetch the next link
  		metaentry.prev = metaentry.offset;
  		metaentry.offset = metaentry.next;
@@ -4577,7 +4613,7 @@
  	}
  
  	// if we get here, we didn't find it
-@@ -2942,18 +3129,21 @@
+@@ -2942,18 +3165,21 @@
  	m_walking_parent(false),
  	m_total_in(0),
  	m_total_out(0),
@@ -4607,7 +4643,7 @@
  }
  
  /**
-@@ -2966,14 +3156,126 @@
+@@ -2966,14 +3192,126 @@
  
  chd_file_compressor::~chd_file_compressor()
  {
@@ -4741,7 +4777,7 @@
  
  /**
   * @fn  void chd_file_compressor::compress_begin()
-@@ -2985,9 +3287,11 @@
+@@ -2985,9 +3323,11 @@
  
  void chd_file_compressor::compress_begin()
  {
@@ -4754,7 +4790,7 @@
  	m_total_out = 0;
  	m_compsha1.reset();
  
-@@ -2997,31 +3301,124 @@
+@@ -2997,31 +3337,133 @@
  
  	// reset read state
  	m_read_queue_offset = 0;
@@ -4846,12 +4882,7 @@
 +				uint32_t const next_hunk = get_u32le(&out_state[0]);
 +				uint64_t const write_offset = get_u64le(&out_state[4]);
 +				uint64_t const total_out = get_u64le(&out_state[12]);
-+				util::sha1_creator::state_t st{};
-+				st.cnt = get_u64le(&out_state[20]);
-+				for (int i = 0; i < 5; i++)
-+					st.st[i] = get_u32le(&out_state[28 + i * 4]);
-+				for (int i = 0; i < 16; i++)
-+					st.buf[i] = get_u32le(&out_state[48 + i * 4]);
++				util::sha1_creator::state_t const st = get_sha1_state(&out_state[20]);
 +				auto *cf = dynamic_cast<util::core_file *>(m_file.get());
 +				if (cf && next_hunk > 0u && (next_hunk % 256u) == 0u && next_hunk + 256u < m_hunkcount &&
 +						write_offset >= meta_end && !cf->truncate(write_offset))
@@ -4875,6 +4906,20 @@
 +	}
 +	uint32_t const par_flags = (m_libdeflate ? 1u : 0u) | (m_ultra ? 2u : 0u) | (uint32_t(m_zstd_level) << 8);
 +	s_wasm_par = compressed() ? wasm_par_enabled(hunk_bytes(), unit_bytes(), m_compression, par_flags) : 0;
++	m_wasm_plan = m_wasm_hash = false;
++	if (s_wasm_par)
++	{
++		std::vector<source_run> runs;
++		if (source_plan(runs))
++		{
++			for (source_run const &run : runs)
++				wasm_par_source_run(run.file.c_str(), double(run.dst), double(run.src), double(run.units), run.src_unit, run.dst_unit, run.swap ? 1 : 0);
++			m_wasm_plan = wasm_par_source_ready(double(logical_bytes())) != 0;
++		}
++		uint8_t sha92[92];
++		put_sha1_state(sha92, m_compsha1.save_state());
++		m_wasm_hash = wasm_par_hash_begin(sha92, m_write_hunk, m_hunkcount, double(logical_bytes()), m_wasm_plan ? 1 : 0) != 0;
++	}
 +#else
 +	if (nworkers > 1)
 +	{
@@ -4893,7 +4938,7 @@
  }
  
  /**
-@@ -3040,17 +3437,30 @@
+@@ -3040,17 +3482,30 @@
  std::error_condition chd_file_compressor::compress_continue(double &progress, double &ratio)
  {
  	// if we got an error, return the error
@@ -4929,7 +4974,7 @@
  			++curitem;
  
  		// if it's not all clear, defer
-@@ -3059,28 +3469,44 @@
+@@ -3059,27 +3514,54 @@
  
  		// if we're walking the parent, we want one more item to have cleared so we
  		// can read an extra hunk there
@@ -4967,25 +5012,34 @@
 +	while (m_work_item[m_write_hunk % m_work_buffer_hunks].m_status.load(std::memory_order_acquire) == WS_COMPLETE)
  	{
 -		work_item &item = m_work_item[m_write_hunk % WORK_BUFFER_HUNKS];
--
--		// free any OSD work item
--		if (item.m_osd)
 +		if (UNEXPECTED(m_has_read_error.load(std::memory_order_acquire)))
- 		{
--			osd_work_item_release(item.m_osd);
--			item.m_osd = nullptr;
++		{
 +#ifndef __EMSCRIPTEN__
 +			std::lock_guard<std::mutex> lock(m_done_mutex);
 +#endif
 +			return m_read_error;
- 		}
++		}
  
+-		// free any OSD work item
+-		if (item.m_osd)
 +		work_item &item = m_work_item[m_write_hunk % m_work_buffer_hunks];
 +
++#ifdef __EMSCRIPTEN__
++		// Discpress: the page's SHA-1 has to be there before a checkpoint, or the end, needs it
++		if (m_wasm_hash && !m_walking_parent)
+ 		{
+-			osd_work_item_release(item.m_osd);
+-			item.m_osd = nullptr;
++			uint32_t const next = m_write_hunk + 1;
++			bool const ckpt = m_ckpt_stride > 0u && next + 256u < m_hunkcount && ((next % m_ckpt_stride == 0u) || ((next % 256u == 0u) && wasm_ckpt_requested()));
++			if ((ckpt || next == m_hunkcount) && !wasm_par_hash_state(next, nullptr))
++				break;
+ 		}
++#endif
+ 
  		if (m_walking_parent)
  		{
- 			// for parent walking, just add to the hashmap
-@@ -3091,7 +3517,7 @@
+@@ -3091,7 +3573,7 @@
  			for (uint32_t unit = 0; unit < units; unit++)
  			{
  				if (m_parent_map.find(item.m_hash[unit].m_crc16, item.m_hash[unit].m_sha1) == hashmap::NOT_FOUND)
@@ -4994,19 +5048,26 @@
  			}
  		}
  		else if (!compressed())
-@@ -3123,33 +3549,112 @@
+@@ -3123,33 +3605,122 @@
  			}
  			else
  			{
++				uint8_t const *stored = item.m_data;
 +#ifdef __EMSCRIPTEN__
 +				// a helper worker skipped this hunk as a probable duplicate, but it is not in the map: compress it here
 +				if (item.m_compression == -2)
++				{
++					if (m_wasm_plan && !load_item(item))
++						return m_read_error;
 +					item.m_compression = item.m_codecs->find_best_compressor(item.m_data, item.m_compressed, item.m_complen, item.m_try);
++				}
++				else if (m_wasm_plan)
++					stored = item.m_compressed; // the helper read the data, and sent it back
 +#endif
  				// otherwise, append it compressed and add to the self map
 -				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
 +				// A parallel helper omits stored payloads. m_data stays live until WS_READY.
-+				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compression == -1 ? item.m_data : item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
++				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compression == -1 ? stored : item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
  				m_total_out += item.m_complen;
  				m_current_map.add(item.m_hunknum, item.m_hash[0].m_crc16, item.m_hash[0].m_sha1);
  			}
@@ -5038,24 +5099,20 @@
 +			bool const due = (m_write_hunk % m_ckpt_stride == 0u) || ((m_write_hunk % 256u == 0u) && wasm_ckpt_requested());
 +			if (due && !m_ckpt_delta.empty())
 +			{
-+				ckpt_snap_t const *snap = nullptr;
++				uint8_t sha92[92];
++				bool snap = m_wasm_hash && wasm_par_hash_state(m_write_hunk, sha92);
 +				for (auto const &s : m_ckpt_snaps)
 +				{
-+					if (s.hunk == m_write_hunk)
++					if (!m_wasm_hash && s.hunk == m_write_hunk)
 +					{
-+						snap = &s;
++						put_sha1_state(sha92, s.sha1);
++						snap = true;
 +						break;
 +					}
 +				}
 +				uint64_t file_len = 0;
 +				if (snap && m_file && !m_file->length(file_len))
 +				{
-+					uint8_t sha92[92];
-+					put_u64le(&sha92[0], snap->sha1.cnt);
-+					for (int i = 0; i < 5; i++)
-+						put_u32le(&sha92[8 + i * 4], snap->sha1.st[i]);
-+					for (int i = 0; i < 16; i++)
-+						put_u32le(&sha92[28 + i * 4], snap->sha1.buf[i]);
 +					int const ok = wasm_ckpt_save(m_write_hunk, m_hunkcount, double(file_len), double(m_total_out), sha92, m_ckpt_delta.data(), uint32_t(m_ckpt_delta.size() / 32));
 +					if (ok)
 +						m_ckpt_delta.clear();
@@ -5110,11 +5167,18 @@
 +				m_codecs.shrink_to_fit();
 +#ifdef __EMSCRIPTEN__
 +				std::vector<uint8_t>().swap(m_ckpt_delta);
++				if (m_wasm_hash)
++				{
++					uint8_t sha92[92];
++					if (!wasm_par_hash_state(m_hunkcount, sha92))
++						return std::errc::io_error;
++					m_compsha1.load_state(get_sha1_state(sha92));
++				}
 +#endif
  				if (!compressed())
  					return std::error_condition();
  				std::error_condition err = set_raw_sha1(m_compsha1.finish());
-@@ -3162,42 +3667,28 @@
+@@ -3162,42 +3733,28 @@
  
  	// update progress and ratio
  	if (m_walking_parent)
@@ -5171,7 +5235,7 @@
   * @fn  void chd_file_compressor::async_walk_parent(work_item &item)
   *
   * @brief   Asynchronous walk parent.
-@@ -3216,31 +3707,10 @@
+@@ -3216,31 +3773,10 @@
  		item.m_hash[unit].m_crc16 = util::crc16_creator::simple(item.m_data + unit * unit_bytes(), hunk_bytes());
  		item.m_hash[unit].m_sha1 = util::sha1_creator::simple(item.m_data + unit * unit_bytes(), hunk_bytes());
  	}
@@ -5204,7 +5268,7 @@
   *
   * @brief   Asynchronous compress hunk.
   *
-@@ -3248,11 +3718,11 @@
+@@ -3248,11 +3784,11 @@
   * @param   threadid        The threadid.
   */
  
@@ -5219,7 +5283,7 @@
  
  	// compute CRC-16 and SHA-1 hashes
  	item.m_hash[0].m_crc16 = util::crc16_creator::simple(item.m_data, hunk_bytes());
-@@ -3260,32 +3730,49 @@
+@@ -3260,32 +3796,49 @@
  
  	// find the best compression scheme, unless we already have a self or parent match
  	// (note we may miss a self match from blocks not yet added, but this just results in extra work)
@@ -5289,7 +5353,7 @@
  }
  
  /**
-@@ -3296,31 +3783,38 @@
+@@ -3296,31 +3849,38 @@
  
  void chd_file_compressor::async_read()
  {
@@ -5342,7 +5406,16 @@
  			while (curoffs < end_offset + 1)
  			{
  				std::error_condition err = m_parent->read_hunk(curhunk, curdest);
-@@ -3334,40 +3828,154 @@
+@@ -3331,43 +3891,167 @@
+ 				++curhunk;
+ 			}
+ 		}
++#ifdef __EMSCRIPTEN__
++		else if (m_wasm_plan)
++		{
++			// Discpress: the helper workers read the source themselves
++		}
++#endif
  		else
  		{
  			// otherwise, call the virtual function
@@ -5387,7 +5460,11 @@
 +		// continue the running SHA-1 and advance read pointer before handing off to workers
 +		if (!walking_parent)
  		{
++#ifdef __EMSCRIPTEN__
++			if (compressed() && !m_wasm_hash)
++#else
  			if (compressed())
++#endif
 +			{
  				m_compsha1.append(dest, numbytes);
 -			m_total_in += numbytes;
@@ -5464,7 +5541,7 @@
 +			{
 +				item.m_codecs = m_codecs[0].get();
 +				item.m_status.store(WS_QUEUED, std::memory_order_release);
-+				wasm_par_submit(&item, item.m_data, hunk_bytes(), item.m_try);
++				wasm_par_submit(&item, m_wasm_plan ? nullptr : item.m_data, hunk_bytes(), item.m_try, hunknum);
 +				continue;
 +			}
 +#endif
@@ -5513,7 +5590,7 @@
  	}
  }
  
-@@ -3389,7 +3997,8 @@
+@@ -3389,7 +4073,8 @@
  	m_block_list(new entry_block(nullptr))
  {
  	// initialize the map to empty
@@ -5523,7 +5600,7 @@
  }
  
  /**
-@@ -3426,7 +4035,8 @@
+@@ -3426,7 +4111,8 @@
  	m_block_list->m_nextalloc = 0;
  
  	// reset the hash
@@ -5533,7 +5610,7 @@
  }
  
  /**
-@@ -3445,9 +4055,9 @@
+@@ -3445,9 +4131,9 @@
  uint64_t chd_file_compressor::hashmap::find(util::crc16_t crc16, util::sha1_t sha1) const noexcept
  {
  	// look up the entry in the map
@@ -5545,7 +5622,7 @@
  	return NOT_FOUND;
  }
  
-@@ -3469,10 +4079,11 @@
+@@ -3469,10 +4155,11 @@
  	if (m_block_list->m_nextalloc == std::size(m_block_list->m_array))
  		m_block_list = new entry_block(m_block_list);
  	entry_t *entry = &m_block_list->m_array[m_block_list->m_nextalloc++];
@@ -5560,7 +5637,7 @@
  }
  
  std::error_condition chd_file::check_is_hd() const noexcept
-@@ -3512,3 +4123,260 @@
+@@ -3512,3 +4199,366 @@
  	metadata_entry metaentry;
  	return metadata_find(AV_METADATA_TAG, 0, metaentry);
  }
@@ -5578,7 +5655,8 @@
 +		item.m_complen = meta[1];
 +		item.m_hash[0].m_crc16 = util::crc16_t(uint16_t(meta[2]));
 +		memcpy(item.m_hash[0].m_sha1.m_raw, meta + 3, 20);
-+		if (item.m_compression >= 0)
++		// (a stored hunk comes along when the work item doesn't have its data)
++		if (item.m_compression >= 0 || (item.m_compression == -1 && item.m_compressor->m_wasm_plan))
 +		{
 +			memcpy(item.m_compressed, data, item.m_complen);
 +			data += item.m_complen;
@@ -5590,6 +5668,60 @@
 +extern "C" EMSCRIPTEN_KEEPALIVE void wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count)
 +{
 +	chd_file_compressor::wasm_par_complete_batch(items, meta, data, count);
++}
++
++// reads one hunk of the source into its work item, with the tail async_read gives a last hunk that the
++// data doesn't fill; an error is kept as async_read keeps it
++bool chd_file_compressor::load_item(work_item &item) noexcept
++{
++	uint64_t const offset = uint64_t(item.m_hunknum) * hunk_bytes();
++	uint32_t const length = uint32_t(std::min<uint64_t>(hunk_bytes(), logical_bytes() - offset));
++	try
++	{
++		read_data(item.m_data, offset, length);
++		if (length < hunk_bytes())
++		{
++			if (item.m_hunknum < 256u)
++				memset(item.m_data + length, 0, hunk_bytes() - length);
++			else
++			{
++				std::vector<uint8_t> before(hunk_bytes());
++				read_data(before.data(), offset - uint64_t(256) * hunk_bytes(), hunk_bytes());
++				memcpy(item.m_data + length, before.data() + length, hunk_bytes() - length);
++			}
++		}
++		return true;
++	}
++	catch (std::error_condition const &err)
++	{
++		fprintf(stderr, "CHD error occurred: %s\n", err.message().c_str());
++		m_read_error = err;
++	}
++	catch (std::exception const &ex)
++	{
++		fprintf(stderr, "exception occurred: %s\n", ex.what());
++		m_read_error = std::errc::io_error;
++	}
++	m_has_read_error.store(true, std::memory_order_release);
++	return false;
++}
++
++bool chd_file_compressor::wasm_par_load(const uint32_t *items, uint32_t count, uint32_t *data)
++{
++	for (uint32_t i = 0; i < count; i++)
++	{
++		work_item &item = *reinterpret_cast<work_item *>(items[i]);
++		if (!item.m_compressor->load_item(item))
++			return false;
++		data[i] = uint32_t(reinterpret_cast<uintptr_t>(item.m_data));
++	}
++	return true;
++}
++
++// 1 = the hunks are read, and data tells where they are; 0 = they can't be: the compression will say so
++extern "C" EMSCRIPTEN_KEEPALIVE int wasm_par_load(const uint32_t *items, uint32_t count, uint32_t *data)
++{
++	return chd_file_compressor::wasm_par_load(items, count, data) ? 1 : 0;
 +}
 +
 +bool chd_file_compressor::wasm_ckpt_restore_chunk(uint32_t start_hunk, const uint8_t *entries32, uint32_t count)
@@ -5622,7 +5754,13 @@
 +{
 +	// only compressed v5 CHDs; helper workers decompress if the page has them for these codecs
 +	if (m_wasm_rd == -1)
++	{
 +		m_wasm_rd = (m_file && (m_version == 5) && compressed()) ? wasm_rd_enabled(this, m_hunkbytes, m_unitbytes, m_compression) : -2;
++		// the page finds the file they can read by its header
++		uint8_t header[V5_HEADER_SIZE];
++		if (m_wasm_rd == 1 && !file_read(0, header, sizeof(header)) && wasm_rd_direct(this, header, sizeof(header)))
++			m_wasm_rd = 2;
++	}
 +	if (m_wasm_rd == -2)
 +		return true;
 +
@@ -5673,7 +5811,38 @@
 +	uint64_t const begin = std::max<uint64_t>(first, m_wasm_queued);
 +	uint64_t const max_end = std::min<uint64_t>(uint64_t(first) + m_wasm_slots.size(), m_hunkcount);
 +	uint64_t const end = std::min<uint64_t>(uint64_t(first) + 2 * uint64_t(count), max_end);
-+	if (begin < end)
++	if (begin < end && m_wasm_rd == 2)
++	{
++		// the helpers read these hunks from the file, and check their CRCs; what they can't, read_hunk does
++		uint64_t const filelen = [this] { uint64_t len = 0; return m_file->length(len) ? uint64_t(0) : len; }();
++		for (uint64_t hunknum = begin; hunknum < end; hunknum++)
++		{
++			wasm_ahead_slot &slot = m_wasm_slots[uint32_t(hunknum) & m_wasm_ring_mask];
++			if (slot.hunk == uint32_t(hunknum))
++				continue;
++			if (slot.hunk != ~uint32_t(0) && slot.hunk >= first)
++				break;
++			uint8_t const *rawmap = &m_rawmap[size_t(m_mapentrybytes) * hunknum];
++			if (rawmap[0] == COMPRESSION_SELF)
++			{
++				uint32_t target;
++				if (self_target(get_u48be(&rawmap[4]), target))
++					continue;
++				rawmap = &m_rawmap[size_t(m_mapentrybytes) * target];
++			}
++			uint8_t const type = rawmap[0];
++			if (type > COMPRESSION_NONE || (type <= COMPRESSION_TYPE_3 && (!m_decompressor[type] || m_decompressor[type]->lossy())))
++				continue;
++			uint64_t const blockoffs = get_u48be(&rawmap[4]);
++			uint32_t const blocklen = (type == COMPRESSION_NONE) ? m_hunkbytes : get_u24be(&rawmap[1]);
++			if (blocklen == 0 || blocklen > m_hunkbytes || blockoffs > filelen || blocklen > filelen - blockoffs)
++				continue;
++			slot = wasm_ahead_slot{ uint32_t(hunknum), 0, 0 };
++			wasm_rd_submit_at(this, uint32_t(hunknum), type, double(blockoffs), blocklen, get_u16be(&rawmap[10]));
++		}
++		m_wasm_queued = end;
++	}
++	else if (begin < end)
 +	{
 +		uint64_t lo = ~uint64_t(0), hi = 0;
 +		for (uint64_t hunknum = begin; hunknum < end; hunknum++)
@@ -5770,7 +5939,7 @@
 +	return &m_wasm_buf[size_t(idx) * m_hunkbytes];
 +}
 +
-+void chd_file::wasm_read_done(uint32_t hunknum, bool ok) noexcept
++void chd_file::wasm_read_done(uint32_t hunknum, bool ok, bool checked) noexcept
 +{
 +	if (m_wasm_slots.empty())
 +		return;
@@ -5778,8 +5947,21 @@
 +	if (slot.hunk == hunknum && slot.state == 0)
 +	{
 +		slot.len = ok ? m_hunkbytes : 0;
-+		slot.state = ok ? 1 : 2;
++		slot.state = ok ? (checked ? 5 : 1) : 2;
 +	}
++}
++
++// fills dest with a hunk that a helper read and checked
++bool chd_file::wasm_read_checked(uint32_t hunknum, void *dest) noexcept
++{
++	if (m_wasm_slots.empty())
++		return false;
++	uint32_t const idx = hunknum & m_wasm_ring_mask;
++	wasm_ahead_slot const &slot = m_wasm_slots[idx];
++	if (slot.hunk != hunknum || slot.state != 5)
++		return false;
++	memcpy(dest, &m_wasm_buf[size_t(idx) * m_hunkbytes], m_hunkbytes);
++	return true;
 +}
 +
 +// fills dest from the read-ahead if it has this hunk (decompressing kept bytes, which throws
@@ -5816,9 +5998,10 @@
 +	return chd->wasm_read_slot(hunknum);
 +}
 +
++// ok: 0 = the helper couldn't, 1 = decompressed, 2 = and its CRC is right
 +extern "C" EMSCRIPTEN_KEEPALIVE void wasm_rd_done(chd_file *chd, uint32_t hunknum, int ok)
 +{
-+	chd->wasm_read_done(hunknum, ok != 0);
++	chd->wasm_read_done(hunknum, ok != 0, ok == 2);
 +}
 +#endif
 --- a/src/lib/util/chd.h
@@ -5868,7 +6051,7 @@
 +	// still with a helper; read_hunk then takes those from memory. Other hunks are read as usual.
 +	bool wasm_read_ahead(uint32_t first, uint32_t count);
 +	uint8_t *wasm_read_slot(uint32_t hunknum) noexcept;
-+	void wasm_read_done(uint32_t hunknum, bool ok) noexcept;
++	void wasm_read_done(uint32_t hunknum, bool ok, bool checked) noexcept;
 +#endif
 +
  private:
@@ -5882,7 +6065,7 @@
  	void hunk_copy_from_parent(uint32_t hunknum, uint64_t parentunit);
  	std::error_condition metadata_find(chd_metadata_tag metatag, int32_t metaindex, metadata_entry &metaentry, bool resume = false) const noexcept;
  	std::error_condition metadata_set_previous_next(uint64_t prevoffset, uint64_t nextoffset) noexcept;
-@@ -433,6 +464,25 @@
+@@ -433,6 +464,27 @@
  	// caching
  	std::vector<uint8_t>    m_cache;            // single-hunk cache for partial reads/writes
  	uint32_t                m_cachehunk;        // which hunk is in the cache?
@@ -5893,14 +6076,16 @@
 +
 +#ifdef __EMSCRIPTEN__
 +	// Discpress: flat fixed-size ring for hunks handed to helper workers (zero per-hunk heap allocations)
-+	// state: 0 = with a helper, 1 = decompressed by it, 2 = it failed, 3 = compressed bytes, 4 = uncompressed hunk
++	// state: 0 = with a helper, 1 = decompressed by it, 2 = it failed, 3 = compressed bytes, 4 = uncompressed hunk,
++	// 5 = read from the file and decompressed by a helper, which has checked its CRC
 +	struct wasm_ahead_slot { uint32_t hunk = ~uint32_t(0); uint32_t len = 0; int state = 0; };
 +	bool wasm_read_cached(uint32_t hunknum, uint8_t type, void *dest);
++	bool wasm_read_checked(uint32_t hunknum, void *dest) noexcept;
 +	std::vector<wasm_ahead_slot> m_wasm_slots;
 +	std::vector<uint8_t>    m_wasm_buf;         // contiguous backing pool: m_wasm_slots.size() * m_hunkbytes
 +	uint32_t                m_wasm_ring_mask = 0;
 +	std::vector<uint8_t>    m_wasm_span;        // this window's stored data, read in one go
-+	int                     m_wasm_rd = -1;     // -1 = not asked yet, -2 = no read-ahead, 0 = without helpers, 1 = with
++	int                     m_wasm_rd = -1;     // -1 = not asked yet, -2 = no read-ahead, 0 = without helpers, 1 = with, 2 = they read the file too
 +	uint32_t                m_wasm_first = 0, m_wasm_count = 0; // the window last asked for
 +	uint64_t                m_wasm_scan = 0;    // hunks of the window before this one are ready
 +	uint64_t                m_wasm_queued = 0;  // hunks before this one were handed out (if codec-compressed)
@@ -5908,7 +6093,7 @@
  };
  
  
-@@ -449,12 +499,40 @@
+@@ -449,12 +501,57 @@
  	// compression management
  	void compress_begin();
  	std::error_condition compress_continue(double &progress, double &ratio);
@@ -5933,7 +6118,20 @@
 +	uint32_t hunks_written() const noexcept { return m_write_hunk; }
 +	uint32_t work_buffer_hunks() const noexcept { return m_work_buffer_hunks; }
 +	virtual chd_file *wasm_input_chd(uint64_t &base_offset) noexcept { base_offset = 0; return nullptr; }
++	// Discpress: reads hunks whose source the helper workers couldn't, the way async_read does
++	static bool wasm_par_load(const uint32_t *items, uint32_t count, uint32_t *data);
 +#endif
++
++	// Discpress: where the data comes from: units of a file, src_unit bytes each, that go dst_unit bytes
++	// apart into the logical data from dst on. What no run covers is zeros. swap: each unit's first 2352
++	// bytes are swapped in pairs (audio). In order of dst, and exactly what read_data gives.
++	struct source_run
++	{
++		std::string         file;
++		uint64_t            dst, src, units;
++		uint32_t            src_unit, dst_unit;
++		bool                swap;
++	};
  
  protected:
  	// required override: read more data
@@ -5943,13 +6141,17 @@
 +	enum class hunk_content { MIXED, DATA, AUDIO };
 +	virtual hunk_content read_content(uint64_t offset, uint32_t length) const { return hunk_content::DATA; }
 +
++	// Discpress: describes all of the data as runs of files, so that others can read it (the browser's
++	// helper workers read their own hunks). False if it can't: then only read_data has it.
++	virtual bool source_plan(std::vector<source_run> &runs) const { return false; }
++
  private:
 +	uint32_t codec_plan_codecs(hunk_content content) const noexcept;
 +
  	// hash map for looking up values
  	class hashmap
  	{
-@@ -472,11 +550,12 @@
+@@ -472,11 +569,12 @@
  		static constexpr uint64_t NOT_FOUND = ~uint64_t(0);
  
  	private:
@@ -5964,7 +6166,7 @@
  			util::sha1_t        m_sha1;             // SHA-1 of the block
  		};
  
-@@ -490,8 +569,8 @@
+@@ -490,8 +588,8 @@
  			entry_t             m_array[16384];     // array of entries
  		};
  
@@ -5975,7 +6177,7 @@
  		entry_block *       m_block_list;           // list of allocated blocks
  	};
  
-@@ -515,8 +594,7 @@
+@@ -515,8 +613,7 @@
  	struct work_item
  	{
  		work_item()
@@ -5985,7 +6187,7 @@
  			, m_status(WS_READY)
  			, m_hunknum(0)
  			, m_data(nullptr)
-@@ -524,12 +602,11 @@
+@@ -524,12 +621,11 @@
  			, m_complen(0)
  			, m_compression(0)
  			, m_codecs(nullptr)
@@ -6000,7 +6202,7 @@
  		std::atomic<int32_t>  m_status;           // current status of this item
  		uint32_t              m_hunknum;          // number of the hunk we're working on
  		uint8_t *             m_data;             // pointer to the data we are working on
-@@ -537,20 +614,25 @@
+@@ -537,20 +633,25 @@
  		uint32_t              m_complen;          // compressed data length
  		int8_t                m_compression;      // type of compression used
  		chd_compressor_group *m_codecs;         // codec instance
@@ -6031,7 +6233,7 @@
  	uint64_t                m_total_out;        // total bytes out
  	util::sha1_creator      m_compsha1;         // running SHA-1 on raw data
  
-@@ -558,22 +640,51 @@
+@@ -558,22 +659,56 @@
  	hashmap                 m_parent_map;       // hash map for parent
  	hashmap                 m_current_map;      // hash map for current
  
@@ -6087,6 +6289,11 @@
 +	uint32_t                m_ckpt_snap_wr = 0;
 +	ckpt_snap_t             m_ckpt_snaps[4];
 +	std::vector<uint8_t>    m_ckpt_delta;
++	// Discpress: helper workers read the source themselves (m_wasm_plan; work items then hold no data until
++	// load_item), and the page computes the SHA-1 of the data in order (m_wasm_hash), not m_compsha1
++	bool                    m_wasm_plan = false;
++	bool                    m_wasm_hash = false;
++	bool load_item(work_item &item) noexcept;
 +#endif
  };
  
@@ -8173,7 +8380,7 @@
  };
  
  
-@@ -329,9 +493,15 @@
+@@ -329,17 +493,36 @@
  			return 0;
  		if (offset + length > m_maxoffset)
  			length = m_maxoffset - offset;
@@ -8192,7 +8399,28 @@
  		return actual;
  	}
  
-@@ -358,7 +528,7 @@
++	// Discpress: the file as one run, when it holds all of the data and its name is known
++	void set_source_name(std::string const &name) { m_name = name; }
++
++protected:
++	virtual bool source_plan(std::vector<source_run> &runs) const override
++	{
++		if (m_name.empty() || (m_maxoffset < m_offset) || (logical_bytes() != (m_maxoffset - m_offset)))
++			return false;
++		runs.push_back(source_run{ m_name, 0, m_offset, logical_bytes(), 1, 1, false });
++		return true;
++	}
++
+ private:
+ 	// internal state
+ 	util::random_read & m_file;
+ 	std::uint64_t       m_offset;
+ 	std::uint64_t       m_maxoffset;
++	std::string         m_name;
+ };
+ 
+ 
+@@ -358,7 +541,7 @@
  	}
  
  	// read interface
@@ -8201,7 +8429,7 @@
  	{
  		offset += m_offset;
  		if (offset >= m_maxoffset)
-@@ -406,6 +576,14 @@
+@@ -406,6 +589,14 @@
  		return length;
  	}
  
@@ -8216,7 +8444,7 @@
  const cdrom_file::toc *   m_toc;
  
  private:
-@@ -433,6 +611,31 @@
+@@ -433,6 +624,86 @@
  	{
  	}
  
@@ -8243,12 +8471,67 @@
 +		return (audio && data) ? hunk_content::MIXED : audio ? hunk_content::AUDIO : hunk_content::DATA;
 +	}
 +
++	// Discpress: the tracks as runs of their files' frames, with the cases read_data below tells apart:
++	// a track's own frames, or its pieces; padframes, which no file holds; and splitframes, which are
++	// at the start of the next track's file
++	virtual bool source_plan(std::vector<source_run> &runs) const override
++	{
++		uint64_t start = 0;
++		for (int tracknum = 0; tracknum < m_toc.numtrks; tracknum++)
++		{
++			const cdrom_file::track_info &trackinfo = m_toc.tracks[tracknum];
++			const cdrom_file::track_input_entry &input = m_info.track[tracknum];
++			uint32_t const unit = trackinfo.datasize + trackinfo.subsize;
++			uint32_t const frames = trackinfo.frames, split = trackinfo.splitframes, pad = trackinfo.padframes;
++			if (!unit || (unit > cdrom_file::FRAME_SIZE) || (uint64_t(split) + pad > frames))
++				return false;
++			uint32_t const own = frames - split - pad;
++			auto const add = [&runs, &input, start, unit] (std::string const &file, uint64_t frame, uint64_t src, uint64_t units, uint32_t bytes)
++			{
++				if (units)
++					runs.push_back(source_run{ file, (start + frame) * cdrom_file::FRAME_SIZE, src, units, bytes, cdrom_file::FRAME_SIZE, input.swap });
++			};
++			if (input.pieces.empty())
++			{
++				add(input.fname, 0, input.offset, own, unit);
++				if (split)
++					add(m_info.track[tracknum + 1].fname, frames - split, 0, split, unit);
++			}
++			else
++			{
++				uint64_t frame = 0;
++				for (const cdrom_file::track_input_piece &piece : input.pieces)
++				{
++					uint64_t const end = frame + piece.frames;
++					if (!piece.fname.empty() && piece.frames)
++					{
++						// what the padframes cover of a piece isn't read
++						for (auto const &[lo, hi] : { std::pair<uint64_t, uint64_t>(0, own), std::pair<uint64_t, uint64_t>(own + pad, frames) })
++						{
++							uint64_t const from = std::max(frame, lo), to = std::min(end, hi);
++							if (from >= to)
++								continue;
++							bool const tail = piece.tail && (to == end);
++							uint64_t const whole = to - from - (tail ? 1 : 0);
++							add(piece.fname, from, piece.offset + (from - frame) * unit, whole, unit);
++							if (tail)
++								add(piece.fname, to - 1, piece.offset + uint64_t(piece.frames - 1) * unit, 1, piece.tail);
++						}
++					}
++					frame = end;
++				}
++			}
++			start += uint64_t(trackinfo.frames) + trackinfo.extraframes;
++		}
++		return true;
++	}
++
 +public:
 +
  	// read interface
  	virtual uint32_t read_data(void *_dest, uint64_t offset, uint32_t length)
  	{
-@@ -455,7 +658,8 @@
+@@ -455,7 +726,8 @@
  			if (offset >= startoffs && offset < endoffs)
  			{
  				// if we don't already have this file open, open it now
@@ -8258,7 +8541,7 @@
  				{
  					m_file.reset();
  					m_lastfile = m_info.track[tracknum].fname;
-@@ -497,6 +701,39 @@
+@@ -497,6 +769,39 @@
  						{
  							memset(dest, 0, bytesperframe);
  						}
@@ -8298,7 +8581,7 @@
  						else
  						{
  							std::error_condition err = m_file->seek(
-@@ -676,6 +913,11 @@
+@@ -676,6 +981,11 @@
  	{ OPTION_OUTPUT,                "o",    true, " <filename>: output file name" },
  	{ OPTION_OUTPUT_BIN,            "ob",   true, " <filename>: output file name for binary data" },
  	{ OPTION_OUTPUT_SPLITBIN,       "sb",   false, ": output one binary file per track" },
@@ -8310,7 +8593,7 @@
  	{ OPTION_OUTPUT_FORCE,          "f",    false, ": force overwriting an existing file" },
  	{ OPTION_OUTPUT_PARENT,         "op",   true, " <filename>: parent file name for output CHD" },
  	{ OPTION_INPUT_START_BYTE,      "isb",  true, " <offset>: starting byte offset within the input" },
-@@ -687,6 +929,10 @@
+@@ -687,6 +997,10 @@
  	{ OPTION_HUNK_SIZE,             "hs",   true, " <bytes>: size of each hunk, in bytes" },
  	{ OPTION_UNIT_SIZE,             "us",   true, " <bytes>: size of each unit, in bytes" },
  	{ OPTION_COMPRESSION,           "c",    true, " <none|type1[,type2[,...]]>: which compression codecs to use (up to 4)" },
@@ -8321,7 +8604,7 @@
  	{ OPTION_IDENT,                 "id",   true, " <filename>: name of ident file to provide CHS information" },
  	{ OPTION_CHS,                   "chs",  true, " <cylinders,heads,sectors>: specifies CHS geometry directly" },
  	{ OPTION_SECTOR_SIZE,           "ss",   true, " <bytes>: size of each hard disk sector" },
-@@ -717,7 +963,8 @@
+@@ -717,7 +1031,8 @@
  		{
  			REQUIRED OPTION_INPUT,
  			OPTION_INPUT_PARENT,
@@ -8331,7 +8614,7 @@
  		}
  	},
  
-@@ -734,7 +981,11 @@
+@@ -734,7 +1049,11 @@
  			OPTION_HUNK_SIZE,
  			OPTION_UNIT_SIZE,
  			OPTION_COMPRESSION,
@@ -8344,7 +8627,7 @@
  		}
  	},
  
-@@ -755,7 +1006,11 @@
+@@ -755,7 +1074,11 @@
  			OPTION_CHS,
  			OPTION_SIZE,
  			OPTION_SECTOR_SIZE,
@@ -8357,7 +8640,7 @@
  		}
  	},
  
-@@ -767,7 +1022,14 @@
+@@ -767,7 +1090,14 @@
  			REQUIRED OPTION_INPUT,
  			OPTION_HUNK_SIZE,
  			OPTION_COMPRESSION,
@@ -8373,7 +8656,7 @@
  		}
  	},
  	{ COMMAND_CREATE_DVD, do_create_dvd, ": create a DVD CHD from the input file",
-@@ -782,7 +1044,11 @@
+@@ -782,7 +1112,11 @@
  			OPTION_INPUT_LENGTH_HUNKS,
  			OPTION_HUNK_SIZE,
  			OPTION_COMPRESSION,
@@ -8386,7 +8669,7 @@
  		}
  	},
  
-@@ -831,13 +1097,14 @@
+@@ -831,13 +1165,14 @@
  			REQUIRED OPTION_OUTPUT,
  			OPTION_OUTPUT_BIN,
  			OPTION_OUTPUT_SPLITBIN,
@@ -8402,7 +8685,7 @@
  		{
  			REQUIRED OPTION_OUTPUT,
  			OPTION_OUTPUT_FORCE,
-@@ -874,7 +1141,12 @@
+@@ -874,7 +1209,12 @@
  			OPTION_INPUT_LENGTH_HUNKS,
  			OPTION_HUNK_SIZE,
  			OPTION_COMPRESSION,
@@ -8416,7 +8699,7 @@
  		}
  	},
  
-@@ -1285,6 +1557,15 @@
+@@ -1285,6 +1625,15 @@
  
  static void check_existing_output_file(const parameters_map &params, std::string_view filename)
  {
@@ -8432,7 +8715,7 @@
  	if (params.find(OPTION_OUTPUT_FORCE) == params.end())
  	{
  		util::core_file::ptr file;
-@@ -1498,35 +1779,169 @@
+@@ -1498,35 +1847,169 @@
  //  compress_common - standard compression loop
  //-------------------------------------------------
  
@@ -8606,7 +8889,7 @@
  {
  	if (mode == MODE_GDI)
  	{
-@@ -1542,26 +1957,7 @@
+@@ -1542,26 +2025,7 @@
  			file.printf("FILE \"%s\" BINARY\n", filename);
  
  		// determine submode
@@ -8634,7 +8917,7 @@
  
  		// output TRACK entry
  		file.printf("  TRACK %02d %s\n", tracknum + 1, tempstr);
-@@ -1610,7 +2006,9 @@
+@@ -1610,7 +2074,9 @@
  		}
  
  		// output pregap
@@ -8645,7 +8928,7 @@
  			file.printf("ZERO %s %s\n", modesubmode, msf_string_from_frames(info.pregap));
  
  		if (outputoffs == 0)
-@@ -1681,8 +2079,10 @@
+@@ -1681,8 +2147,10 @@
  		chd_metadata_tag metatag;
  		uint8_t metaflags;
  		std::error_condition err = input_chd.read_metadata(CHDMETATAG_WILDCARD, index, buffer, metatag, metaflags);
@@ -8657,7 +8940,7 @@
  
  		// determine our index
  		uint32_t metaindex = ~0;
-@@ -1777,13 +2177,86 @@
+@@ -1777,13 +2245,86 @@
  }
  
  
@@ -8745,7 +9028,7 @@
  	// parse out input files
  	chd_file input_parent_chd;
  	chd_file input_chd;
-@@ -1809,8 +2282,106 @@
+@@ -1809,8 +2350,106 @@
  	if (raw_sha1 == util::sha1_t::null)
  		report_error(0, "No verification to be done; CHD has no checksum");
  
@@ -8854,7 +9137,7 @@
  
  	// read all the data and build up an SHA-1
  	util::sha1_creator rawsha1;
-@@ -1820,17 +2391,47 @@
+@@ -1820,17 +2459,47 @@
  
  		// determine how much to read
  		uint32_t bytes_to_read = (std::min<uint64_t>)(buffer.size(), input_chd.logical_bytes() - offset);
@@ -8903,7 +9186,7 @@
  	if (raw_sha1 != computed_sha1)
  	{
  		util::stream_format(std::cerr, "Error: Raw SHA1 in header = %s\n", raw_sha1.as_string());
-@@ -1844,6 +2445,8 @@
+@@ -1844,6 +2513,8 @@
  				report_error(1, "Error updating SHA1: %s", err.message());
  			util::stream_format(std::cout, "SHA1 updated to correct value in input CHD\n");
  		}
@@ -8912,7 +9195,7 @@
  	}
  	else
  	{
-@@ -1868,9 +2471,28 @@
+@@ -1868,9 +2539,28 @@
  						report_error(1, "Error updating SHA1: %s", err.message());
  					util::stream_format(std::cout, "SHA1 updated to correct value in input CHD\n");
  				}
@@ -8941,7 +9224,7 @@
  }
  
  
-@@ -1879,7 +2501,7 @@
+@@ -1879,7 +2569,7 @@
  //  image from a raw file
  //-------------------------------------------------
  
@@ -8950,7 +9233,7 @@
  {
  	// process input file
  	auto [input_file, input_file_str] = open_input_file(params);
-@@ -1894,6 +2516,8 @@
+@@ -1894,6 +2584,8 @@
  	if (unit_size_str != params.end())
  	{
  		unit_size = parse_number(unit_size_str->second->c_str());
@@ -8959,9 +9242,11 @@
  		if (output_parent.opened() && (output_parent.unit_bytes() != unit_size))
  			report_error(1, "Specified unit size %u bytes does not match output parent CHD unit size %u bytes", unit_size, output_parent.unit_bytes());
  	}
-@@ -1937,13 +2561,14 @@
+@@ -1936,14 +2628,16 @@
+ 	{
  		// create the new CHD
  		auto chd = std::make_unique<chd_rawfile_compressor>(*input_file, input_start, input_end);
++		chd->set_source_name(*input_file_str);
  		create_output_chd(*chd, *output_chd_str, input_end - input_start, hunk_size, unit_size, compression, output_parent);
 +		apply_discpress_options(*chd, params);
  
@@ -8975,7 +9260,7 @@
  	}
  	catch (...)
  	{
-@@ -1959,7 +2584,7 @@
+@@ -1959,7 +2653,7 @@
  //  disk image from a raw file
  //-------------------------------------------------
  
@@ -8984,7 +9269,7 @@
  {
  	// process input file
  	auto [input_file, input_file_str] = open_input_file(params);
-@@ -2008,6 +2633,8 @@
+@@ -2008,6 +2702,8 @@
  		if (template_str != params.end())
  			report_error(1, "Sector size cannot be specified separately when a template is specified");
  		sector_size = parse_number(sectorsize_str->second->c_str());
@@ -8993,7 +9278,16 @@
  	}
  	if (output_parent.opened() && (output_parent.unit_bytes() != sector_size))
  		report_error(1, "Sector size %u bytes does not match output parent CHD sector size %u bytes", sector_size, output_parent.unit_bytes());
-@@ -2129,6 +2756,7 @@
+@@ -2125,10 +2821,15 @@
+ 		// create the new hard drive
+ 		std::unique_ptr<chd_file_compressor> chd;
+ 		if (input_file)
+-			chd.reset(new chd_rawfile_compressor(*input_file, input_start, input_end));
++		{
++			auto file_chd = std::make_unique<chd_rawfile_compressor>(*input_file, input_start, input_end);
++			file_chd->set_source_name(*input_file_str);
++			chd = std::move(file_chd);
++		}
  		else
  			chd.reset(new chd_zero_compressor(input_start, input_end));
  		create_output_chd(*chd, *output_chd_str, uint64_t(totalsectors) * sector_size, hunk_size, sector_size, compression, output_parent);
@@ -9001,7 +9295,7 @@
  
  		// add the standard hard disk metadata
  		std::string metadata = string_format(HARD_DISK_METADATA_FORMAT, cylinders, heads, sectors, sector_size);
-@@ -2147,7 +2775,7 @@
+@@ -2147,7 +2848,7 @@
  
  		// compress it generically
  		if (input_file)
@@ -9010,7 +9304,7 @@
  	}
  	catch (...)
  	{
-@@ -2163,7 +2791,7 @@
+@@ -2163,7 +2864,7 @@
  //  image from a raw file
  //-------------------------------------------------
  
@@ -9019,7 +9313,7 @@
  {
  	// process input file
  	cdrom_file::track_input_info track_info;
-@@ -2174,12 +2802,51 @@
+@@ -2174,12 +2875,51 @@
  		std::error_condition err = cdrom_file::parse_toc(*input_file_str->second, toc, track_info);
  		if (err)
  			report_error(1, "Error parsing input file (%s: %s)\n", *input_file_str->second, err.message());
@@ -9071,7 +9365,7 @@
  	// process hunk size
  	const uint32_t hunk_size = parse_hunk_size(params, output_parent, cdrom_file::FRAME_SIZE, cdrom_file::FRAMES_PER_HUNK * cdrom_file::FRAME_SIZE);
  	if (output_parent.opened() && (output_parent.unit_bytes() != cdrom_file::FRAME_SIZE))
-@@ -2203,6 +2870,9 @@
+@@ -2203,6 +2943,9 @@
  		origtotalsectors += trackinfo.frames;
  		totalsectors += trackinfo.frames + trackinfo.extraframes;
  	}
@@ -9081,7 +9375,7 @@
  
  	// print some info
  	util::stream_format(std::cout, "Output CHD:   %s\n", *output_chd_str);
-@@ -2220,14 +2890,43 @@
+@@ -2220,14 +2963,43 @@
  		// create the new CD
  		auto chd = std::make_unique<chd_cd_compressor>(toc, track_info);
  		create_output_chd(*chd, *output_chd_str, uint64_t(totalsectors) * cdrom_file::FRAME_SIZE, hunk_size, cdrom_file::FRAME_SIZE, compression, output_parent);
@@ -9127,7 +9421,7 @@
  	}
  	catch (...)
  	{
-@@ -2243,7 +2942,7 @@
+@@ -2243,7 +3015,7 @@
  //  image from a raw file
  //-------------------------------------------------
  
@@ -9136,15 +9430,17 @@
  {
  	// process input file
  	auto [input_file, input_file_str] = open_input_file(params);
-@@ -2288,6 +2987,7 @@
+@@ -2287,7 +3059,9 @@
+ 	{
  		// create the new DVD
  		auto chd = std::make_unique<chd_rawfile_compressor>(*input_file, input_start, input_end);
++		chd->set_source_name(*input_file_str);
  		create_output_chd(*chd, *output_chd_str, input_end - input_start, hunk_size, 2048, compression, output_parent);
 +		apply_discpress_options(*chd, params);
  
  		// add the standard DVD type tag
  		const std::error_condition err = chd->write_metadata(DVD_METADATA_TAG, 0, "");
-@@ -2295,7 +2995,7 @@
+@@ -2295,7 +3069,7 @@
  			report_error(1, "Error adding DVD metadata: %s", err.message());
  
  		// compress it generically
@@ -9153,7 +9449,7 @@
  	}
  	catch (...)
  	{
-@@ -2311,7 +3011,7 @@
+@@ -2311,7 +3085,7 @@
  //  input AVI file and metadata
  //-------------------------------------------------
  
@@ -9162,7 +9458,7 @@
  {
  	// process input file
  	avi_file::ptr input_file;
-@@ -2399,7 +3099,7 @@
+@@ -2399,7 +3173,7 @@
  			report_error(1, "Error adding AV metadata: %s\n", err.message());
  
  		// create the compressor and then run it generically
@@ -9171,7 +9467,7 @@
  
  		// write the final LD metadata
  		if (info.height == 524/2 || info.height == 624/2)
-@@ -2456,7 +3156,7 @@
+@@ -2456,7 +3230,7 @@
  //  another CHD
  //-------------------------------------------------
  
@@ -9180,7 +9476,7 @@
  {
  	// parse out input files
  	chd_file input_parent_chd;
-@@ -2504,6 +3204,7 @@
+@@ -2504,6 +3278,7 @@
  		std::unique_ptr<cdrom_file> cdrom; // want this to be unwound after chd
  		auto chd = std::make_unique<chd_chdfile_compressor>(input_chd, input_start, input_end);
  		create_output_chd(*chd, *output_chd_str, input_end - input_start, hunk_size, input_chd.unit_bytes(), compression, output_parent);
@@ -9188,7 +9484,7 @@
  
  		// clone all the metadata, upgrading where appropriate
  		std::error_condition err;
-@@ -2513,6 +3214,7 @@
+@@ -2513,6 +3288,7 @@
  		uint32_t index = 0;
  		bool redo_cd = false;
  		bool cdda_swap = false;
@@ -9196,7 +9492,7 @@
  		for (err = input_chd.read_metadata(CHDMETATAG_WILDCARD, index++, metadata, metatag, metaflags); !err; err = input_chd.read_metadata(CHDMETATAG_WILDCARD, index++, metadata, metatag, metaflags))
  		{
  			// if this is an old CD-CHD tag, note that we want to re-do it
-@@ -2527,6 +3229,11 @@
+@@ -2527,6 +3303,11 @@
  				cdda_swap = redo_cd = true;
  				continue;
  			}
@@ -9208,7 +9504,7 @@
  
  			// otherwise, clone it
  			err = chd->write_metadata(metatag, CHDMETAINDEX_APPEND, metadata, metaflags);
-@@ -2547,7 +3254,7 @@
+@@ -2547,7 +3328,7 @@
  		}
  
  		// compress it generically
@@ -9217,7 +9513,7 @@
  	}
  	catch (...)
  	{
-@@ -2563,7 +3270,7 @@
+@@ -2563,7 +3344,7 @@
  //  CHD image
  //-------------------------------------------------
  
@@ -9226,7 +9522,7 @@
  {
  	// parse out input files
  	chd_file input_parent_chd;
-@@ -2596,14 +3303,15 @@
+@@ -2596,14 +3377,15 @@
  		if (filerr)
  			report_error(1, "Unable to open file (%s): %s", *output_file_str->second, filerr.message());
  
@@ -9244,7 +9540,7 @@
  			std::error_condition err = input_chd.read_bytes(offset, &buffer[0], bytes_to_read);
  			if (err)
  				report_error(1, "Error reading CHD file (%s): %s", *params.find(OPTION_INPUT)->second, err.message());
-@@ -2639,15 +3347,230 @@
+@@ -2639,15 +3421,230 @@
  //  CHD image
  //-------------------------------------------------
  
@@ -9478,7 +9774,7 @@
  	const cdrom_file::toc &toc = cdrom->get_toc();
  
  	// verify output file doesn't exist
-@@ -2671,8 +3594,19 @@
+@@ -2671,8 +3668,19 @@
  	if (chop != std::string::npos)
  		default_name.erase(chop, default_name.size());
  
@@ -9499,7 +9795,7 @@
  	if (!is_splitbin && cdrom->is_gdrom() && mode == MODE_CUEBIN)
  	{
  		// GD-ROM cue/bin is in Redump format which should always be split by tracks
-@@ -2730,6 +3664,7 @@
+@@ -2730,6 +3738,7 @@
  		std::error_condition filerr = util::core_file::open(*output_file_str->second, OPEN_FLAG_WRITE | OPEN_FLAG_CREATE | OPEN_FLAG_NO_BOM, output_toc_file);
  		if (filerr)
  			report_error(1, "Unable to open file (%s): %s", *output_file_str->second, filerr.message());
@@ -9507,7 +9803,7 @@
  
  		uint64_t total_bytes = 0;
  		for (int tracknum = 0; tracknum < toc.numtrks; tracknum++)
-@@ -2807,10 +3742,100 @@
+@@ -2807,10 +3816,100 @@
  			track_filenames.push_back(filename_formatted);
  		}
  
@@ -9609,7 +9905,7 @@
  		}
  		else if (mode == MODE_NORMAL)
  		{
-@@ -2842,77 +3867,11 @@
+@@ -2842,77 +3941,11 @@
  			}
  
  			if (mode2)
@@ -9690,7 +9986,7 @@
  		}
  
  		// iterate over tracks and copy all data
-@@ -2920,6 +3879,7 @@
+@@ -2920,6 +3953,7 @@
  		uint64_t outputoffs = 0;
  		uint32_t discoffs = 0;
  		std::vector<uint8_t> buffer;
@@ -9698,7 +9994,7 @@
  
  		for (int tracknum = 0; tracknum < toc.numtrks; tracknum++)
  		{
-@@ -2942,17 +3902,18 @@
+@@ -2942,17 +3976,18 @@
  				output_bin_filenames.push_back(trackbin_name);
  			}
  
@@ -9722,7 +10018,7 @@
  
  			// If this is bin/cue output and the CHD contains subdata, warn the user and don't include
  			// the subdata size in the buffer calculation.
-@@ -2964,31 +3925,59 @@
+@@ -2964,31 +3999,59 @@
  				output_frame_size = trackinfo.datasize;
  			}
  
@@ -9767,10 +10063,8 @@
  					trk = tracknum;
 -					frameofs = frame - trackinfo.splitframes;
 +					frameofs = skip_head + (frame - eff_split);
- 				}
- 
--				// read the data
--				cdrom->read_data(cdrom->get_track_start_phys(trk) + frameofs, &buffer[bufferoffs], toc.tracks[trk].trktype, true);
++				}
++
 +				// Discpress: flush before reading if the next frame would not fit (prevents overflow if sector sizes differ)
 +				uint32_t const frame_bytes = toc.tracks[trk].datasize + ((toc.tracks[trk].subtype != cdrom_file::CD_SUB_NONE && mode == MODE_NORMAL) ? toc.tracks[trk].subsize : 0);
 +				if (bufferoffs > 0 && bufferoffs + frame_bytes > buffer.size())
@@ -9783,15 +10077,17 @@
 +					co_await read_ahead(input_chd, chdoffs, TEMP_BUFFER_SIZE);
 +					ahead_start = chdoffs;
 +					ahead_end = chdoffs + TEMP_BUFFER_SIZE;
-+				}
-+
+ 				}
+ 
+-				// read the data
+-				cdrom->read_data(cdrom->get_track_start_phys(trk) + frameofs, &buffer[bufferoffs], toc.tracks[trk].trktype, true);
 +				// read the data (Discpress: a read error is an error; 0.289 wrote whatever the buffer held and exited 0)
 +				if (!cdrom->read_data(cdrom->get_track_start_phys(trk) + frameofs, &buffer[bufferoffs], toc.tracks[trk].trktype, true))
 +					report_cd_read_error(input_chd, *params.find(OPTION_INPUT)->second, chdoffs);
  
  				// for CDRWin and GDI audio tracks must be reversed
  				// in the case of GDI and CHD version < 5 we assuming source CHD image is GDROM so audio tracks is already reversed
-@@ -3005,26 +3994,24 @@
+@@ -3005,26 +4068,24 @@
  				// read the subcode data
  				if (toc.tracks[trk].subtype != cdrom_file::CD_SUB_NONE && (mode == MODE_NORMAL))
  				{
@@ -9826,7 +10122,7 @@
  		output_bin_file.reset();
  		output_toc_file.reset();
  		util::stream_format(std::cout, "Extraction complete                                    \n");
-@@ -3387,7 +4374,8 @@
+@@ -3387,7 +4448,8 @@
  	{
  		// delete the output file
  		output_file.reset();
@@ -9836,7 +10132,7 @@
  		throw;
  	}
  }
-@@ -3425,14 +4413,42 @@
+@@ -3425,14 +4487,42 @@
  //  main - entry point
  //-------------------------------------------------
  
@@ -9850,8 +10146,7 @@
  	chdman_osd_output osdoutput;
 +	parameters_map parameters;
 +	chdman_task task;
- 
--	// print the header
++
 +	// Discpress: clear s_paused before destroying the coroutine frames (and destroy the command before its parameters)
 +	~chdman_run() { s_paused = nullptr; task.reset(); for (auto &param : parameters) delete param.second; }
 +};
@@ -9873,7 +10168,8 @@
 +static int chdman_parse(int argc, char *argv[])
 +{
 +	const std::vector<std::string> args = osd_get_command_line(argc, argv);
-+
+ 
+-	// print the header
 +	// print the header (Discpress: on stderr when stdout carries data, i.e. dumpmeta without an output file)
  	extern const char build_version[];
 -	util::stream_format(std::cout, "chdman - MAME Compressed Hunks of Data (CHD) manager %s\n", build_version);
@@ -9883,7 +10179,7 @@
  
  	// handle help specially
  	if (args.size() < 2)
-@@ -3459,7 +4475,7 @@
+@@ -3459,7 +4549,7 @@
  				return print_help(args[0], desc);
  
  			// otherwise, verify the parameters
@@ -9892,7 +10188,7 @@
  			while (argnum < args.size())
  			{
  				// should be an option name
-@@ -3519,30 +4535,102 @@
+@@ -3519,30 +4609,102 @@
  					return print_help(args[0], desc, "Required parameters missing");
  			}
  

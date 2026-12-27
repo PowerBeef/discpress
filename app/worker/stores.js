@@ -47,6 +47,27 @@ BlobStore.prototype.read2 = function (dst, pos, len) {
   return done;
 };
 
+// What a store is made of, for the source plan (planSource): parts of Blobs, and zeros. Null when only
+// the job worker can read it: decoded or strided data, and copies in private storage, which it has locked.
+function storeParts(store) {
+  if (store instanceof BlobStore) return [{ blob: store.blob, at: 0, len: store.sizeV }];
+  if (store instanceof ZeroStore) return [{ blob: null, at: 0, len: store.sizeV }];
+  if (!(store instanceof ConcatStore)) return null;
+  var list = [];
+  for (var i = 0; i < store.parts.length; i++) {
+    var part = store.parts[i], inner = storeParts(part.store), from = part.start, left = part.len;
+    if (!inner) return null;
+    for (var k = 0; k < inner.length && left > 0; k++) {
+      if (from >= inner[k].len) { from -= inner[k].len; continue; }
+      var n = Math.min(left, inner[k].len - from);
+      list.push({ blob: inner[k].blob, at: inner[k].at + from, len: n });
+      left -= n; from = 0;
+    }
+    if (left > 0) return null;
+  }
+  return list;
+}
+
 function MemStore() {
   this.chunks = [];
   this.sizeV = 0;

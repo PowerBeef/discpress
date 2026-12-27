@@ -75,11 +75,12 @@ One classic script in several files that share a global scope. New files go in t
 | File | Holds |
 |---|---|
 | `core.js` | Errors, module loading, `instantiate` |
+| `plan.js` | The source plan: which file bytes each hunk is made of (pure functions, tested in Node) |
 | `stores.js` | Every readable and writable store |
 | `fs.js` | The Emscripten filesystem driver over the stores |
 | `output.js` | Where results go (OPFS, memory, folder) and input staging |
-| `scheduler.js` | Batches for the helpers, watchdog, replay (job side) |
-| `helper.js` | The helper role: compress, decompress |
+| `scheduler.js` | Batches for the helpers, watchdog, replay, order of the hashed data (job side) |
+| `helper.js` | The helper role: read, compress, decompress. The hash role |
 | `job.js` | Checkpoints and `runJob` |
 | `identify.js`, `archives.js`, `convert.js` | Readers and CRCs; `.zip` and `.7z`; CSO, XISO and CDI output |
 | `main.js` | The page's messages |
@@ -99,6 +100,14 @@ Custom Emscripten filesystem (`makeFS`) backends (12 stores):
 - `CrcStore` (`outMode: 'crc'`): checksums outputs without storing bytes—fallback used by `redumpCheck` (`extractcd --redump` / `extractdvd`) only if single-pass `verify --redump` emits no `Redump:` lines.
 - `StreamStore`: streams outputs directly into a chosen folder via File System Access API (`s-*` messages handled by `makeSink` in `ui.js`; guarded by `confirmReplace` / `#collisionDlg`, never deletes an existing file on cancel/error; pins the first 8 MiB and expands dynamically up to 64 MiB via `checkPin` for uncompressed CHD v5 maps; `s-ack` flow control pauses chdman via `wasm_out_full` whenever > 64 MB is unwritten).
 - **iOS web-view staging fallback:** if a worker cannot read picked files, it sends `stage-request` and the page streams chunks (`stage-chunk`/`stage-ack`/`stage-end`).
+
+**Who reads and who hashes (create).** chdman describes its input as runs of units (`parSourceRun`), and `planSource` turns them into pieces of the picked files. With a plan, a batch carries hunk numbers and no data: the helper reads its own hunks with `FileReaderSync`, compresses them and returns the bytes, and the job worker puts the batches back in order for the SHA-1.
+
+- There is a plan when every input is a `BlobStore`, a `ZeroStore` or a `ConcatStore` of those (`storeParts`). For the others (CSO, ECM, PBP, audio, stride and staged inputs) the job worker reads and copies hunks into the batches, as before 2.4.
+- The SHA-1 runs in a **hash worker** when the job has at least 3 helpers on a computer with at least 4 cores (`wantsHashWorker`), else in the job worker. The engine asks for the hash state at a checkpoint and at the end, and waits until it is there (`parHashState`).
+- Batches wait when hashing is more than 32 MiB behind.
+- A helper that can't read its hunks answers `unread`. chdman then reads them itself and, if it can't either, reports the error with its own words.
+- A retry after an engine failure runs without the plan and without the hash worker (`plain`).
 
 **Helper failure resilience.** Each run gets fresh MessagePorts. Validate the codec acknowledgement, owner, batch ID, lengths, codec mask and item addresses before committing any result. A foreground deadline and probe cover unanswered batches. Freeze these while hidden or waiting for a folder sink. Quarantine a failed worker before releasing helpers. Replay a missing compression batch once, then retry once at lower concurrency and verify the CHD. Only a pure missed deadline may reuse a matching flushed checkpoint. Extract and verify can decompress locally. Keep the CSO window bounded by the next ordered commit.
 
@@ -122,14 +131,15 @@ Runs on the main thread; reads boot headers via ISO 9660 from raw images or from
 
 ## Debug Flags (`localStorage['chdman-web-debug']`)
 
-*(Sole reference for all 16 debug flags.)* JSON object supporting:
+*(Sole reference for all 18 debug flags.)* JSON object supporting:
 - `"stage": 1` (async-copy inputs into storage + main-thread CRC) or `2` (fail worker reads to force page chunk streaming, iOS web-view path)
 - `"identDelay"`, `"crcDelay"`, `"crcSlow"` (ms delays)
 - `"sinkMax"`, `"memMax"`, `"shareMax"`, `"savePickerMin"` (override byte thresholds)
 - `"ckptStride"` (override OPFS checkpoint interval in hunks for deterministic mid-conversion resume testing)
 - `"pressureStep"` (override the ms between resting one more helper under lasting CPU pressure on phones and tablets, default 30000)
+- `"sourcePlan"`: `false` (the job worker reads the source, as before 2.4), `"hashWorker"`: `true` or `false` (always or never hash in a worker of its own)
 - `"poolIdleMs"`, `"poolMemCap"` (override warm worker pool idle-reap delay in ms and memory-eviction threshold in bytes)
-- `"failHelpers"`: `"one"`, `"all"`, `"always"` (simulate WASM traps), or `"lie"` (wrong hunk response)
+- `"failHelpers"`: `"one"`, `"all"`, `"always"` (simulate WASM traps), `"lie"` (wrong hunk response), `"unread"` (one helper can't read the source) or `"hash"` (the hash worker traps)
 - `"failStorage"`: `"lock"` or truthy (simulate locked/missing OPFS)
 - `"unzipFull"`: simulate full storage during zip extraction
 - `"hosted"`: simulate `https://` online mode (service worker + manifest) locally

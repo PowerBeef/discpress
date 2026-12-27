@@ -505,11 +505,24 @@ public:
 		return actual;
 	}
 
+	// Discpress: the file as one run, when it holds all of the data and its name is known
+	void set_source_name(std::string const &name) { m_name = name; }
+
+protected:
+	virtual bool source_plan(std::vector<source_run> &runs) const override
+	{
+		if (m_name.empty() || (m_maxoffset < m_offset) || (logical_bytes() != (m_maxoffset - m_offset)))
+			return false;
+		runs.push_back(source_run{ m_name, 0, m_offset, logical_bytes(), 1, 1, false });
+		return true;
+	}
+
 private:
 	// internal state
 	util::random_read & m_file;
 	std::uint64_t       m_offset;
 	std::uint64_t       m_maxoffset;
+	std::string         m_name;
 };
 
 
@@ -632,6 +645,61 @@ protected:
 			start = next;
 		}
 		return (audio && data) ? hunk_content::MIXED : audio ? hunk_content::AUDIO : hunk_content::DATA;
+	}
+
+	// Discpress: the tracks as runs of their files' frames, with the cases read_data below tells apart:
+	// a track's own frames, or its pieces; padframes, which no file holds; and splitframes, which are
+	// at the start of the next track's file
+	virtual bool source_plan(std::vector<source_run> &runs) const override
+	{
+		uint64_t start = 0;
+		for (int tracknum = 0; tracknum < m_toc.numtrks; tracknum++)
+		{
+			const cdrom_file::track_info &trackinfo = m_toc.tracks[tracknum];
+			const cdrom_file::track_input_entry &input = m_info.track[tracknum];
+			uint32_t const unit = trackinfo.datasize + trackinfo.subsize;
+			uint32_t const frames = trackinfo.frames, split = trackinfo.splitframes, pad = trackinfo.padframes;
+			if (!unit || (unit > cdrom_file::FRAME_SIZE) || (uint64_t(split) + pad > frames))
+				return false;
+			uint32_t const own = frames - split - pad;
+			auto const add = [&runs, &input, start, unit] (std::string const &file, uint64_t frame, uint64_t src, uint64_t units, uint32_t bytes)
+			{
+				if (units)
+					runs.push_back(source_run{ file, (start + frame) * cdrom_file::FRAME_SIZE, src, units, bytes, cdrom_file::FRAME_SIZE, input.swap });
+			};
+			if (input.pieces.empty())
+			{
+				add(input.fname, 0, input.offset, own, unit);
+				if (split)
+					add(m_info.track[tracknum + 1].fname, frames - split, 0, split, unit);
+			}
+			else
+			{
+				uint64_t frame = 0;
+				for (const cdrom_file::track_input_piece &piece : input.pieces)
+				{
+					uint64_t const end = frame + piece.frames;
+					if (!piece.fname.empty() && piece.frames)
+					{
+						// what the padframes cover of a piece isn't read
+						for (auto const &[lo, hi] : { std::pair<uint64_t, uint64_t>(0, own), std::pair<uint64_t, uint64_t>(own + pad, frames) })
+						{
+							uint64_t const from = std::max(frame, lo), to = std::min(end, hi);
+							if (from >= to)
+								continue;
+							bool const tail = piece.tail && (to == end);
+							uint64_t const whole = to - from - (tail ? 1 : 0);
+							add(piece.fname, from, piece.offset + (from - frame) * unit, whole, unit);
+							if (tail)
+								add(piece.fname, to - 1, piece.offset + uint64_t(piece.frames - 1) * unit, 1, piece.tail);
+						}
+					}
+					frame = end;
+				}
+			}
+			start += uint64_t(trackinfo.frames) + trackinfo.extraframes;
+		}
+		return true;
 	}
 
 public:
@@ -2560,6 +2628,7 @@ static chdman_task do_create_raw(parameters_map &params)
 	{
 		// create the new CHD
 		auto chd = std::make_unique<chd_rawfile_compressor>(*input_file, input_start, input_end);
+		chd->set_source_name(*input_file_str);
 		create_output_chd(*chd, *output_chd_str, input_end - input_start, hunk_size, unit_size, compression, output_parent);
 		apply_discpress_options(*chd, params);
 
@@ -2752,7 +2821,11 @@ static chdman_task do_create_hd(parameters_map &params)
 		// create the new hard drive
 		std::unique_ptr<chd_file_compressor> chd;
 		if (input_file)
-			chd.reset(new chd_rawfile_compressor(*input_file, input_start, input_end));
+		{
+			auto file_chd = std::make_unique<chd_rawfile_compressor>(*input_file, input_start, input_end);
+			file_chd->set_source_name(*input_file_str);
+			chd = std::move(file_chd);
+		}
 		else
 			chd.reset(new chd_zero_compressor(input_start, input_end));
 		create_output_chd(*chd, *output_chd_str, uint64_t(totalsectors) * sector_size, hunk_size, sector_size, compression, output_parent);
@@ -2986,6 +3059,7 @@ static chdman_task do_create_dvd(parameters_map &params)
 	{
 		// create the new DVD
 		auto chd = std::make_unique<chd_rawfile_compressor>(*input_file, input_start, input_end);
+		chd->set_source_name(*input_file_str);
 		create_output_chd(*chd, *output_chd_str, input_end - input_start, hunk_size, 2048, compression, output_parent);
 		apply_discpress_options(*chd, params);
 

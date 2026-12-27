@@ -33,10 +33,17 @@
 extern "C" {
 	// provided by the JavaScript host (browser build): offload hunk compression to helper workers
 	int wasm_par_enabled(uint32_t hunkbytes, uint32_t unitbytes, const uint32_t *compression, uint32_t flags);
-	void wasm_par_submit(void *item, const uint8_t *data, uint32_t length, uint32_t codecs);
+	void wasm_par_submit(void *item, const uint8_t *data, uint32_t length, uint32_t codecs, uint32_t hunknum);
+	// the page lets helpers read the source (chd_file_compressor::source_run), and hashes the data in order
+	void wasm_par_source_run(const char *file, double dst, double src, double units, uint32_t src_unit, uint32_t dst_unit, int swap);
+	int wasm_par_source_ready(double logical_bytes);
+	int wasm_par_hash_begin(const uint8_t *sha1_state92, uint32_t first_hunk, uint32_t hunk_count, double logical_bytes, int planned);
+	int wasm_par_hash_state(uint32_t hunk, uint8_t *sha1_state92);
 	// and decompression, for commands that read (see chd_file::wasm_read_ahead)
 	int wasm_rd_enabled(const void *chd, uint32_t hunkbytes, uint32_t unitbytes, const uint32_t *compression);
 	void wasm_rd_submit(const void *chd, uint32_t hunknum, uint32_t codec, const uint8_t *data, uint32_t length);
+	int wasm_rd_direct(const void *chd, const uint8_t *header, uint32_t length);
+	void wasm_rd_submit_at(const void *chd, uint32_t hunknum, uint32_t codec, double offset, uint32_t length, uint32_t crc16);
 	void wasm_rd_close(const void *chd);
 	// crash-resumable checkpoints (browser build, OPFS-backed compressed non-parent runs)
 	uint32_t wasm_ckpt_enabled(uint32_t hunkbytes, uint32_t hunkcount);
@@ -45,6 +52,27 @@ extern "C" {
 	int wasm_ckpt_try_resume(void *compressor, uint32_t hunk_bytes, uint32_t hunk_count, uint32_t unit_bytes, const uint32_t *comps4, double logical_bytes, double meta_end, uint8_t *out_state112);
 }
 static int s_wasm_par = 0;
+
+// a SHA-1 in progress, as 92 bytes: 8 count, 20 state, 64 buffer
+static void put_sha1_state(uint8_t *dst, util::sha1_creator::state_t const &st) noexcept
+{
+	put_u64le(&dst[0], st.cnt);
+	for (int i = 0; i < 5; i++)
+		put_u32le(&dst[8 + i * 4], st.st[i]);
+	for (int i = 0; i < 16; i++)
+		put_u32le(&dst[28 + i * 4], st.buf[i]);
+}
+
+static util::sha1_creator::state_t get_sha1_state(uint8_t const *src) noexcept
+{
+	util::sha1_creator::state_t st{};
+	st.cnt = get_u64le(&src[0]);
+	for (int i = 0; i < 5; i++)
+		st.st[i] = get_u32le(&src[8 + i * 4]);
+	for (int i = 0; i < 16; i++)
+		st.buf[i] = get_u32le(&src[28 + i * 4]);
+	return st;
+}
 #endif
 
 
@@ -1221,6 +1249,8 @@ std::error_condition chd_file::read_hunk(uint32_t hunknum, void *buffer)
 						{
 #ifdef __EMSCRIPTEN__
 							// Discpress: the read-ahead may have it (see wasm_read_ahead; lossless codecs only)
+							if (wasm_read_checked(hunknum, dest))
+								return std::error_condition();
 							if (wasm_read_cached(hunknum, rawmap[0], dest))
 								return (util::crc16_creator::simple(dest, m_hunkbytes) != blockcrc) ? std::error_condition(error::DECOMPRESSION_ERROR) : std::error_condition();
 #endif
@@ -1244,6 +1274,8 @@ std::error_condition chd_file::read_hunk(uint32_t hunknum, void *buffer)
 						{
 #ifdef __EMSCRIPTEN__
 							// Discpress: the read-ahead may have read it already
+							if (wasm_read_checked(hunknum, dest))
+								return std::error_condition();
 							if (!wasm_read_cached(hunknum, rawmap[0], dest))
 #endif
 							{
@@ -1259,6 +1291,10 @@ std::error_condition chd_file::read_hunk(uint32_t hunknum, void *buffer)
 					case COMPRESSION_SELF:
 						{
 							// Discpress: a copy of another hunk of this file (see self_target)
+#ifdef __EMSCRIPTEN__
+							if (wasm_read_checked(hunknum, dest))
+								return std::error_condition();
+#endif
 							uint32_t target;
 							std::error_condition const err = self_target(blockoffs, target);
 							if (UNEXPECTED(err))
@@ -3375,12 +3411,7 @@ void chd_file_compressor::compress_begin()
 				uint32_t const next_hunk = get_u32le(&out_state[0]);
 				uint64_t const write_offset = get_u64le(&out_state[4]);
 				uint64_t const total_out = get_u64le(&out_state[12]);
-				util::sha1_creator::state_t st{};
-				st.cnt = get_u64le(&out_state[20]);
-				for (int i = 0; i < 5; i++)
-					st.st[i] = get_u32le(&out_state[28 + i * 4]);
-				for (int i = 0; i < 16; i++)
-					st.buf[i] = get_u32le(&out_state[48 + i * 4]);
+				util::sha1_creator::state_t const st = get_sha1_state(&out_state[20]);
 				auto *cf = dynamic_cast<util::core_file *>(m_file.get());
 				if (cf && next_hunk > 0u && (next_hunk % 256u) == 0u && next_hunk + 256u < m_hunkcount &&
 						write_offset >= meta_end && !cf->truncate(write_offset))
@@ -3404,6 +3435,20 @@ void chd_file_compressor::compress_begin()
 	}
 	uint32_t const par_flags = (m_libdeflate ? 1u : 0u) | (m_ultra ? 2u : 0u) | (uint32_t(m_zstd_level) << 8);
 	s_wasm_par = compressed() ? wasm_par_enabled(hunk_bytes(), unit_bytes(), m_compression, par_flags) : 0;
+	m_wasm_plan = m_wasm_hash = false;
+	if (s_wasm_par)
+	{
+		std::vector<source_run> runs;
+		if (source_plan(runs))
+		{
+			for (source_run const &run : runs)
+				wasm_par_source_run(run.file.c_str(), double(run.dst), double(run.src), double(run.units), run.src_unit, run.dst_unit, run.swap ? 1 : 0);
+			m_wasm_plan = wasm_par_source_ready(double(logical_bytes())) != 0;
+		}
+		uint8_t sha92[92];
+		put_sha1_state(sha92, m_compsha1.save_state());
+		m_wasm_hash = wasm_par_hash_begin(sha92, m_write_hunk, m_hunkcount, double(logical_bytes()), m_wasm_plan ? 1 : 0) != 0;
+	}
 #else
 	if (nworkers > 1)
 	{
@@ -3507,6 +3552,17 @@ std::error_condition chd_file_compressor::compress_continue(double &progress, do
 
 		work_item &item = m_work_item[m_write_hunk % m_work_buffer_hunks];
 
+#ifdef __EMSCRIPTEN__
+		// Discpress: the page's SHA-1 has to be there before a checkpoint, or the end, needs it
+		if (m_wasm_hash && !m_walking_parent)
+		{
+			uint32_t const next = m_write_hunk + 1;
+			bool const ckpt = m_ckpt_stride > 0u && next + 256u < m_hunkcount && ((next % m_ckpt_stride == 0u) || ((next % 256u == 0u) && wasm_ckpt_requested()));
+			if ((ckpt || next == m_hunkcount) && !wasm_par_hash_state(next, nullptr))
+				break;
+		}
+#endif
+
 		if (m_walking_parent)
 		{
 			// for parent walking, just add to the hashmap
@@ -3549,14 +3605,21 @@ std::error_condition chd_file_compressor::compress_continue(double &progress, do
 			}
 			else
 			{
+				uint8_t const *stored = item.m_data;
 #ifdef __EMSCRIPTEN__
 				// a helper worker skipped this hunk as a probable duplicate, but it is not in the map: compress it here
 				if (item.m_compression == -2)
+				{
+					if (m_wasm_plan && !load_item(item))
+						return m_read_error;
 					item.m_compression = item.m_codecs->find_best_compressor(item.m_data, item.m_compressed, item.m_complen, item.m_try);
+				}
+				else if (m_wasm_plan)
+					stored = item.m_compressed; // the helper read the data, and sent it back
 #endif
 				// otherwise, append it compressed and add to the self map
 				// A parallel helper omits stored payloads. m_data stays live until WS_READY.
-				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compression == -1 ? item.m_data : item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
+				hunk_write_compressed(item.m_hunknum, item.m_compression, item.m_compression == -1 ? stored : item.m_compressed, item.m_complen, item.m_hash[0].m_crc16);
 				m_total_out += item.m_complen;
 				m_current_map.add(item.m_hunknum, item.m_hash[0].m_crc16, item.m_hash[0].m_sha1);
 			}
@@ -3587,24 +3650,20 @@ std::error_condition chd_file_compressor::compress_continue(double &progress, do
 			bool const due = (m_write_hunk % m_ckpt_stride == 0u) || ((m_write_hunk % 256u == 0u) && wasm_ckpt_requested());
 			if (due && !m_ckpt_delta.empty())
 			{
-				ckpt_snap_t const *snap = nullptr;
+				uint8_t sha92[92];
+				bool snap = m_wasm_hash && wasm_par_hash_state(m_write_hunk, sha92);
 				for (auto const &s : m_ckpt_snaps)
 				{
-					if (s.hunk == m_write_hunk)
+					if (!m_wasm_hash && s.hunk == m_write_hunk)
 					{
-						snap = &s;
+						put_sha1_state(sha92, s.sha1);
+						snap = true;
 						break;
 					}
 				}
 				uint64_t file_len = 0;
 				if (snap && m_file && !m_file->length(file_len))
 				{
-					uint8_t sha92[92];
-					put_u64le(&sha92[0], snap->sha1.cnt);
-					for (int i = 0; i < 5; i++)
-						put_u32le(&sha92[8 + i * 4], snap->sha1.st[i]);
-					for (int i = 0; i < 16; i++)
-						put_u32le(&sha92[28 + i * 4], snap->sha1.buf[i]);
 					int const ok = wasm_ckpt_save(m_write_hunk, m_hunkcount, double(file_len), double(m_total_out), sha92, m_ckpt_delta.data(), uint32_t(m_ckpt_delta.size() / 32));
 					if (ok)
 						m_ckpt_delta.clear();
@@ -3654,6 +3713,13 @@ std::error_condition chd_file_compressor::compress_continue(double &progress, do
 				m_codecs.shrink_to_fit();
 #ifdef __EMSCRIPTEN__
 				std::vector<uint8_t>().swap(m_ckpt_delta);
+				if (m_wasm_hash)
+				{
+					uint8_t sha92[92];
+					if (!wasm_par_hash_state(m_hunkcount, sha92))
+						return std::errc::io_error;
+					m_compsha1.load_state(get_sha1_state(sha92));
+				}
 #endif
 				if (!compressed())
 					return std::error_condition();
@@ -3825,6 +3891,12 @@ void chd_file_compressor::async_read()
 				++curhunk;
 			}
 		}
+#ifdef __EMSCRIPTEN__
+		else if (m_wasm_plan)
+		{
+			// Discpress: the helper workers read the source themselves
+		}
+#endif
 		else
 		{
 			// otherwise, call the virtual function
@@ -3856,7 +3928,11 @@ void chd_file_compressor::async_read()
 		// continue the running SHA-1 and advance read pointer before handing off to workers
 		if (!walking_parent)
 		{
+#ifdef __EMSCRIPTEN__
+			if (compressed() && !m_wasm_hash)
+#else
 			if (compressed())
+#endif
 			{
 				m_compsha1.append(dest, numbytes);
 #ifdef __EMSCRIPTEN__
@@ -3930,7 +4006,7 @@ void chd_file_compressor::async_read()
 			{
 				item.m_codecs = m_codecs[0].get();
 				item.m_status.store(WS_QUEUED, std::memory_order_release);
-				wasm_par_submit(&item, item.m_data, hunk_bytes(), item.m_try);
+				wasm_par_submit(&item, m_wasm_plan ? nullptr : item.m_data, hunk_bytes(), item.m_try, hunknum);
 				continue;
 			}
 #endif
@@ -4137,7 +4213,8 @@ void chd_file_compressor::wasm_par_complete_batch(const uint32_t *items, const u
 		item.m_complen = meta[1];
 		item.m_hash[0].m_crc16 = util::crc16_t(uint16_t(meta[2]));
 		memcpy(item.m_hash[0].m_sha1.m_raw, meta + 3, 20);
-		if (item.m_compression >= 0)
+		// (a stored hunk comes along when the work item doesn't have its data)
+		if (item.m_compression >= 0 || (item.m_compression == -1 && item.m_compressor->m_wasm_plan))
 		{
 			memcpy(item.m_compressed, data, item.m_complen);
 			data += item.m_complen;
@@ -4149,6 +4226,60 @@ void chd_file_compressor::wasm_par_complete_batch(const uint32_t *items, const u
 extern "C" EMSCRIPTEN_KEEPALIVE void wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count)
 {
 	chd_file_compressor::wasm_par_complete_batch(items, meta, data, count);
+}
+
+// reads one hunk of the source into its work item, with the tail async_read gives a last hunk that the
+// data doesn't fill; an error is kept as async_read keeps it
+bool chd_file_compressor::load_item(work_item &item) noexcept
+{
+	uint64_t const offset = uint64_t(item.m_hunknum) * hunk_bytes();
+	uint32_t const length = uint32_t(std::min<uint64_t>(hunk_bytes(), logical_bytes() - offset));
+	try
+	{
+		read_data(item.m_data, offset, length);
+		if (length < hunk_bytes())
+		{
+			if (item.m_hunknum < 256u)
+				memset(item.m_data + length, 0, hunk_bytes() - length);
+			else
+			{
+				std::vector<uint8_t> before(hunk_bytes());
+				read_data(before.data(), offset - uint64_t(256) * hunk_bytes(), hunk_bytes());
+				memcpy(item.m_data + length, before.data() + length, hunk_bytes() - length);
+			}
+		}
+		return true;
+	}
+	catch (std::error_condition const &err)
+	{
+		fprintf(stderr, "CHD error occurred: %s\n", err.message().c_str());
+		m_read_error = err;
+	}
+	catch (std::exception const &ex)
+	{
+		fprintf(stderr, "exception occurred: %s\n", ex.what());
+		m_read_error = std::errc::io_error;
+	}
+	m_has_read_error.store(true, std::memory_order_release);
+	return false;
+}
+
+bool chd_file_compressor::wasm_par_load(const uint32_t *items, uint32_t count, uint32_t *data)
+{
+	for (uint32_t i = 0; i < count; i++)
+	{
+		work_item &item = *reinterpret_cast<work_item *>(items[i]);
+		if (!item.m_compressor->load_item(item))
+			return false;
+		data[i] = uint32_t(reinterpret_cast<uintptr_t>(item.m_data));
+	}
+	return true;
+}
+
+// 1 = the hunks are read, and data tells where they are; 0 = they can't be: the compression will say so
+extern "C" EMSCRIPTEN_KEEPALIVE int wasm_par_load(const uint32_t *items, uint32_t count, uint32_t *data)
+{
+	return chd_file_compressor::wasm_par_load(items, count, data) ? 1 : 0;
 }
 
 bool chd_file_compressor::wasm_ckpt_restore_chunk(uint32_t start_hunk, const uint8_t *entries32, uint32_t count)
@@ -4181,7 +4312,13 @@ bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
 {
 	// only compressed v5 CHDs; helper workers decompress if the page has them for these codecs
 	if (m_wasm_rd == -1)
+	{
 		m_wasm_rd = (m_file && (m_version == 5) && compressed()) ? wasm_rd_enabled(this, m_hunkbytes, m_unitbytes, m_compression) : -2;
+		// the page finds the file they can read by its header
+		uint8_t header[V5_HEADER_SIZE];
+		if (m_wasm_rd == 1 && !file_read(0, header, sizeof(header)) && wasm_rd_direct(this, header, sizeof(header)))
+			m_wasm_rd = 2;
+	}
 	if (m_wasm_rd == -2)
 		return true;
 
@@ -4232,7 +4369,38 @@ bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
 	uint64_t const begin = std::max<uint64_t>(first, m_wasm_queued);
 	uint64_t const max_end = std::min<uint64_t>(uint64_t(first) + m_wasm_slots.size(), m_hunkcount);
 	uint64_t const end = std::min<uint64_t>(uint64_t(first) + 2 * uint64_t(count), max_end);
-	if (begin < end)
+	if (begin < end && m_wasm_rd == 2)
+	{
+		// the helpers read these hunks from the file, and check their CRCs; what they can't, read_hunk does
+		uint64_t const filelen = [this] { uint64_t len = 0; return m_file->length(len) ? uint64_t(0) : len; }();
+		for (uint64_t hunknum = begin; hunknum < end; hunknum++)
+		{
+			wasm_ahead_slot &slot = m_wasm_slots[uint32_t(hunknum) & m_wasm_ring_mask];
+			if (slot.hunk == uint32_t(hunknum))
+				continue;
+			if (slot.hunk != ~uint32_t(0) && slot.hunk >= first)
+				break;
+			uint8_t const *rawmap = &m_rawmap[size_t(m_mapentrybytes) * hunknum];
+			if (rawmap[0] == COMPRESSION_SELF)
+			{
+				uint32_t target;
+				if (self_target(get_u48be(&rawmap[4]), target))
+					continue;
+				rawmap = &m_rawmap[size_t(m_mapentrybytes) * target];
+			}
+			uint8_t const type = rawmap[0];
+			if (type > COMPRESSION_NONE || (type <= COMPRESSION_TYPE_3 && (!m_decompressor[type] || m_decompressor[type]->lossy())))
+				continue;
+			uint64_t const blockoffs = get_u48be(&rawmap[4]);
+			uint32_t const blocklen = (type == COMPRESSION_NONE) ? m_hunkbytes : get_u24be(&rawmap[1]);
+			if (blocklen == 0 || blocklen > m_hunkbytes || blockoffs > filelen || blocklen > filelen - blockoffs)
+				continue;
+			slot = wasm_ahead_slot{ uint32_t(hunknum), 0, 0 };
+			wasm_rd_submit_at(this, uint32_t(hunknum), type, double(blockoffs), blocklen, get_u16be(&rawmap[10]));
+		}
+		m_wasm_queued = end;
+	}
+	else if (begin < end)
 	{
 		uint64_t lo = ~uint64_t(0), hi = 0;
 		for (uint64_t hunknum = begin; hunknum < end; hunknum++)
@@ -4329,7 +4497,7 @@ uint8_t *chd_file::wasm_read_slot(uint32_t hunknum) noexcept
 	return &m_wasm_buf[size_t(idx) * m_hunkbytes];
 }
 
-void chd_file::wasm_read_done(uint32_t hunknum, bool ok) noexcept
+void chd_file::wasm_read_done(uint32_t hunknum, bool ok, bool checked) noexcept
 {
 	if (m_wasm_slots.empty())
 		return;
@@ -4337,8 +4505,21 @@ void chd_file::wasm_read_done(uint32_t hunknum, bool ok) noexcept
 	if (slot.hunk == hunknum && slot.state == 0)
 	{
 		slot.len = ok ? m_hunkbytes : 0;
-		slot.state = ok ? 1 : 2;
+		slot.state = ok ? (checked ? 5 : 1) : 2;
 	}
+}
+
+// fills dest with a hunk that a helper read and checked
+bool chd_file::wasm_read_checked(uint32_t hunknum, void *dest) noexcept
+{
+	if (m_wasm_slots.empty())
+		return false;
+	uint32_t const idx = hunknum & m_wasm_ring_mask;
+	wasm_ahead_slot const &slot = m_wasm_slots[idx];
+	if (slot.hunk != hunknum || slot.state != 5)
+		return false;
+	memcpy(dest, &m_wasm_buf[size_t(idx) * m_hunkbytes], m_hunkbytes);
+	return true;
 }
 
 // fills dest from the read-ahead if it has this hunk (decompressing kept bytes, which throws
@@ -4375,8 +4556,9 @@ extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_rd_slot(chd_file *chd, uint32_t hu
 	return chd->wasm_read_slot(hunknum);
 }
 
+// ok: 0 = the helper couldn't, 1 = decompressed, 2 = and its CRC is right
 extern "C" EMSCRIPTEN_KEEPALIVE void wasm_rd_done(chd_file *chd, uint32_t hunknum, int ok)
 {
-	chd->wasm_read_done(hunknum, ok != 0);
+	chd->wasm_read_done(hunknum, ok != 0, ok == 2);
 }
 #endif

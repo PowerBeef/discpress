@@ -393,7 +393,7 @@ public:
 	// still with a helper; read_hunk then takes those from memory. Other hunks are read as usual.
 	bool wasm_read_ahead(uint32_t first, uint32_t count);
 	uint8_t *wasm_read_slot(uint32_t hunknum) noexcept;
-	void wasm_read_done(uint32_t hunknum, bool ok) noexcept;
+	void wasm_read_done(uint32_t hunknum, bool ok, bool checked) noexcept;
 #endif
 
 private:
@@ -471,14 +471,16 @@ private:
 
 #ifdef __EMSCRIPTEN__
 	// Discpress: flat fixed-size ring for hunks handed to helper workers (zero per-hunk heap allocations)
-	// state: 0 = with a helper, 1 = decompressed by it, 2 = it failed, 3 = compressed bytes, 4 = uncompressed hunk
+	// state: 0 = with a helper, 1 = decompressed by it, 2 = it failed, 3 = compressed bytes, 4 = uncompressed hunk,
+	// 5 = read from the file and decompressed by a helper, which has checked its CRC
 	struct wasm_ahead_slot { uint32_t hunk = ~uint32_t(0); uint32_t len = 0; int state = 0; };
 	bool wasm_read_cached(uint32_t hunknum, uint8_t type, void *dest);
+	bool wasm_read_checked(uint32_t hunknum, void *dest) noexcept;
 	std::vector<wasm_ahead_slot> m_wasm_slots;
 	std::vector<uint8_t>    m_wasm_buf;         // contiguous backing pool: m_wasm_slots.size() * m_hunkbytes
 	uint32_t                m_wasm_ring_mask = 0;
 	std::vector<uint8_t>    m_wasm_span;        // this window's stored data, read in one go
-	int                     m_wasm_rd = -1;     // -1 = not asked yet, -2 = no read-ahead, 0 = without helpers, 1 = with
+	int                     m_wasm_rd = -1;     // -1 = not asked yet, -2 = no read-ahead, 0 = without helpers, 1 = with, 2 = they read the file too
 	uint32_t                m_wasm_first = 0, m_wasm_count = 0; // the window last asked for
 	uint64_t                m_wasm_scan = 0;    // hunks of the window before this one are ready
 	uint64_t                m_wasm_queued = 0;  // hunks before this one were handed out (if codec-compressed)
@@ -520,7 +522,20 @@ public:
 	uint32_t hunks_written() const noexcept { return m_write_hunk; }
 	uint32_t work_buffer_hunks() const noexcept { return m_work_buffer_hunks; }
 	virtual chd_file *wasm_input_chd(uint64_t &base_offset) noexcept { base_offset = 0; return nullptr; }
+	// Discpress: reads hunks whose source the helper workers couldn't, the way async_read does
+	static bool wasm_par_load(const uint32_t *items, uint32_t count, uint32_t *data);
 #endif
+
+	// Discpress: where the data comes from: units of a file, src_unit bytes each, that go dst_unit bytes
+	// apart into the logical data from dst on. What no run covers is zeros. swap: each unit's first 2352
+	// bytes are swapped in pairs (audio). In order of dst, and exactly what read_data gives.
+	struct source_run
+	{
+		std::string         file;
+		uint64_t            dst, src, units;
+		uint32_t            src_unit, dst_unit;
+		bool                swap;
+	};
 
 protected:
 	// required override: read more data
@@ -529,6 +544,10 @@ protected:
 	// Discpress: what a range of the data holds, for the codec plan (called from the read thread)
 	enum class hunk_content { MIXED, DATA, AUDIO };
 	virtual hunk_content read_content(uint64_t offset, uint32_t length) const { return hunk_content::DATA; }
+
+	// Discpress: describes all of the data as runs of files, so that others can read it (the browser's
+	// helper workers read their own hunks). False if it can't: then only read_data has it.
+	virtual bool source_plan(std::vector<source_run> &runs) const { return false; }
 
 private:
 	uint32_t codec_plan_codecs(hunk_content content) const noexcept;
@@ -684,6 +703,11 @@ private:
 	uint32_t                m_ckpt_snap_wr = 0;
 	ckpt_snap_t             m_ckpt_snaps[4];
 	std::vector<uint8_t>    m_ckpt_delta;
+	// Discpress: helper workers read the source themselves (m_wasm_plan; work items then hold no data until
+	// load_item), and the page computes the SHA-1 of the data in order (m_wasm_hash), not m_compsha1
+	bool                    m_wasm_plan = false;
+	bool                    m_wasm_hash = false;
+	bool load_item(work_item &item) noexcept;
 #endif
 };
 

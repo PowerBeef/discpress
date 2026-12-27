@@ -178,7 +178,7 @@ test('a duplicate batch and a bad stored length cannot overwrite committed PSP h
         proxy.port1.postMessage(data);
       };
       ports[0] = proxy.port2;
-      return post.call(this, { ...m, ports }, ports);
+      return post.call(this, { ...m, ports }, m.hashPort ? [...ports, m.hashPort] : ports);
     };
   });
   await app.add(['frwl.iso']);
@@ -249,7 +249,7 @@ test('a silent group after a checkpoint retries with fewer helpers and validates
         };
         return proxy.port2;
       });
-      return post.call(this, { ...m, ports }, ports);
+      return post.call(this, { ...m, ports }, m.hashPort ? [...ports, m.hashPort] : ports);
     };
   });
   await app.add(['agent.iso']);
@@ -308,7 +308,7 @@ test('CSO rejects a malformed batch and limits reordering on retry', async ({ ap
         proxy.port1.postMessage(data);
       };
       ports[0] = proxy.port2;
-      return post.call(this, { ...m, ports }, ports);
+      return post.call(this, { ...m, ports }, m.hashPort ? [...ports, m.hashPort] : ports);
     };
   });
   await app.add(['frwl.iso']);

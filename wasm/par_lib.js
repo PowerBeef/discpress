@@ -7,8 +7,24 @@ addToLibrary({
     return Module['parSetup'](hunkbytes >>> 0, unitbytes >>> 0, list, flags >>> 0) ? 1 : 0;
   },
   // codecs: the codec slots to try for this hunk, a bit each (the codec plan; 15 = all)
-  wasm_par_submit: function (item, data, length, codecs) {
-    Module['parSubmit'](item >>> 0, data >>> 0, length >>> 0, codecs >>> 0);
+  // data: the hunk, or 0 when the helpers read the source themselves (wasm_par_source_ready)
+  wasm_par_submit: function (item, data, length, codecs, hunk) {
+    Module['parSubmit'](item >>> 0, data >>> 0, length >>> 0, codecs >>> 0, hunk >>> 0);
+  },
+  // the source as runs of files (chd_file_compressor::source_run), then whether helpers can read them all
+  wasm_par_source_run: function (file, dst, src, units, srcUnit, dstUnit, swap) {
+    if (Module['parSourceRun']) Module['parSourceRun'](UTF8ToString(file), dst, src, units, srcUnit >>> 0, dstUnit >>> 0, !!swap);
+  },
+  wasm_par_source_ready: function (logical) {
+    return Module['parSourceReady'] && Module['parSourceReady'](logical) ? 1 : 0;
+  },
+  // the page hashes the data in order: from the state chdman gives, before the first hunk still to do.
+  // wasm_par_hash_state: the state before a hunk, once everything up to it is hashed
+  wasm_par_hash_begin: function (state, first, count, logical, planned) {
+    return Module['parHashBegin'] && Module['parHashBegin'](state >>> 0, first >>> 0, count >>> 0, logical, !!planned) ? 1 : 0;
+  },
+  wasm_par_hash_state: function (hunk, state) {
+    return Module['parHashState'](hunk >>> 0, state >>> 0) ? 1 : 0;
   },
   // while helper workers compress, chdman pauses after each compression step
   // (chdman_begin/chdman_resume return -1) so that their results can arrive
@@ -30,6 +46,13 @@ addToLibrary({
   },
   wasm_rd_submit: function (chd, hunk, codec, data, length) {
     Module['rdSubmit'](chd >>> 0, hunk >>> 0, codec, data >>> 0, length >>> 0);
+  },
+  // helpers can read a CHD themselves if it is one of the files the page was given (found by its header)
+  wasm_rd_direct: function (chd, header, length) {
+    return Module['rdDirect'] && Module['rdDirect'](chd >>> 0, header >>> 0, length >>> 0) ? 1 : 0;
+  },
+  wasm_rd_submit_at: function (chd, hunk, codec, offset, length, crc) {
+    Module['rdSubmitAt'](chd >>> 0, hunk >>> 0, codec, offset, length >>> 0, crc >>> 0);
   },
   wasm_rd_close: function (chd) {
     if (Module['rdClose']) Module['rdClose'](chd >>> 0);

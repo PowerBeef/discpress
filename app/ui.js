@@ -607,9 +607,9 @@ var Engine = {
           hw.onerror = function (e) { r.dead = true; onFatal(e.message || 'failed to start'); };
         })(rec);
         var fail = debugFail === 'all' || (debugFail === 'one' && i === 0);
-        var lie = debugFail === 'lie' && i === 0;
-        if (pooled) hw.postMessage({ type: 'attach', port: ch.port2, fail: fail, lie: lie }, [ch.port2]);
-        else self.post(hw, { type: 'helper', port: ch.port2, fail: fail, lie: lie }, [ch.port2]);
+        var lie = debugFail === 'lie' && i === 0, unread = debugFail === 'unread' && i === 0;
+        if (pooled) hw.postMessage({ type: 'attach', port: ch.port2, fail: fail, lie: lie, unread: unread }, [ch.port2]);
+        else self.post(hw, { type: 'helper', port: ch.port2, fail: fail, lie: lie, unread: unread }, [ch.port2]);
         list.push(rec);
         ports.push(ch.port1);
       } catch (e) { break; }
@@ -715,7 +715,7 @@ var Engine = {
   },
   // runs one chdman command (or sibling format writer); returns {promise, cancel}
   run: function (o) {
-    var self = this, worker = null, helpers = [], finished = false, saving = false, rejectFn;
+    var self = this, worker = null, helpers = [], hashers = [], finished = false, saving = false, rejectFn;
     var sink = o.outMode === 'stream' ? makeSink(o.outDir, {
       agreed: o.agreed,
       // a write into the folder failed, or the user kept a file: stop now (not after the whole conversion)
@@ -757,14 +757,14 @@ var Engine = {
         if (hard) { w.onmessage = null; w.onerror = null; w.terminate(); }
         else self.returnCoord(w, memBytes, aborted);
       }
-      var hs = helpers; helpers = [];
+      var hs = helpers.concat(hashers); helpers = []; hashers = [];
       if (hs.length) self.releaseHelpers(hs, !!hard);
     }
     var promise = new Promise(function (resolve, reject) {
       rejectFn = reject;
       try { worker = self.borrowCoord(); }
       catch (e) { reject(new Error('Could not start a background worker (' + e.message + '). If you opened this file directly, try another browser.')); return; }
-      var ports = [];
+      var ports = [], hashPort = null;
       // a helper that can't start (WebAssembly out of memory, on iPhones especially) would leave the job
       // worker waiting for its results forever: stop the job instead
       function helperFailed(message) {
@@ -777,6 +777,12 @@ var Engine = {
         var borrowed = self.borrowHelpers(o.helpers, o.debugFail, helperFailed);
         helpers = borrowed.helpers;
         ports = borrowed.ports;
+        // one more hashes the image, when the job worker would otherwise hold the helpers up
+        if (wantsHashWorker(o, helpers.length)) {
+          var extra = self.borrowHelpers(1, DEBUG.failHelpers === 'hash' && !o.plain ? 'all' : null, helperFailed);
+          hashers = extra.helpers;
+          hashPort = extra.ports[0] || null;
+        }
       }
       worker.onmessage = function (e) {
         var m = e.data;
@@ -821,16 +827,17 @@ var Engine = {
         document.addEventListener('visibilitychange', visibility);
         var bytes = (o.inputs || []).reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0);
         var outputBudget = o.outputBudget || (o.slots ? bytes : 0);
-        var headroom = memoryLimit() - memoryReserve(helpers.length, bytes, o.outMode);
+        var headroom = memoryLimit() - memoryReserve(helpers.length + hashers.length, bytes, o.outMode);
         if (bytes + outputBudget + self.pooledBytes() > headroom) self.reapPools();
         self.post(worker, Object.assign({
           hidden: document.hidden, binaryProgress: !!o.onBinProgress, stageBudget: Math.max(0, headroom - self.pooledBytes()), outputBudget: outputBudget,
           maxActive: pressureLimit(helpers.length),
           type: o.workerType || 'run', jobId: o.jobId, dirPath: o.dirPath, args: o.args, inputs: o.inputs || [],
-          writable: o.writable || [], slots: o.slots || 0, outMode: o.outMode || 'mem', ports: ports,
+          writable: o.writable || [], slots: o.slots || 0, outMode: o.outMode || 'mem', ports: ports, hashPort: hashPort,
+          noPlan: !!o.plain || DEBUG.sourcePlan === false,
           ckpt: o.ckpt || null, resume: !!o.resume,
           debugStage: DEBUG.stage, debugSinkMax: DEBUG.sinkMax, debugStorage: DEBUG.failStorage
-        }, o.extraMsg || {}), ports);
+        }, o.extraMsg || {}), hashPort ? ports.concat(hashPort) : ports);
       } catch (e) {
         cleanup(true);
         if (sink) sink.abort();
@@ -860,6 +867,14 @@ var Engine = {
     };
   }
 };
+
+// The SHA-1 of a whole image can't be split over helpers. With a few of them it takes the job worker about as
+// long as everything else it does, so it gets a worker of its own (16 MB, which a phone is better without).
+function wantsHashWorker(o, helpers) {
+  if (!helpers || o.plain || !/^(create|copy|verify)/.test((o.args || [])[0] || '')) return false;
+  if (DEBUG.hashWorker != null) return !!DEBUG.hashWorker;
+  return helpers >= 3 && cores >= 4 && !isMobile;
+}
 
 /* ============================================================
    automatic thread count
@@ -5103,7 +5118,9 @@ async function runJobNow(job) {
     ckpt: ckptOpt, resume: !!resumeInfo,
     outputBudget: memoryNeed(Object.assign({}, spec, { outMode: 'mem' })),
     // tests: 'one' or 'all' helpers fail on the first run, 'always' (all) on every run
-    debugFail: DEBUG.failHelpers === 'always' ? 'all' : job.engineRetried ? null : DEBUG.failHelpers,
+    debugFail: DEBUG.failHelpers === 'hash' ? null : DEBUG.failHelpers === 'always' ? 'all' : job.engineRetried ? null : DEBUG.failHelpers,
+    // a second try after an engine failure does everything the plain way, in as few places as it can
+    plain: !!job.engineRetried,
     onLine: function (s, t) {
       var rm = job.kind === 'chd' && job.action === 'verify' && /^Redump:\s+(\d+)\s+([0-9a-fA-F]{8})\s+(.+)$/.exec(t);
       if (rm) { verifyRedump.push({ size: +rm[1], crc: rm[2].toUpperCase(), name: rm[3].trim() }); return; }

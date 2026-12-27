@@ -6,7 +6,7 @@ Emscripten glue by its header comment), and main.js, which receives the page's m
 """
 import os
 
-PARTS = ['core', 'stores', 'fs', 'output', 'scheduler', 'helper', 'job', 'identify', 'archives', 'convert', 'main']
+PARTS = ['core', 'plan', 'stores', 'fs', 'output', 'scheduler', 'helper', 'job', 'identify', 'archives', 'convert', 'main']
 
 
 def worker_source(app):

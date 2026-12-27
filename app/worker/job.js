@@ -437,7 +437,7 @@ async function runJob(msg) {
     return;
   }
 
-  if (msg.ports && msg.ports.length) setupParallel(M, msg.ports);
+  if (msg.ports && msg.ports.length) setupParallel(M, msg.ports, msg.hashPort || null, !!msg.noPlan);
   var ckpt = await setupCheckpoint(M, backing, allStores, msg);
   activeBacking = backing;
 
