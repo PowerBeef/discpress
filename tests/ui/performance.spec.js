@@ -73,10 +73,17 @@ test('automatic calibration considers the total size of the ready batch', async 
       e.target.files = transfer.files;
     }, true);
   });
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m.type === 'run') window.tune = m.tune;
+      return post.call(this, m, ...rest);
+    };
+  });
   await app.add(['agent.iso']);
   await expect(app.jobs()).toHaveCount(6);
   await page.click('#startAll');
-  await expect(app.jobs().first().locator('.ptext')).toContainText('Measuring this device');
+  await expect.poll(() => page.evaluate(() => window.tune && window.tune.counts.length)).toBeGreaterThan(1);
   await expect(page.locator('.job[data-state=queued]')).toHaveCount(5);
 });
 

@@ -88,6 +88,30 @@ function decompressBatch(hs, m, workAt) {
   return [{ type: 'dresult', id: m.id, gen: m.gen, ms: performance.now() - workAt, meta: meta, ok: ok, out: out }, [meta.buffer, ok.buffer, out]];
 }
 
+// A fixed piece of work for the tuner (makeTuner): how many bytes per ms this helper compresses while the
+// others work too. Half of it is like text and half noise, like a typical disc
+function timeProbe(hs, codecs) {
+  var M = hs.M, hb = hs.hb, n = Math.max(1, Math.floor(65536 / hb)), at, ms, done = 0, i, rnd = 0x9e3779b9;
+  if (!hs.probe || hs.probe.length !== n * hb) {
+    hs.probe = new Uint8Array(n * hb);
+    for (i = 0; i < n * hb; i++) {
+      rnd ^= rnd << 13; rnd ^= rnd >>> 17; rnd ^= rnd << 5;
+      hs.probe[i] = i % 4096 < 2048 ? 97 + ((rnd >>> 0) % 12) : rnd & 255;
+    }
+  }
+  var inbuf = M._wasm_helper_inbuf_batch(n);
+  if (!inbuf || !M._wasm_helper_outbuf_batch(n)) throw new Error('helper batch allocation failed');
+  M.HEAPU32.fill(codecs, hs.codecsPtr >>> 2, (hs.codecsPtr >>> 2) + n);
+  at = performance.now();
+  do { // (long enough for a clock that counts whole milliseconds)
+    M.HEAPU8.set(hs.probe, inbuf);
+    M._wasm_helper_compress_batch(n, hs.codecsPtr, hs.metaPtr, 2);
+    done += n * hb;
+    ms = performance.now() - at;
+  } while (ms < 10);
+  return done / ms;
+}
+
 function attachHelper(msg) {
   var hs = helperState;
   if (!hs) return;
@@ -170,7 +194,8 @@ function attachHelper(msg) {
         return;
       }
       if (m.type === 'batch') {
-        var n = m.items.length, hb = hs.hb, codecs = m.codecs, data;
+        var n = m.items.length, hb = hs.hb, codecs = m.codecs, data, idle = workAt - (hs.freeAt || workAt);
+        var speed = m.probe ? timeProbe(hs, codecs[0]) : 0;
         if (m.first == null) data = new Uint8Array(m.data, 0, n * hb);
         else {
           // hunks from m.first on, for this helper to read
@@ -190,7 +215,8 @@ function attachHelper(msg) {
         if (hs.lie) m.items[0] += 64; // a test (DEBUG.failHelpers 'lie'): an answer for another hunk
         var xfer = [m.items.buffer, meta.buffer, out.buffer];
         if (m.data && m.data.byteLength > 0) xfer.push(m.data);
-        port.postMessage({ type: 'result', id: m.id, ms: performance.now() - workAt, heap: M.HEAPU8.byteLength, items: m.items, meta: meta, out: out, recyc: m.data }, xfer);
+        hs.freeAt = performance.now();
+        port.postMessage({ type: 'result', id: m.id, ms: hs.freeAt - workAt, idle: idle, speed: speed, heap: M.HEAPU8.byteLength, items: m.items, meta: meta, out: out, recyc: m.data }, xfer);
         return;
       }
       if (m.type === 'ciso-batch') {

@@ -94,19 +94,87 @@ function makeHasher(M, port, progress, fail) {
   return self;
 }
 
-function setupParallel(M, ports, hashPort, noPlan) {
+// The first conversion on a device finds its thread count while it runs. Some batches also time a fixed piece
+// of work (timeProbe), so what the disc holds doesn't matter, only how much of the CPU the other threads leave.
+// A count's rate is that speed times the helpers at work, less the time they wait for batches. From the count
+// that the page guessed, it tries more threads and then fewer, until that stops paying (8%), and the run keeps
+// the best. A count that looks better is believed once the one before it was measured again: the browser may
+// still have been optimizing the code the first time.
+// tune: { counts, start, cores }. done(threads, steps): steps [[count, MB/s], ...], null if it gave up
+function makeTuner(tune, done) {
+  var counts = tune.counts, first = counts.indexOf(tune.start), up = true, misses = 0, rates = {}, samples = [], since = 0;
+  var best = first, trial = -1; // places in counts. Without a trial, the best is what is being measured
+  var self = { limit: tune.start, epoch: 1, sample: sample, stop: stop };
+  function level(i) { self.limit = counts[i]; self.epoch++; samples = []; }
+  function stop() { self.epoch = 0; done(counts[best], null); }
+  function finish() {
+    self.epoch = 0;
+    done(counts[best], Object.keys(rates).map(function (n) { return [+n, +rates[n].toFixed(2)]; }));
+  }
+  function pays() {
+    var now = rates[counts[trial]], before = rates[counts[best]];
+    return up ? now > before * 1.08 : before <= now * 1.08;
+  }
+  function sample(speed, ms, idle) {
+    if (!samples.length) since = performance.now();
+    samples.push([speed, ms, idle]);
+    if (samples.length < Math.max(6, 2 * self.limit) || performance.now() - since < 400) return;
+    var n = self.limit, busy = 0, wait = 0, slow = 0, again = rates[n];
+    samples.forEach(function (s) { slow += 1 / s[0]; busy += s[1]; wait += s[2]; });
+    rates[n] = n * samples.length / slow * busy / (busy + wait) * 1000 / 1048576;
+    if (trial >= 0) {
+      if (n === counts[trial]) {
+        if (pays()) { level(best); return; } // is it really better? the one before it, again
+        misses++;
+      } else {
+        rates[n] = (rates[n] + again) / 2;
+        if (pays()) { best = trial; misses = 0; } else misses++;
+      }
+    }
+    var last = trial < 0 ? first : trial;
+    // one count that doesn't pay ends it; going up to the reported core count, two do, as one may be noise
+    if (up && last + 1 < counts.length && misses < (counts[last] > tune.cores ? 1 : 2)) { level(trial = last + 1); return; }
+    if (up) { up = false; misses = 0; last = first; if (best !== first) { finish(); return; } }
+    if (misses || !last) finish(); else level(trial = last - 1);
+  }
+  return self;
+}
+
+function setupParallel(M, ports, hashPort, noPlan, tune) {
   // sent/dsent: the batches a helper has and hasn't answered yet, kept until it does. A helper that fails
   // (a WebAssembly trap: some Safari versions' optimizing compiler miscompiles now and then) is dropped,
   // and the others do its batches: compression is deterministic, so the CHD is the same
   var helpers = ports.map(function (port, i) { return { port: port, inflight: 0, id: i, dead: false, sent: {}, dsent: {}, checks: {} }; });
   function liveHelpers() { return helpers.filter(function (h) { return !h.dead; }); }
-  var hunkbytes = 0, batchSize = 1, scratch = 0, parComps = [], bufPool = [], open = null, pending = [], fifo = [], watch = watchHelpers(helpers, helperDown);
+  // batchSize: hunks in a batch at most; fit: how many suit a number of helpers
+  var hunkbytes = 0, batchSize = 1, fit = null, scratch = 0, parComps = [], bufPool = [], open = null, pending = [], fifo = [], watch = watchHelpers(helpers, helperDown);
   var sleeper = null, seq = 0, failed = null, closed = false, maxActive = helpers.length;
   // plan: the helpers read the source themselves. hasher: raw batches, in order, make the image's SHA-1:
   // done early, they wait in raw. states: that SHA-1 before some hunks, for checkpoints and the end
   var runs = [], plan = null, hasher = null, raw = new Map(), nextRaw = 0, states = new Map(), wantState = 0, image = null, unreadable = false, checks = null;
-  M.setThrottle = function (n) { maxActive = Math.max(1, Math.min(helpers.length, n | 0)); };
+  M.setThrottle = function (n) {
+    maxActive = Math.max(1, Math.min(helpers.length, n | 0));
+    if (tuner && maxActive < tuner.limit) tuner.stop();
+  };
+  var tuner = null, tuned = helpers.length, firstBatch = 0, spares = false;
   if (activeLimit) M.setThrottle(activeLimit);
+  if (tune && maxActive === helpers.length) tuner = makeTuner(tune, function (threads, steps) {
+    tuner = null;
+    tuned = threads;
+    spares = true;
+    metrics.tuned = steps ? threads : 0;
+    postMessage({ type: 'tuned', threads: threads, steps: steps });
+  });
+  else if (tune) { tuned = tune.start; spares = true; }
+  function helperCount() { return tuner ? tuner.limit : Math.min(maxActive, tuned); }
+  // helpers that the tuner tried and the run doesn't need: they go once they have nothing left to do
+  function dropSpares() {
+    var extra = liveHelpers().slice(tuned);
+    if (extra.some(function (h) { return h.inflight; })) return;
+    spares = false;
+    extra.forEach(function (h) { h.dead = true; });
+    if (extra.length) postMessage({ type: 'spare', helpers: extra.map(function (h) { return h.id; }) });
+  }
   var mc = new MessageChannel(), wakeFn = null;
   mc.port1.onmessage = function () { var w = wakeFn; wakeFn = null; if (w) w(); };
   function wake(w) { wakeFn = w; mc.port2.postMessage(0); }
@@ -132,12 +200,20 @@ function setupParallel(M, ports, hashPort, noPlan) {
   }
   function dispatch() {
     flushOpen();
+    var limit = helperCount(), probe = 0;
+    if (tuner) {
+      // a count is measured once its helpers have warmed up, and those beyond it have finished
+      var live = liveHelpers();
+      if (jobHidden) tuner.stop();
+      else if (performance.now() - firstBatch > 500 && live.every(function (h, i) { return i < limit ? metrics.batches[h.id] : !h.inflight; })) probe = tuner.epoch;
+    }
+    if (spares) dropSpares();
     for (var round = 0; round < 2; round++) {
       var activeSeen = 0;
       for (var i = 0; i < helpers.length && pending.length; i++) {
         var h = helpers[i];
         if (h.dead) continue;
-        if (activeSeen++ >= maxActive) break;
+        if (activeSeen++ >= limit) break;
         if (h.inflight > round) continue;
         // hashing lags: its batches hold memory that the engine doesn't count
         if (hasher && pending[0].first - hasher.hashed > Math.max(512, (32 << 20) / hunkbytes)) return;
@@ -145,11 +221,13 @@ function setupParallel(M, ports, hashPort, noPlan) {
         h.inflight++;
         h.sent[id] = b;
         watch.sent(h, id);
+        b.probe = probe;
+        if (!firstBatch) firstBatch = performance.now();
         var items = b.items.slice(0, b.n), codecs = b.codecs.slice(0, b.n), flags = (plan ? 1 : 0) | (plan && b.replayed ? 2 : 0);
         if (plan && !b.ptrs) {
           // the helper reads these hunks: it gets a buffer to put them in, if there is one to spare
           var spare = bufPool.length ? bufPool.pop().buffer : null;
-          h.port.postMessage({ type: 'batch', id: id, items: items, codecs: codecs, flags: flags, first: b.first, size: batchSize * hunkbytes, data: spare }, [items.buffer, codecs.buffer].concat(spare ? [spare] : []));
+          h.port.postMessage({ type: 'batch', id: id, items: items, codecs: codecs, flags: flags, first: b.first, size: batchSize * hunkbytes, data: spare, probe: !!probe }, [items.buffer, codecs.buffer].concat(spare ? [spare] : []));
           continue;
         }
         // Zero-copy ping-pong transfer: b.buf is transferred directly and recycled on reply;
@@ -161,7 +239,7 @@ function setupParallel(M, ports, hashPort, noPlan) {
         }
         b.buf = null;
         var ab = sendBuf.buffer;
-        h.port.postMessage({ type: 'batch', id: id, items: items, codecs: codecs, flags: flags, data: ab }, [items.buffer, codecs.buffer, ab]);
+        h.port.postMessage({ type: 'batch', id: id, items: items, codecs: codecs, flags: flags, data: ab, probe: !!probe }, [items.buffer, codecs.buffer, ab]);
       }
     }
   }
@@ -193,6 +271,7 @@ function setupParallel(M, ports, hashPort, noPlan) {
     var left = liveHelpers().length;
     // (compressing, nothing can take new hunks now: the run stops, and the page runs the job again;
     // an extract or verify decompresses by itself instead)
+    if (tuner) tuner.stop();
     // One replay per compression batch. A second loss takes the bounded
     // restart path even when idle helpers have yet to receive any work.
     if (M.parActive && (!left || lost.some(function (b) { return b.replayed; }))) failed = message;
@@ -288,6 +367,9 @@ function setupParallel(M, ports, hashPort, noPlan) {
       metrics.returnedBytes += out.length;
       metrics.helperHeap[h.id] = Math.max(metrics.helperHeap[h.id] || 0, m.heap || 0);
       for (var i = 0; i < sentB.n; i++) if (meta[i * 8] === 0xffffffff) metrics.storedBytes += hunkbytes;
+      // (a helper that was idle at another count didn't wait at this one)
+      if (tuner && sentB.probe && sentB.probe === tuner.epoch && m.speed > 0) tuner.sample(m.speed, m.ms, h.epoch === sentB.probe ? m.idle : 0);
+      h.epoch = sentB.probe;
       dispatch();
       maybeWake();
     }
@@ -322,7 +404,8 @@ function setupParallel(M, ports, hashPort, noPlan) {
     // (1 MiB, because a small read of a file costs about as much as a big one; a quarter of that with --ultra
     // and high zstd levels, whose batches would come close to the watchdog's deadline on a slow device)
     var slow = (flags & 2) !== 0 || ((flags >>> 8) >= 19 && comps.some(function (c) { return c === 0x63647a73 || c === 0x7a737464; }));
-    batchSize = Math.max(1, Math.min(slow ? 64 : 256, Math.floor((slow ? 256 : 1024) * 1024 / hb), Math.floor(halfHunks / (2 * live.length))));
+    fit = function (n) { return Math.max(1, Math.min(slow ? 64 : 256, Math.floor((slow ? 256 : 1024) * 1024 / hb), Math.floor(halfHunks / (2 * n)))); };
+    batchSize = fit(tune ? tune.counts[0] : live.length);
     if (scratch) { M._free(scratch); scratch = 0; }
     scratch = M._malloc(batchSize * (36 + hb));
     if (!scratch) return false;
@@ -432,7 +515,7 @@ function setupParallel(M, ports, hashPort, noPlan) {
     open.codecs[open.n] = codecs;
     open.items[open.n++] = item;
     // (a batch ends where a checkpoint may need the SHA-1)
-    if (open.n === batchSize || (hasher && (hunk + 1) % 256 === 0)) flushOpen();
+    if (open.n >= (tune ? fit(helperCount()) : batchSize) || (hasher && (hunk + 1) % 256 === 0)) flushOpen();
   };
   // chdman paused after a compression step: resolves when it can go on (its next hunk is in)
   M.parWait = function () {

@@ -127,7 +127,7 @@ On an iPhone 17 Pro running iOS 27.3, Discpress chose four threads and balanced 
 | First run, including the speed test | 4.29 s | 2.17 s |
 | After relaunch, reusing the measurement | 2.34 s | 2.13 s |
 
-The second run saved time by reusing the thread count. These are single observations in an iOS web view, excluding verification and download. [See the device checks and the separate comparison of Balanced and Universal](docs/performance/psp-optimization.md#automatic-compression-on-iphone).
+These runs are from version 2.3, which measured before it converted. Discpress now measures during the first conversion. These are single observations in an iOS web view, excluding verification and download. [See the device checks and the separate comparison of Balanced and Universal](docs/performance/psp-optimization.md#automatic-compression-on-iphone).
 
 ## Target profiles
 
@@ -292,11 +292,11 @@ Storage availability depends on the browser, device and privacy settings. A down
 <details>
 <summary><b>When does Auto run a speed test?</b></summary>
 
-On mobile, keep the page visible while Discpress measures speed before the first compression for a given workload. On desktop, jobs can skip the test when the total input size is known and at most **128 MiB**. **Start all** counts eligible games together. A manual thread count, a valid saved measurement or a one-thread Auto limit skips the test.
+During the first long conversion, while it is already converting. For a few seconds Discpress tries more and fewer threads, then keeps the best count for the rest and for later conversions. Keep the page visible meanwhile, or it measures the next time. On desktop, jobs of at most **128 MiB** skip the test. **Start all** counts eligible games together. A manual thread count, a valid saved measurement or a one-thread Auto limit skips the test.
 
 For PSP CHDs with 2,048-byte hunks, Discpress saves separate measurements for **Universal (MAME default)**, **Nearly as small, faster** and **Faster to create**. A measurement expires after 45 days or when the reported CPU count, RAM, browser identifier or SIMD support changes. In Settings, choose **Measure now** to run a test or **Measure again** to refresh a saved result.
 
-The [iPhone measurements](#automatic-compression-on-iphone) show how much time the first speed test can add. The saved measurement applies to the same workload, so switching PSP presets can trigger a new test.
+The saved measurement applies to the same workload, so switching PSP presets can trigger a new test.
 
 When a browser reports high CPU load, Discpress can temporarily reduce active compression work without changing the saved thread count.
 

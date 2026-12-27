@@ -711,6 +711,7 @@ var Engine = {
   // runs one chdman command (or sibling format writer); returns {promise, cancel}
   run: function (o) {
     var self = this, worker = null, helpers = [], hashers = [], finished = false, saving = false, rejectFn;
+    var active = 0; // helpers compressing: fewer than there are once the run found its thread count (o.tune)
     var sink = o.outMode === 'stream' ? makeSink(o.outDir, {
       agreed: o.agreed,
       // a write into the folder failed, or the user kept a file: stop now (not after the whole conversion)
@@ -772,6 +773,7 @@ var Engine = {
         var borrowed = self.borrowHelpers(o.helpers, o.debugFail, helperFailed);
         helpers = borrowed.helpers;
         ports = borrowed.ports;
+        active = helpers.length;
         // one more hashes the image, when the job worker would otherwise hold the helpers up
         if (wantsHashWorker(o, helpers.length)) {
           var extra = self.borrowHelpers(1, DEBUG.failHelpers === 'hash' && !o.plain ? 'all' : null, helperFailed);
@@ -779,14 +781,17 @@ var Engine = {
           hashPort = extra.ports[0] || null;
         }
       }
+      function stopHelper(i) {
+        var h = helpers[i];
+        if (h) { h.dead = true; h.w.onmessage = h.w.onerror = null; h.w.terminate(); }
+      }
       worker.onmessage = function (e) {
         var m = e.data;
         if (finished) return;
         if (m.type.charAt(0) === 's' && m.type.charAt(1) === '-') { if (sink) sink.handle(m, worker); }
-        else if (m.type === 'quarantine') {
-          var bad = helpers[m.index];
-          if (bad) { bad.dead = true; bad.w.onmessage = bad.w.onerror = null; bad.w.terminate(); }
-        }
+        else if (m.type === 'quarantine') stopHelper(m.index);
+        else if (m.type === 'spare') m.helpers.forEach(stopHelper);
+        else if (m.type === 'tuned') { active = m.threads; o.onTuned && o.onTuned(m); }
         else if (m.type === 'stage-request') feedStage(m);
         else if (m.type === 'stage-ack') { var a = ackWait; ackWait = null; if (a) a(); }
         else if (m.type === 'line') o.onLine && o.onLine(m.stream, m.text);
@@ -829,7 +834,8 @@ var Engine = {
           maxActive: pressureLimit(helpers.length),
           type: o.workerType || 'run', jobId: o.jobId, dirPath: o.dirPath, args: o.args, inputs: o.inputs || [],
           writable: o.writable || [], slots: o.slots || 0, outMode: o.outMode || 'mem', ports: ports, hashPort: hashPort,
-          noPlan: !!o.plain || DEBUG.sourcePlan === false,
+          noPlan: !!o.plain || DEBUG.sourcePlan === false, 
+          tune: o.tune && helpers.length >= o.tune.start ? Object.assign({}, o.tune, { counts: o.tune.counts.filter(function (n) { return n <= helpers.length; }) }) : null,
           ckpt: o.ckpt || null, resume: !!o.resume,
           debugStage: DEBUG.stage, debugSinkMax: DEBUG.sinkMax, debugStorage: DEBUG.failStorage
         }, o.extraMsg || {}), hashPort ? ports.concat(hashPort) : ports);
@@ -846,7 +852,7 @@ var Engine = {
       },
       applyPressure: function () {
         if (worker && !finished && helpers.length) {
-          try { worker.postMessage({ type: 'throttle', max: pressureLimit(helpers.length) }); } catch (e) { /* ignore */ }
+          try { worker.postMessage({ type: 'throttle', max: pressureLimit(active) }); } catch (e) { /* ignore */ }
         }
       },
       cancel: function () {
@@ -873,10 +879,12 @@ function wantsHashWorker(o, helpers) {
 
 /* ============================================================
    automatic thread count
-   Once per device and browser, helper workers compress the same synthetic data at
-   1, 2, 3… threads until an extra thread stops adding speed. Measuring beats guessing
-   from the device: browsers may under-report cores, fast and efficient cores differ,
-   and nothing depends on recognizing the device, so old devices simply settle low.
+   Once per device and browser, in the first seconds of a long enough conversion, the job
+   worker tries more and fewer helpers until an extra one stops adding speed (makeTuner in
+   app/worker/scheduler.js). The Measure button does it with synthetic data, at 1, 2, 3…
+   threads. Measuring beats guessing from the device: browsers may under-report cores, fast
+   and efficient cores differ, and nothing depends on recognizing the device, so old devices
+   simply settle low.
    ============================================================ */
 function isPsp(job) {
   return job.disc === 'dvd' && job.ident && job.ident.sys === 'psp';
@@ -886,6 +894,7 @@ function tuningClass(job) {
   var p = job.opts.preset;
   return p === 'fast' || p === 'plan' || p === 'default' ? 'psp-' + p : 'general';
 }
+var COUNTS = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16];
 var Tuning = {
   workload: 'general', cache: Object.create(null),
   select: function (key) {
@@ -895,6 +904,7 @@ var Tuning = {
     updateChips();
   },
   result: null, running: null,
+  hint: 0, // where to start: the count of a measurement that couldn't go higher then
   cap: device.cap,
   key: function () { return [device.processors, navigator.userAgent, device.ram, simdSupported ? 1 : 0].join('|'); },
   load: function () {
@@ -907,21 +917,47 @@ var Tuning = {
         t.date <= Date.now() && Date.now() - t.date < 45 * 86400000 && t.key === this.key() && t.threads === (t.threads | 0) && t.threads >= 1 && t.threads <= this.cap &&
         typeof t.rate === 'number' && isFinite(t.rate) && typeof t.date === 'number' && isFinite(t.date) &&
         t.rate > 0 && Array.isArray(t.steps) && t.steps.length > 0 && t.steps.length <= 10 &&
-        t.steps.every(function (s) { return Array.isArray(s) && Number.isInteger(s[0]) && s[0] > 0 && s[0] <= 16 && Number.isFinite(s[1]) && s[1] > 0; }) &&
-        !(t.cap < this.cap && t.threads >= t.cap) ? t : null;
-    } catch (e) { this.result = null; }
+        t.steps.every(function (s) { return Array.isArray(s) && Number.isInteger(s[0]) && s[0] > 0 && s[0] <= 16 && Number.isFinite(s[1]) && s[1] > 0; }) ? t : null;
+      this.hint = this.result && t.cap < this.cap && t.threads >= t.cap ? t.threads : 0;
+      if (this.hint) this.result = null;
+    } catch (e) { this.result = null; this.hint = 0; }
+  },
+  // what a conversion tries while it runs, or null if it needn't: from the count it would use anyway, up to
+  // half as many threads more (each takes memory), and any fewer
+  plan: function (bytes) {
+    if (!needsCalibration(bytes) || document.hidden) return null;
+    var start = threadCount(), top = Math.min(this.cap, Math.max(4, Math.ceil(start * 1.5)));
+    var counts = COUNTS.filter(function (n) { return n <= top; });
+    if (counts.indexOf(start) < 0) counts = counts.concat(start).sort(function (a, b) { return a - b; });
+    return { counts: counts, start: start, cores: cores };
+  },
+  // checksums wait while a run measures (call what this returns once it has, or has ended)
+  during: function () {
+    var self = this, end, live = new Promise(function (resolve) { end = resolve; });
+    pauseChecksums();
+    self.running = live;
+    return function () { if (self.running === live) self.running = null; end(); };
+  },
+  // m: the job worker's 'tuned' message. factor: how much faster its settings are than chdman's defaults
+  adopt: function (m, factor) {
+    if (!m.steps || document.hidden) return;
+    var steps = m.steps.map(function (s) { return [s[0], Math.max(0.01, +(s[1] / factor).toFixed(2))]; });
+    this.keep({ version: 3, workload: this.workload, key: this.key(), threads: m.threads, steps: steps, cores: cores, cap: m.cap, date: Date.now(),
+      rate: steps.find(function (s) { return s[0] === m.threads; })[1] });
+    updateChips();
+  },
+  keep: function (t) {
+    this.cache[t.workload] = this.result = t;
+    try {
+      localStorage.setItem('chdman-web-tuning', JSON.stringify(t));
+      localStorage.setItem('chdman-web-tuning-' + t.workload, JSON.stringify(t));
+    } catch (e) { /* reuse in memory */ }
   },
   measure: function (onStep) {
     var self = this;
     if (!this.running) {
       this.running = this._measure(onStep).then(function (t) {
-        if (!t.skewed) {
-          self.cache[t.workload] = self.result = t;
-          try {
-            localStorage.setItem('chdman-web-tuning', JSON.stringify(t));
-            localStorage.setItem('chdman-web-tuning-' + t.workload, JSON.stringify(t));
-          } catch (e) { /* reuse in memory */ }
-        }
+        if (!t.skewed) self.keep(t);
         self.running = null;
         updateChips();
         return t;
@@ -985,7 +1021,7 @@ var Tuning = {
       h.port.postMessage({ type: 'batch', id: seq, items: new Uint32Array(BATCH), codecs: mask, data: d.buffer }, [d.buffer]);
     }
     try {
-      var counts = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16].filter(function (n) { return n <= Tuning.cap; });
+      var counts = COUNTS.filter(function (n) { return n <= Tuning.cap; });
       for (var ci = 0; ci < counts.length; ci++) {
         var n = counts[ci];
         while (pool.length < n) pool.push(spawn());
@@ -1054,7 +1090,7 @@ function restHelpers() {
 // compression threads to use now
 function threadCount() {
   if (settings.threads !== 'auto') return settings.threads;
-  return Tuning.result ? Math.min(Tuning.result.threads, Tuning.cap) : Math.min(maxThreads, isMobile ? 4 : 8, Tuning.cap);
+  return Math.min(Tuning.result ? Tuning.result.threads : Math.max(Tuning.hint, Math.min(maxThreads, isMobile ? 4 : 8)), Tuning.cap);
 }
 // helper workers for verify and extract, which decompress the hunks chdman is about to read. The job
 // worker waits for them more than half the time on two cores, so it isn't given a core of its own.
@@ -1071,12 +1107,6 @@ function queuedImageBytes(job) {
   return queue.reduce(function (sum, j) {
     return j.kind === 'create' && j.disc !== 'ld' && j.opts.preset !== 'none' ? sum + jobImageBytes(j) : sum;
   }, jobImageBytes(job));
-}
-async function ensureTuned(report) {
-  if (settings.threads !== 'auto' || Tuning.result) return;
-  try {
-    await Tuning.measure(report);
-  } catch (e) { /* fall back to the default guess */ }
 }
 
 /* ============================================================
@@ -4874,18 +4904,8 @@ async function runJobNow(job) {
     if (await stopped(Tuning.running.catch(function () {}))) return;
     if (job.state !== 'running') return;
   }
-  var tuneStart = performance.now();
   phases.workload = job.kind === 'create' ? tuningClass(job) : 'general';
   Tuning.select(phases.workload);
-  // Measure once for substantial compression workloads.
-  if (!job.engineRetried && job.kind === 'create' && job.opts.preset !== 'none' && job.disc !== 'ld' && settings.threads === 'auto' && !Tuning.result && needsCalibration(queuedImageBytes(job))) {
-    setProgress(job, null, 'Measuring this device\u2019s speed\u2026');
-    if (await stopped(ensureTuned(function (n, rate) {
-      if (!job.aborted) setProgress(job, null, 'Measuring this device\u2019s speed\u2026', [plural(n, 'thread') + ': ' + rate.toFixed(1) + ' MB/s']);
-    }))) return;
-    if (job.state !== 'running') return;
-  }
-  phases.tuningMs = performance.now() - tuneStart;
   if (job.subScan && await stopped(job.subScan)) return;
   var runRootDir = outDir, runSegs = settings.storage === 'folder' && runRootDir ? jobOutSegs(job) : [];
   var runDir = runRootDir;
@@ -4897,6 +4917,10 @@ async function runJobNow(job) {
   job.runBase = runBase;
   var spec = buildJob(job);
   if (job.engineRetried && spec.helpers > 0) spec.helpers = spec.helpers > 2 ? Math.floor(spec.helpers / 2) : 0;
+  // a long conversion on a device that wasn't measured yet finds its thread count as it goes
+  var tune = !job.engineRetried && /^create/.test(spec.args[0] || '') && job.opts.preset !== 'none' && job.disc !== 'ld' ? Tuning.plan(queuedImageBytes(job)) : null;
+  var tuneOver = null;
+  if (tune) spec.helpers = tune.counts[tune.counts.length - 1];
   var agreed = approval && approval.root === runRootDir && approval.path === runSegs.join('/') ? approval.names.slice() : [];
   if (settings.storage === 'folder' && runDir && (spec.rename || spec.outMode === 'stream')) {
     var names = folderNames(job, spec, runBase);
@@ -5099,7 +5123,14 @@ async function runJobNow(job) {
   document.addEventListener('visibilitychange', onRunVis);
   job.xisoMeta = null;
   var verifyRedump = [];
+  if (tune) tuneOver = Tuning.during();
   job.run = Engine.run({
+    tune: tune,
+    onTuned: function (m) {
+      phases.tuningMs = performance.now() - t0;
+      Tuning.adopt(Object.assign({ cap: spec.helpers }, m), phases.workload === 'general' ? presetSpeed(job) : 1);
+      tuneOver();
+    },
     workerType: customWorker || 'run', extraMsg: extraMsg,
     jobId: storeId, dirPath: runDirPath, args: spec.args, inputs: spec.inputs, writable: spec.writable,
     slots: spec.slots, helpers: spec.helpers, outMode: spec.outMode, outDir: runDir, agreed: agreed,
@@ -5169,7 +5200,7 @@ async function runJobNow(job) {
     phases.storage = job.storage;
     phases.helpers = spec.helpers;
     phases.cap = Tuning.cap;
-    phases.selection = settings.threads !== 'auto' ? 'manual' : Tuning.result ? 'measured' : 'provisional';
+    phases.selection = settings.threads !== 'auto' ? 'manual' : Tuning.result ? 'measured' : 'provisional'; // (measured: maybe by this run)
     phases.helperReplay = !!job.helperStopped;
     lastConversion = phases;
     if (res.error) appendLog(job, res.error);
@@ -5253,6 +5284,7 @@ async function runJobNow(job) {
       if (!engineFailure(job.errorText)) Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined);
     }
   } finally {
+    if (tuneOver) tuneOver();
     clearInterval(monitor);
     job.runBase = '';
     document.removeEventListener('visibilitychange', onRunVis);
@@ -6253,16 +6285,18 @@ function estimateJobOut(job) {
   if (job.kind === 'chd' && job.action === 'repair' && job.files[0]) return job.files[0].file.size;
   return 0;
 }
+// how much faster a job's compression is than chdman's defaults, roughly
+function presetSpeed(job) {
+  var p = job.opts.preset || 'default';
+  return job.kind === 'chd' ? 3.0 : p === 'none' ? 6.0 : (p === 'fast' || p === 'zstd' || p === 'mister') ? 2.2 : p === 'plan' ? 1.5 : 1.0;
+}
 function estimateJobSec(job) {
   var sz = job.kind === 'create' ? jobImageBytes(job) : (job.info && job.info.logical) || 0;
   if (!sz) return 0;
   var sample = Tuning.result;
   if (!sample || sample.workload !== tuningClass(job) || sample.threads !== threadCount()) return 0;
   if (sample.workload !== 'general') return sz / (1048576 * sample.rate);
-  var baseRate = sample.rate;
-  var p = job.opts.preset || 'default';
-  var mult = job.kind === 'chd' ? 3.0 : p === 'none' ? 6.0 : (p === 'fast' || p === 'zstd' || p === 'mister') ? 2.2 : p === 'plan' ? 1.5 : 1.0;
-  return sz / (1048576 * baseRate * mult);
+  return sz / (1048576 * sample.rate * presetSpeed(job));
 }
 function formatEstimate(bytes, seconds) {
   return '~' + fmtBytes(bytes) + ' CHD' + (seconds >= 5 ? ' · ~' + fmtDur(seconds) : '');
@@ -6634,7 +6668,7 @@ async function cliRun() {
   $('#cliCancel').hidden = false;
   cli.canceled = false;
   var cliAborted = new Promise(function (resolve) { cli.abortResolve = resolve; });
-  var cjob = { id: 'cli' + uid(), state: 'done', outputs: [], el: null }, stalled = false, storageRefused = false;
+  var cjob = { id: 'cli' + uid(), state: 'done', outputs: [], el: null }, stalled = false, storageRefused = false, cliTuneOver = null;
   cli.last = cjob;
   acquireWake();
   try {
@@ -6645,14 +6679,19 @@ async function cliRun() {
     if (ci < 0) ci = args.indexOf('--compression');
     var comp = ci >= 0 ? args[ci + 1] : '';
     if (!Tuning.running) Tuning.select('general');
-    if (Tuning.running || (isCreate && comp !== 'none' && needsCalibration(inputs.reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0)))) {
+    if (Tuning.running) {
       ptext.textContent = 'Measuring this device\u2019s speed\u2026';
-      await Promise.race([(Tuning.running ? Tuning.running.catch(function () {}) : ensureTuned()), cliAborted]);
+      await Promise.race([Tuning.running.catch(function () {}), cliAborted]);
       if (cli.canceled) { var ce1 = new Error('Canceled'); ce1.canceled = true; throw ce1; }
       ptext.textContent = 'Running\u2026';
     }
     var nt = threadCount();
+    // (rates of codecs of the user's own say nothing about the presets')
+    var cliTune = /^create(cd|dvd|hd|raw)$/.test(cmd0) && !comp ? Tuning.plan(inputs.reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0)) : null;
+    if (cliTune) { nt = cliTune.counts[cliTune.counts.length - 1]; cliTuneOver = Tuning.during(); }
     cli.run = Engine.run({
+      tune: cliTune,
+      onTuned: function (m) { Tuning.adopt(Object.assign({ cap: nt }, m), 1); cliTuneOver(); },
       jobId: cjob.id, dirPath: Store.claim(cjob.id), args: args, inputs: inputs, writable: writable,
       slots: /^(info|listtemplates)$/.test(cmd0) || (cmd0 === 'verify' && !writable.length) ? 0 : cmd0 === 'extractcd' ? 101 : 3,
       outMode: cliMode, outDir: cliMode === 'stream' ? runDir : null,
@@ -6696,6 +6735,7 @@ async function cliRun() {
     prog.hidden = true;
   } finally {
     if (!cjob.outputs.some(function (o) { return o.kind !== 'disk'; })) { Store.removeJob(cjob.id); if (cli.last === cjob) cli.last = null; }
+    if (cliTuneOver) cliTuneOver();
     cli.run = null;
     cli.abortResolve = null;
     if (!current) releaseWake();

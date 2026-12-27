@@ -1,5 +1,5 @@
-// The automatic thread count: a one-off speed test per device decides how many
-// compression threads to use, instead of guessing from the device.
+// The automatic thread count: measured once per device, in the first seconds of a long
+// conversion (or with the Measure button), instead of guessing from the device.
 import { test, expect, fixture } from '../support/app.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,7 +20,8 @@ test('short desktop conversions skip calibration without caching a guess', async
   expectBalanced(out.path, 'createdvd', 'agent.iso');
 });
 
-test('a touch device measures once and reuses the result', async ({ app, page }) => {
+test('a conversion finds the thread count while it runs, and the next one uses it', async ({ app, page }) => {
+  // (a touch device, which measures however short the conversion is)
   await page.addInitScript(() => {
     const match = window.matchMedia.bind(window);
     window.matchMedia = query => query === '(pointer: coarse)' ? { matches: true } : match(query);
@@ -29,20 +30,42 @@ test('a touch device measures once and reuses the result', async ({ app, page })
   await expect(page.locator('#chipThreads')).toHaveText(/^Auto · /);
   expect(await tuning(page)).toBeNull();
 
-  await app.add(fixture('ps2-dvd').add);
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    window.runs = [];
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m.type === 'run' && /^create/.test(m.args[0])) {
+        const run = { helpers: m.ports.length, tune: m.tune, events: [] };
+        window.runs.push(run);
+        this.addEventListener('message', ({ data }) => {
+          if (data.type === 'tuned') run.tuned = data;
+          if (data.type === 'prog-bin' && data.hunksDone && !run.tuned) run.early = true;
+          if (data.type === 'spare') run.spare = data.helpers;
+        });
+      }
+      return post.call(this, m, ...rest);
+    };
+  });
+  const iso = fs.readFileSync(path.join(FIXTURES, 'agent.iso')), long = test.info().outputPath('long.iso');
+  fs.writeFileSync(long, Buffer.concat([iso, iso, iso, iso])); // (100 MB, so that it is still at it when the count is known)
+  await app.add([path.relative(FIXTURES, long)]);
   const card = app.jobs().first();
   await app.settled(card);
-  await card.locator('.job-foot button.primary').click();
-  await expect(card.locator('.prog .ptext')).toContainText('Measuring this device', { timeout: 30_000 });
-  await app.waitState(card, 'done', 120_000);
+  await app.run(card);
 
+  const [run] = await page.evaluate(() => window.runs);
+  expect(run.early, 'hunks are converted before the count is known').toBe(true);
+  expect(run.helpers).toBe(Math.max(...run.tune.counts));
+  expect(run.spare || []).toHaveLength(run.helpers - run.tuned.threads);
   const t = await tuning(page);
+  expect(t.threads).toBe(run.tuned.threads);
+  expect(t.cap).toBe(run.helpers);
   expect(t.threads).toBeGreaterThanOrEqual(1);
   expect(t.steps.length).toBeGreaterThanOrEqual(2);
   test.info().annotations.push({ type: 'speed test', description: t.steps.map(([n, r]) => `${n}: ${r} MB/s`).join(', ') + ` -> ${t.threads}` });
   await expect(page.locator('#chipThreads')).toHaveText(`Auto · ${t.threads} thread${t.threads > 1 ? 's' : ''}`);
   const [out] = await app.downloads(card);
-  expectBalanced(out.path, 'createdvd', 'agent.iso');
+  expectBalanced(out.path, 'createdvd', path.relative(FIXTURES, long));
 
   // a second conversion reuses the stored result
   await app.add(fixture('homebrew-iso').add);
@@ -51,6 +74,34 @@ test('a touch device measures once and reuses the result', async ({ app, page })
   await second.locator('.job-foot button.primary').click();
   await app.waitState(second, 'done');
   expect((await tuning(page)).date).toBe(t.date);
+  const next = (await page.evaluate(() => window.runs))[1];
+  expect([next.tune, next.helpers]).toEqual([null, t.threads > 1 ? t.threads : 0]);
+});
+
+test('a helper that stops, or a page in the background, ends the measurement and not the conversion', async ({ app, page }) => {
+  await page.addInitScript(() => {
+    const match = window.matchMedia.bind(window);
+    window.matchMedia = query => query === '(pointer: coarse)' ? { matches: true } : match(query);
+  });
+  for (const debug of [{ failHelpers: 'one' }, {}]) {
+    await app.open({ tuned: false, debug });
+    if (!debug.failHelpers) await page.evaluate(() => {
+      let hidden = false;
+      Object.defineProperty(document, 'hidden', { get: () => hidden });
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (m, ...rest) {
+        if (m.type === 'run') setTimeout(() => { hidden = true; document.dispatchEvent(new Event('visibilitychange')); }, 300);
+        return post.call(this, m, ...rest);
+      };
+    });
+    await app.add(fixture('ps2-dvd').add);
+    const card = app.jobs().first();
+    await app.settled(card);
+    await app.run(card);
+    expect(await tuning(page)).toBeNull();
+    const [out] = await app.downloads(card);
+    expectBalanced(out.path, 'createdvd', 'agent.iso');
+  }
 });
 
 test('the speed test is not limited by the number of cores the browser reports', async ({ app, page }) => {
