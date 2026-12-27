@@ -32,7 +32,7 @@
 
 **Discpress packs a disc image and its audio tracks into one compressed CHD file.** You can also extract and verify CHDs or prepare CSO, ZSO and Xbox XISO files. Your games stay on your device. Discpress is free and [open source](LICENSE).
 
-**[New in v2.3.1](https://github.com/PowerBeef/discpress/releases/tag/v2.3.1)** · Discpress now stops when an audio track or disc image is damaged or incomplete, instead of making a CHD with parts missing. Versions 2.0.0 to 2.3.0 could make a wrong CHD from some discs. [See which ones to convert again](https://github.com/PowerBeef/discpress/releases/tag/v2.3.1).
+**[New in v2.3.1](https://github.com/PowerBeef/discpress/releases/tag/v2.3.1)** · Discpress now checks your source files more closely. It stops when it finds a damaged audio track, and warns you when an ISO looks incomplete. Versions 2.0.0 to 2.3.0 could make a wrong CHD from some discs. [See which ones to convert again](https://github.com/PowerBeef/discpress/releases/tag/v2.3.1).
 
 > **Upgrading from a version before 2.3.0?** Discpress can now pick compression for each disc, but it keeps your saved target. Choose **Settings → Target environment → Automatic** once to enable per-disc selection. Open **Options → Compression** to override a single disc.
 
