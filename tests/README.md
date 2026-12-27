@@ -181,6 +181,8 @@ The benchmark explicitly uses the Universal target so `--presets default` always
 
 Two thirds of `bench-dvd-mixed` is video and archives that are already compressed, as on many games, and `bench-audio` is an audio CD. Use them next to `bench-dvd` and `bench-cd`: skipping hopeless codec trials only shows on the first, and the job worker's own share is largest on the second.
 
+Each row also says where the time went. **Job worker ms/MiB** is what the worker that reads, orders and writes spent per MiB of disc image, waits left out. **Helpers busy** is the share of the run the helpers spent on hunks. In a create it should stay above 90% on discs of a few hundred MB. Lower means they wait for the job worker or are held back. **First hunk** is the time from Start to the first finished hunk. Compare these ratios between machines rather than seconds. They are wall clock times, so with more workers than free cores they include waiting for a core.
+
 Reports go to `tests/.cache/bench/`. JSON includes worker arguments, helper count, storage path, fallback and quota, progress milestones, worker timing, checkpoint and transfer counters, plus selection-to-ready and export timings. RSS is sampled across the browser process tree. Read it separately from WebAssembly heap sizes. Use a quiet machine and interleave candidate and baseline trials.
 
 The Huffman check compiles a temporary differential driver against both the upstream checkout in `third_party/mame` and the fork. To inspect native codec attempts, capacity rejections, winners, exceptions and sampled time in nanoseconds, build with a separate object directory. The default build excludes this instrumentation.

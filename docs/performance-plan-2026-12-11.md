@@ -305,4 +305,6 @@ The interaction study used separate local Playwright probes against the test ser
 
 For implementation, keep each change bisectable. Reassemble and check the committed artifact for each app change. Engine changes require the pinned Emscripten 6.0.10 build, fork diff, licensing and sanitizer checks. Run the normal verification suite and extra browsers before publication. Compare paired results at each step and revert a policy independently if it regresses a device class.
 
+**Note added for 2.3.2.** Until 2.3.1 the page ran a single helper for five seconds at a time whenever Chromium reported "critical" CPU pressure, which a conversion causes by itself. The Chromium figures above were measured with that rule active, so runs longer than a few seconds may read too slow. Measure them again before comparing with newer versions.
+
 **Remaining validation.** Standalone Safari and Home Screen behavior, physical iPad and Android hardware, sustained heat, multi-GiB storage pressure, external and cloud-backed writes, screen readers and production deployment remain outside these local tests. The engine experiments are conditional on sustained profiling.

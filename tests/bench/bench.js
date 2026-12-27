@@ -21,7 +21,7 @@
 //     --label NAME                    name for this run (saved as .cache/bench/<time>-<label>.json)
 //     --compare FILE|latest           show the change against an earlier run
 //     --cd-mb 300 --dvd-mb 1024       size of the generated benchmark images
-import { compatibleBaseline, latestRun, sameExtraction } from './checks.js';
+import { compatibleBaseline, latestRun, logicalBytes, roleCosts, sameExtraction } from './checks.js';
 import { createRequire } from 'node:module';
 import { chromium, webkit, devices } from '@playwright/test';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -342,6 +342,10 @@ try {
               }
             }
             const last = runs[runs.length - 1];
+            // (each run's own costs are kept too; the row shows the median run's)
+            const imageBytes = logicalBytes(chdInput || last.outs[0].path);
+            for (const x of runs) x.run.costs = roleCosts(x.run, imageBytes);
+            const typical = [...runs].sort((a, b) => a.seconds - b.seconds)[runs.length >> 1].run.costs;
             const secs = median(runs.map(x => x.seconds));
             const outBytes = last.outs.reduce((s, o) => s + o.size, 0);
             if (op === 'extract') extractBytes = outBytes;
@@ -351,7 +355,7 @@ try {
               outputMB: +(outBytes / 1048576).toFixed(1), ratio: op === 'create' ? +(outBytes / inBytes).toFixed(4) : null,
               mbps: +((op === 'verify' ? fs.statSync(chdInput).size : op === 'create' ? inBytes : outBytes) / 1048576 / secs).toFixed(1),
               peakRssMB: Math.round(Math.max(...runs.map(x => x.peakRss)) / 1048576) || null,
-              verified,
+              costs: typical, verified,
             });
           }
         }
@@ -413,13 +417,14 @@ const prev = new Map((previous?.results || []).map(r => [keyOf(r), r]));
 const nativeOf = r => results.find(n => n.simd === 'native' && n.fixture === r.fixture && n.op === r.op && n.preset === r.preset && (r.op !== 'create' || n.threads === r.threads));
 const rows = results.map(r => {
   const n = r.simd !== 'native' ? nativeOf(r) : null, p = prev.get(keyOf(r));
-  return `| ${r.fixture} | ${r.op} | ${r.preset} | ${r.simd === 'native' ? 'native' : r.simd ? 'SIMD' : 'baseline'} | ${r.threads} | ${r.seconds.toFixed(2)} | ${r.mbps} | ${r.ratio != null ? (100 * r.ratio).toFixed(1) + '%' : ''} | ${r.peakRssMB ?? ''} | ${n ? (r.seconds / n.seconds).toFixed(2) + '×' : ''} | ${p ? ((r.seconds / p.seconds - 1) * 100).toFixed(1) + '%' : ''} | ${r.verified == null ? '' : r.verified ? '✓' : '✗'} |`;
+  return `| ${r.fixture} | ${r.op} | ${r.preset} | ${r.simd === 'native' ? 'native' : r.simd ? 'SIMD' : 'baseline'} | ${r.threads} | ${r.seconds.toFixed(2)} | ${r.mbps} | ${r.ratio != null ? (100 * r.ratio).toFixed(1) + '%' : ''} | ${r.peakRssMB ?? ''} | ${r.costs?.jobMsPerMiB ?? ''} | ${r.costs?.helpersBusy != null ? Math.round(100 * r.costs.helpersBusy) + '%' : ''} | ${r.costs?.firstHunkMs != null ? (r.costs.firstHunkMs / 1000).toFixed(1) : ''} | ${n ? (r.seconds / n.seconds).toFixed(2) + '×' : ''} | ${p ? ((r.seconds / p.seconds - 1) * 100).toFixed(1) + '%' : ''} | ${r.verified == null ? '' : r.verified ? '✓' : '✗'} |`;
 });
 const md = [`# Discpress benchmark: ${cfg.label}`, '',
   `${meta.date} · ${cores} × ${meta.cpuModel} · page \`${meta.page}\` (${meta.pageSha1}) · native chdman ${meta.native || 'not used'}` + (previous ? ` · compared with "${previous.meta.label}" (${previous.meta.date})` : ''), '',
-  '| fixture | op | preset | build | threads | seconds (median) | MiB/s | size | peak RSS MiB | vs native | vs previous | same as native |',
-  '|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|:-:|', ...rows, '',
+  '| fixture | op | preset | build | threads | seconds (median) | MiB/s | size | peak RSS MiB | job worker ms/MiB | helpers busy | first hunk (s) | vs native | vs previous | same as native |',
+  '|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:-:|', ...rows, '',
   'MiB/s uses input for create and verify, output for extract. "vs native" is app time ÷ native time (lower is better).',
+  'Job worker: its own work per MiB of disc image, waits left out. Helpers busy: the share of the run they spent on hunks. First hunk: from Start to the first hunk done (create).',
   '"same as native": output byte-identical to native chdman (create) or complete extracted files with CD cue line endings normalized (extract), or both raw checksum checks passed (verify).'].join('\n');
 const base = path.join(outDir, `${stamp}-${cfg.label}`);
 fs.writeFileSync(base + '.json', JSON.stringify({ meta, results }, null, 1));

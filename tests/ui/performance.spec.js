@@ -321,3 +321,26 @@ test('CSO rejects a malformed batch and limits reordering on retry', async ({ ap
   expect(await page.evaluate(() => window.ahead)).toBeLessThanOrEqual(4);
   await expect(card.locator('pre.logtext')).toContainText('invalid block result');
 });
+
+// what bench/bench.js reports as each worker's cost, and what shows a helper that is held back
+test('a finished job reports the time each worker spent, and its helpers share the work', async ({ app, page }) => {
+  await app.open({ settings: { target: 'universal', threads: 2 } });
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m.type === 'run') this.addEventListener('message', ({ data }) => { if (data.type === 'done') window.metrics = data.metrics; });
+      return post.call(this, m, ...rest);
+    };
+  });
+  await app.add(['agent.iso']);
+  const card = app.jobs().first();
+  await app.settled(card);
+  await app.run(card);
+  const m = await page.evaluate(() => window.metrics);
+  expect(m.jobMs).toBeGreaterThan(0);
+  expect(m.jobMs).toBeLessThan(m.engineMs);
+  expect(m.helperMs).toHaveLength(2);
+  // ratios, not seconds: they hold on a slow or busy machine too
+  expect(Math.min(...m.helperMs) / Math.max(...m.helperMs)).toBeGreaterThan(0.3);
+  expect(Math.max(...m.helperMs)).toBeLessThanOrEqual(m.engineMs + 5);
+});

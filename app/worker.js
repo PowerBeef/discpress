@@ -1552,7 +1552,12 @@ function setupParallel(M, ports) {
   helpers.forEach(function (h) {
     h.port.onmessageerror = function () { if (!closed) helperDown(h, 'unreadable reply'); };
     h.port.onmessage = function (e) {
-      var m = e.data;
+      var at = performance.now();
+      answer(e.data);
+      metrics.replyMs += performance.now() - at;
+    };
+    function worked(ms) { if (ms > 0) metrics.helperMs[h.id] += ms; }
+    function answer(m) {
       // chdman ended (done, or failed): its work items and CHD handles are gone, so nothing more is written to them
       if (closed) return;
       if (!m) { helperDown(h, 'invalid reply'); return; }
@@ -1576,6 +1581,7 @@ function setupParallel(M, ports) {
         watch.answered(h, m.id);
         delete h.dsent[m.id];
         h.inflight--;
+        worked(m.ms);
         rdResult(m);
         rdDispatch();
         rdWake();
@@ -1613,12 +1619,13 @@ function setupParallel(M, ports) {
       M.HEAPU8.set(out, payload);
       M._wasm_par_complete_batch(scratch, metaPtr, payload, sentB.n);
       sentB.done = true;
+      worked(m.ms);
       metrics.returnedBytes += out.length;
       metrics.helperHeap[h.id] = Math.max(metrics.helperHeap[h.id] || 0, m.heap || 0);
       for (var i = 0; i < sentB.n; i++) if (meta[i * 8] === 0xffffffff) metrics.storedBytes += hunkbytes;
       dispatch();
       maybeWake();
-    };
+    }
   });
 
   // flags: bit 0 = libdeflate, bit 1 = ultra, bits 8..15 = zstd level
@@ -1809,6 +1816,7 @@ function attachHelper(msg) {
         port.postMessage({ type: 'initialized', role: 'dinit', gen: m.gen });
         return;
       }
+      var workAt = performance.now();
       if ((m.type === 'dbatch' || m.type === 'batch') && hs.fail) throw new Error('Out of bounds memory access (a test: DEBUG.failHelpers)');
       if (m.type === 'dbatch') {
         var dmeta = m.meta, ddata = new Uint8Array(m.data), dn = dmeta.length / 3;
@@ -1823,7 +1831,7 @@ function attachHelper(msg) {
             dout.set(M.HEAPU8.subarray(hs.doutbuf, hs.doutbuf + hs.dhb), di * hs.dhb);
           }
         }
-        port.postMessage({ type: 'dresult', id: m.id, gen: m.gen, meta: dmeta, ok: ok, out: dout }, [dmeta.buffer, ok.buffer, dout.buffer]);
+        port.postMessage({ type: 'dresult', id: m.id, gen: m.gen, ms: performance.now() - workAt, meta: dmeta, ok: ok, out: dout }, [dmeta.buffer, ok.buffer, dout.buffer]);
         return;
       }
       if (m.type === 'init') {
@@ -1850,7 +1858,7 @@ function attachHelper(msg) {
         if (hs.lie) m.items[0] += 64; // a test (DEBUG.failHelpers 'lie'): an answer for another hunk
         var xfer = [m.items.buffer, meta.buffer, out.buffer];
         if (m.data && m.data.byteLength > 0) xfer.push(m.data);
-        port.postMessage({ type: 'result', id: m.id, heap: M.HEAPU8.byteLength, items: m.items, meta: meta, out: out, recyc: m.data }, xfer);
+        port.postMessage({ type: 'result', id: m.id, ms: performance.now() - workAt, heap: M.HEAPU8.byteLength, items: m.items, meta: meta, out: out, recyc: m.data }, xfer);
         return;
       }
       if (m.type === 'ciso-batch') {
@@ -2172,9 +2180,11 @@ async function runChdman(M, args) {
     code = M._chdman_begin(args.length + 1, argv);
     lastSeq = emitBinProgress(M, lastSeq, code !== -1);
     while (code === -1) {
+      var waitAt = performance.now();
       if (sinkFull()) await sinkDrained();
       if (M.rdBusy && M.rdBusy()) await M.rdWait();
       else if (M.parWait) await M.parWait();
+      metrics.waitMs += performance.now() - waitAt;
       code = M._chdman_resume();
       lastSeq = emitBinProgress(M, lastSeq, code !== -1);
     }
@@ -2346,6 +2356,10 @@ async function runJob(msg) {
   try {
     code = await runChdman(M, msg.args);
     metrics.engineMs = performance.now() - started;
+    // the job worker's own work: all but its waits, in which it still handled the helpers' answers
+    metrics.jobMs = metrics.engineMs - metrics.waitMs + metrics.replyMs;
+    metrics.helperMs = metrics.helperMs.map(Math.round);
+    delete metrics.waitMs; delete metrics.replyMs;
     M._fflush(0);
   } catch (e) {
     out.flush(); err.flush();
@@ -3317,6 +3331,7 @@ self.onmessage = function (e) {
   jobHidden = !!msg.hidden;
   activeLimit = msg.maxActive || 0;
   metrics = { binary: !!msg.binaryProgress, batches: (msg.ports || []).map(function () { return 0; }), oldestMs: 0,
+    helperMs: (msg.ports || []).map(function () { return 0; }), waitMs: 0, replyMs: 0,
     helperHeap: [], returnedBytes: 0, storedBytes: 0, stageMs: 0, checkpointMs: 0, checkpoints: 0, peakAhead: 0, updates: 0 };
   var p = msg.type === 'helper' ? runHelper(msg)
     : msg.type === 'run' ? runJob(msg)
