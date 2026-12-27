@@ -52,7 +52,9 @@ function initScript(o) {
   if (o.noOpfs && navigator.storage) {
     Object.defineProperty(navigator.storage, 'getDirectory', { value: undefined });
   }
-  if (o.cores) Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => o.cores });
+  // the page caps the thread setting at the core count, so a test that asks for 4 threads gets a machine with 4
+  const cores = o.cores || (o.settings && o.settings.threads > navigator.hardwareConcurrency ? o.settings.threads : 0);
+  if (cores) Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => cores });
 }
 
 export class App {
