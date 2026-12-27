@@ -371,9 +371,6 @@ function activeRepairs(job) {
   });
   return out;
 }
-function cueSectorSize(mode) {
-  return /\/2048$|^MODE1$/.test(mode) ? 2048 : /\/2324$/.test(mode) ? 2324 : /\/2336$/.test(mode) ? 2336 : 2352;
-}
 function splitHeadSegs(segs, bytes) {
   var head = [], tail = [], rem = bytes;
   for (var i = 0; i < segs.length; i++) {
@@ -481,10 +478,9 @@ function buildRepairedCueJob(job) {
         var fr = ti === 0 ? 0 : (0 in t.index ? t.index[0] : (t.index[1] || 0));
         return fr;
       });
+      var ranges = trackRanges(fg.tracks.map(function (t, ti) { return { mode: t.mode, at: starts[ti] }; }), fg.file.size);
       for (var ti = 0; ti < fg.tracks.length; ti++) {
-        var tk = fg.tracks[ti], ss0 = cueSectorSize(tk.mode);
-        var stB = starts[ti] * ss0;
-        var enB = ti + 1 < starts.length ? starts[ti + 1] * ss0 : fg.file.size;
+        var tk = fg.tracks[ti], stB = ranges[ti].start, enB = ranges[ti].end;
         tk.baseFr = starts[ti];
         tk.segs = enB > stB ? [{ ref: fg.file.ref, start: stB, len: enB - stB }] : [];
       }

@@ -5584,13 +5584,10 @@ function datItems(job) {
   if (job.src === 'cue' && job.descText && job.files.length === 1 && !job.files[0].ecm) {
     var m = discModel(job), f0 = job.files[0].file;
     if (m && m.tracks.length > 1) {
-      var trackSs = function (md) { return /2048/.test(md) ? 2048 : /2324/.test(md) ? 2324 : /2336/.test(md) ? 2336 : 2352; };
-      var starts = m.tracks.map(function (t, idx) {
-        var fr = idx === 0 ? 0 : (0 in t.index ? t.index[0] : (t.index[1] || 0));
-        return fr * trackSs(t.mode);
-      });
-      m.tracks.forEach(function (t, idx) {
-        var st = starts[idx], en = idx + 1 < starts.length ? starts[idx + 1] : f0.size;
+      trackRanges(m.tracks.map(function (t, idx) {
+        return { mode: t.mode, at: idx === 0 ? 0 : (0 in t.index ? t.index[0] : (t.index[1] || 0)) };
+      }), f0.size).forEach(function (r) {
+        var st = r.start, en = r.end;
         if (en > st) items.push({ file: f0, start: st, end: en, size: en - st, how: '' });
       });
     }

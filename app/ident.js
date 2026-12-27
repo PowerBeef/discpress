@@ -291,6 +291,24 @@ function clean(s) { return s.replace(/\0/g, ' ').replace(/\s+/g, ' ').trim(); }
 function u32le(b, o) { return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0; }
 function u32be(b, o) { return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0; }
 
+// a cue sheet's track mode's bytes per sector
+function cueSectorSize(mode) {
+  return /\/2048$|^MODE1$/.test(mode) ? 2048 : /\/2324$/.test(mode) ? 2324 : /\/2336$/.test(mode) ? 2336 : 2352;
+}
+// Where each track of one image file starts and ends, in bytes: [{start, end}]. tracks: {mode, at}, `at` the
+// frame the cue sheet starts the track at (its INDEX 00, or else 01). Cue sheets count frames, and the tracks
+// before one can have other sector sizes (2,048-byte data, then 2,352-byte audio), so each track starts where
+// the last one ends, never at its own frame times its own sector size. The first starts the file and the last
+// ends it, as in Redump's split files.
+function trackRanges(tracks, size) {
+  var at = 0;
+  return tracks.map(function (t, i) {
+    var start = at, next = tracks[i + 1], frames = next ? next.at - (i ? t.at : 0) : 0;
+    at = next ? start + frames * cueSectorSize(t.mode) : size;
+    return { start: start, end: at };
+  });
+}
+
 // reads 2048-byte user data sectors from a file region with 2048/2336/2352-byte sectors
 // (stride: bytes from one sector to the next, when subchannel data follows each)
 function fileReader(file, start, sectorSize, stride) {
@@ -1062,25 +1080,22 @@ function probePlan(job, images, nrg) {
     if (curTrack) attach(curTrack, curTrack.file);
     fileTracks.forEach(function (ft) {
       if (!ft.file) return;
-      var trackSs = function (m) { return /2048/.test(m) ? 2048 : /2324/.test(m) ? 2324 : /2336/.test(m) ? 2336 : 2352; };
+      var at = function (t, idx) { return idx === 0 ? 0 : t.index0 != null ? t.index0 : t.index; };
+      var ranges = trackRanges(ft.tracks.map(function (t, idx) { return { mode: t.mode, at: at(t, idx) }; }), ft.file.size);
       if (ft.tracks.length === 1) {
         hashes.push({ file: ft.file, track: ft.tracks[0].no });
       } else {
         // single-bin multi-track .cue/.ccd: slice each track's Redump [start, end) range (plus whole-file fallback)
-        var starts = ft.tracks.map(function (t, idx) {
-          var fr = idx === 0 ? 0 : (t.index0 != null ? t.index0 : t.index);
-          return fr * trackSs(t.mode);
-        });
         ft.tracks.forEach(function (t, idx) {
-          var st = starts[idx], en = idx + 1 < starts.length ? starts[idx + 1] : ft.file.size;
+          var st = ranges[idx].start, en = ranges[idx].end;
           if (en > st) hashes.push({ file: ft.file, start: st, end: en, size: en - st, track: t.no });
         });
         hashes.push({ file: ft.file, track: 0 });
       }
-      ft.tracks.forEach(function (t) {
+      ft.tracks.forEach(function (t, idx) {
         if (t.mode === 'AUDIO') return;
-        var ss = trackSs(t.mode);
-        readers.push(fileReader(ft.file, t.index * ss, ss));
+        var ss = cueSectorSize(t.mode);
+        readers.push(fileReader(ft.file, ranges[idx].start + (t.index - at(t, idx)) * ss, ss));
       });
     });
     // a disc of audio tracks only: a Jaguar CD's boot track is the first of its last session (Redump

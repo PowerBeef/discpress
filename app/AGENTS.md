@@ -90,6 +90,8 @@ Custom Emscripten filesystem (`makeFS`) backends (12 stores):
 
 ## Game Identification (`app/ident.js`)
 
+**Track offsets:** byte positions inside an image with several tracks come from `trackRanges` only (identification, DAT items and `buildRepairedCueJob`). Tracks can have different sector sizes, so a frame number times a track's own sector size is wrong.
+
 Runs on the main thread; reads boot headers via ISO 9660 from raw images or from CHDs via worker `reader` (`wasm_probe_*` in `wasm/wasm_helper.cpp`), and computes CRC-32 in a worker via wasm zlib `crc32` (with JS fallbacks).
 
 - **`detectTrack` detection order:** Sega headers (`saturn` + `satCart`, `dc`/`naomi`/`naomi2`/`triforce`/`chihiro` + WinCE, `segacd` + 32X) → 3DO → GameCube/Wii → FM Towns (`IPL4`), PC-98 (`IPL1`), X68000 (`X68SCSI1`), Bandai Pippin (`detectPippin`) → sectors 0–15 boot scan (PC Engine CD, PC-FX, backup 3DO OperaFS) → CD-i volume descriptor → ISO 9660 volume (PSP / UMD Video / UMD Audio, PS1/PS2 with `hasUdf` & DVD-9 layer break, Konami System 573 `ks573`, `PSX.EXE`-only PS1, PS3, Video CD, CD-i Bridge, Neo Geo CD, Playdia, ISO fallbacks for FM Towns / PC-98 / X68000, CDTV / CD32 / Amiga CD `DISK.INFO`, Xbox/Xbox 360, VM Labs Nuon before `VIDEO_TS`, video discs, else weak `pc`) → without ISO 9660, Xbox/Xbox 360 XDVDFS partition (`XDVDFS_AT`). Audio-only cues check Jaguar CD (`detectJaguar`, `plan.audio`).
