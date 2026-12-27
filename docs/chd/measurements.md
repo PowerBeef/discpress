@@ -337,7 +337,7 @@ Measured on 2026-11-22 in headless Chromium via Playwright (`tests/bench/bench.j
 - **Throughput:** Across all four 4-thread workloads, `v2.0.1` matches or beats both `v1.8.2` and `v1.9.0` (up to **9.6% faster** on `bench-dvd` `plan` 4T after refining `chdcodec.cpp`'s PCM probe to eliminate 43.3% non-audio DVD false positives, replacing ARM64-heavy `wasm_i8x16_bitmask` short-match loops with 64-bit `i64` XOR+`ctzll`, and aligning `worker.js` `halfHunks` batching with `chd.cpp`'s 256-hunk work-buffer rounding).
 - **Single-file size:** `dist/discpress.html` grew from 3,095,096 bytes (`v1.9.0`) to 3,337,926 bytes (`v2.0.1`, +243 KB / ~3.18 MiB), reflecting the vendored Public Domain LZMA SDK `.7z` decoder, `stb_vorbis`/`minimp3` audio decoders, `.mds`/`.cdi`/CD+G parsers, and CSO/ZSO/XISO writers shipped in 2.0.
 
-## 9. The engine overhaul, end to end (2.3.1 → December 2026)
+## 9. The engine overhaul, end to end (`v2.3.1` → `v2.4.0`)
 
 Measured on 2026-12-27 in headless Chromium on a two-core Linux host: a fresh profile per run, runs interleaved, means of 2 or 3 runs (one for "automatic threads"). From pressing the button to the card saying done. "Scheduling" is commit `9f5c1c9`, which keeps every helper working under CPU pressure and gives verify and extract one more. "Now" adds what followed: helpers that read the source and the CHD themselves, no wait before the first hunk, and the balanced preset's skipped LZMA.
 
