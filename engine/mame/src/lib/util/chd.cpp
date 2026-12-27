@@ -3400,6 +3400,21 @@ void chd_file_compressor::compress_begin()
 	m_write_hunk = 0;
 
 #ifdef __EMSCRIPTEN__
+	// Discpress: helper workers, and whether they can read the source
+	uint32_t const par_flags = (m_libdeflate ? 1u : 0u) | (m_ultra ? 2u : 0u) | (uint32_t(m_zstd_level) << 8);
+	s_wasm_par = compressed() ? wasm_par_enabled(hunk_bytes(), unit_bytes(), m_compression, par_flags) : 0;
+	m_wasm_plan = m_wasm_hash = false;
+	if (s_wasm_par)
+	{
+		std::vector<source_run> runs;
+		if (source_plan(runs))
+		{
+			for (source_run const &run : runs)
+				wasm_par_source_run(run.file.c_str(), double(run.dst), double(run.src), double(run.units), run.src_unit, run.dst_unit, run.swap ? 1 : 0);
+			m_wasm_plan = wasm_par_source_ready(double(logical_bytes())) != 0;
+		}
+	}
+
 	// Discpress: restore from OPFS checkpoint if one matches this job & parameters
 	if (m_ckpt_stride > 0u && !m_parent && compressed() && m_file)
 	{
@@ -3429,6 +3444,11 @@ void chd_file_compressor::compress_begin()
 					ok = true;
 				}
 			}
+			if (resumed < 0) // the source isn't what the checkpoint was made from: the page starts again
+			{
+				m_read_error = std::errc::operation_canceled;
+				m_has_read_error.store(true, std::memory_order_release);
+			}
 			if (!ok)
 			{
 				memset(m_rawmap.data(), 0xff, m_rawmap.size());
@@ -3436,18 +3456,8 @@ void chd_file_compressor::compress_begin()
 			}
 		}
 	}
-	uint32_t const par_flags = (m_libdeflate ? 1u : 0u) | (m_ultra ? 2u : 0u) | (uint32_t(m_zstd_level) << 8);
-	s_wasm_par = compressed() ? wasm_par_enabled(hunk_bytes(), unit_bytes(), m_compression, par_flags) : 0;
-	m_wasm_plan = m_wasm_hash = false;
 	if (s_wasm_par)
 	{
-		std::vector<source_run> runs;
-		if (source_plan(runs))
-		{
-			for (source_run const &run : runs)
-				wasm_par_source_run(run.file.c_str(), double(run.dst), double(run.src), double(run.units), run.src_unit, run.dst_unit, run.swap ? 1 : 0);
-			m_wasm_plan = wasm_par_source_ready(double(logical_bytes())) != 0;
-		}
 		uint8_t sha92[92];
 		put_sha1_state(sha92, m_compsha1.save_state());
 		m_wasm_hash = wasm_par_hash_begin(sha92, m_write_hunk, m_hunkcount, double(logical_bytes()), m_wasm_plan ? 1 : 0) != 0;
@@ -4304,6 +4314,32 @@ bool chd_file_compressor::wasm_ckpt_restore_chunk(uint32_t start_hunk, const uin
 		}
 	}
 	return true;
+}
+
+// the SHA-1s of hunks of the source, 20 bytes each: a resume compares those of the converted part
+bool chd_file_compressor::wasm_ckpt_hash_source(uint32_t first, uint32_t count, uint8_t *sha1s) noexcept
+{
+	try
+	{
+		std::vector<uint8_t> hunk(hunk_bytes());
+		for (uint32_t i = 0; i < count; i++)
+		{
+			if (read_data(hunk.data(), uint64_t(first + i) * hunk_bytes(), hunk_bytes()) != hunk_bytes())
+				return false;
+			util::sha1_t const sha1 = util::sha1_creator::simple(hunk.data(), hunk_bytes());
+			memcpy(sha1s + size_t(i) * 20, sha1.m_raw, 20);
+		}
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int wasm_ckpt_hash_source(chd_file_compressor *comp, uint32_t first, uint32_t count, uint8_t *sha1s)
+{
+	return comp && comp->wasm_ckpt_hash_source(first, count, sha1s) ? 1 : 0;
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int wasm_ckpt_restore_chunk(chd_file_compressor *comp, uint32_t start_hunk, const uint8_t *entries32, uint32_t count)

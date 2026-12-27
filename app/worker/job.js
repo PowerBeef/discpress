@@ -77,7 +77,39 @@ async function recordResult(msg) {
   finally { if (h) try { h.close(); } catch (e) { /* readback also checked by page */ } }
 }
 
-async function setupCheckpoint(M, backing, inStores, msg) {
+// The converted part of a source, checked against the checkpoint's SHA-1s in runs of hunks, by whoever
+// reads them. done(ok): all of it is as it was, or some of it isn't (or can't be read)
+function sourceCheck(M, comp, sums, hb, done) {
+  var self = { next: 0, count: sums.length / 20, left: sums.length / 20, failed: false, take: take, here: here, finish: finish }, said = 0;
+  // the next hunks to check, at most n
+  function take(n) {
+    n = Math.min(n, self.count - self.next);
+    var run = { first: self.next, n: n, sums: sums.slice(self.next * 20, (self.next + n) * 20) };
+    self.next += n;
+    return run;
+  }
+  function finish(run, ok) {
+    if (self.failed) return;
+    self.left -= run.n;
+    if (!ok) self.failed = true;
+    else if (performance.now() - said > 250) {
+      said = performance.now();
+      postMessage({ type: 'progress', stream: 2, text: 'Checking the converted part, ' + (100 * (1 - self.left / self.count)).toFixed(1) + '% complete... ' });
+    }
+    if (!ok || !self.left) done(ok);
+  }
+  // in the job worker, as chdman reads
+  function here(run) {
+    if (self.failed) return;
+    var at = wasmAlloc(M, run.n * 20);
+    var ok = M._wasm_ckpt_hash_source(comp, run.first, run.n, at) && run.sums.every(function (v, i) { return v === M.HEAPU8[at + i]; });
+    M._free(at);
+    finish(run, !!ok);
+  }
+  return self;
+}
+
+async function setupCheckpoint(M, backing, msg) {
   var dir = backing.dir, slot0 = backing.slots && backing.slots[0];
   if (backing.mode !== 'opfs' || !dir || !slot0 || !msg.ckpt || !msg.ckpt.enabled) return null;
   var logH = null, h0 = null, h1 = null;
@@ -134,30 +166,27 @@ async function setupCheckpoint(M, backing, inStores, msg) {
       if (!(cand.nextHunk > 0 && (cand.nextHunk % 256) === 0 && cand.nextHunk + 256 < hc)) return fail();
       if (!(cand.writeOffset >= metaEnd && cand.sha1 && cand.sha1.length === 184)) return fail();
       if (slot0.handle.getSize() < cand.writeOffset || logH.getSize() < cand.nextHunk * 32) return fail();
-      var tmp = 0, CHUNK = 2048;
+      // sums: the SHA-1 of every converted hunk (a repeat, type 5, has the one of the hunk it repeats)
+      var tmp = 0, CHUNK = 2048, sums = new Uint8Array(cand.nextHunk * 20);
       try {
         tmp = wasmAlloc(M, CHUNK * 32);
-        var buf = new Uint8Array(CHUNK * 32);
+        var buf = new Uint8Array(CHUNK * 32), entry = new DataView(buf.buffer);
         for (var doneH = 0; doneH < cand.nextHunk; doneH += CHUNK) {
           var cnt = Math.min(CHUNK, cand.nextHunk - doneH), bytes = cnt * 32;
           if (logH.read(buf.subarray(0, bytes), { at: doneH * 32 }) !== bytes) return fail();
           M.HEAPU8.set(buf.subarray(0, bytes), tmp);
           if (!M._wasm_ckpt_restore_chunk(comp, doneH, tmp, cnt)) return fail();
+          for (var e = 0; e < cnt; e++) {
+            var of = entry.getUint32(e * 32 + 6);
+            if (buf[e * 32] !== 5) sums.set(buf.subarray(e * 32 + 12, e * 32 + 32), (doneH + e) * 20);
+            else if (of < doneH + e) sums.copyWithin((doneH + e) * 20, of * 20, of * 20 + 20);
+          }
         }
       } catch (e) { return fail(); }
       finally { if (tmp) M._free(tmp); }
       try { logH.truncate(cand.nextHunk * 32); } catch (e) { return fail(); }
       st.preserveOnInit = false;
       seq = cand.seq || 0;
-      if (cand.ecm && cand.ecm.length) {
-        for (var ei = 0; ei < inStores.length; ei++) {
-          var es = inStores[ei].store;
-          if (!(es instanceof EcmStore)) continue;
-          for (var ej = 0; ej < cand.ecm.length; ej++) {
-            if (cand.ecm[ej].name === inStores[ei].name) es.restoreEdc(cand.ecm[ej]);
-          }
-        }
-      }
       var dv = new DataView(M.HEAPU8.buffer, outStatePtr, 112);
       dv.setUint32(0, cand.nextHunk >>> 0, true);
       dv.setUint32(4, cand.writeOffset >>> 0, true);
@@ -165,8 +194,16 @@ async function setupCheckpoint(M, backing, inStores, msg) {
       dv.setUint32(12, cand.totalOut >>> 0, true);
       dv.setUint32(16, Math.floor(cand.totalOut / 4294967296) >>> 0, true);
       hexToBytes(cand.sha1, M.HEAPU8, outStatePtr + 20);
-      postMessage({ type: 'resumed', nextHunk: cand.nextHunk, hunkCount: hc, pct: 100 * cand.nextHunk / hc });
-      return true;
+      // The source must still hold what was converted: then the finished CHD is the one that a conversion
+      // of it from the start would make. Helpers that read the source check it in parallel, before they
+      // get anything to compress (runChdman); without them, the job worker does it here
+      var check = sourceCheck(M, comp, sums, hb, function (ok) {
+        if (ok) postMessage({ type: 'resumed', nextHunk: cand.nextHunk, hunkCount: hc, pct: 100 * cand.nextHunk / hc });
+        else postMessage({ type: 'fatal', changed: true, message: 'The source has changed since the checkpoint.' });
+      });
+      if (M.parCheck && M.parCheck(check)) return 1;
+      while (check.next < check.count) check.here(check.take(256));
+      return check.failed ? -1 : 1;
     };
     function saveCheckpoint (nextHunk, hunkCount, writeOffset, totalOut, sha1Ptr, deltaPtr, deltaCount) {
       var st = slot0.store;
@@ -179,14 +216,6 @@ async function setupCheckpoint(M, backing, inStores, msg) {
         var deltaView = M.HEAPU8.subarray(deltaPtr, deltaPtr + deltaBytes);
         if (logH.write(deltaView, { at: deltaOff }) !== deltaBytes) return false;
         logH.flush();
-        var ecmSnap = [];
-        var byteLimit = nextHunk * runParams.hb;
-        for (var ei = 0; ei < inStores.length; ei++) {
-          if (inStores[ei].store instanceof EcmStore) {
-            var est = inStores[ei].store.edcAtOrBefore(byteLimit);
-            ecmSnap.push({ name: inStores[ei].name, at: est.at, edc: est.edc });
-          }
-        }
         var nextSeq = seq + 1;
         var obj = {
           v: 1,
@@ -202,7 +231,6 @@ async function setupCheckpoint(M, backing, inStores, msg) {
           writeOffset: writeOffset,
           totalOut: totalOut,
           sha1: bytesToHex(M.HEAPU8.subarray(sha1Ptr, sha1Ptr + 92)),
-          ecm: ecmSnap,
           ts: Date.now()
         };
         if (!writeCkptJson(metaH[nextSeq & 1], obj)) return false;
@@ -269,6 +297,7 @@ async function runChdman(M, args) {
   try {
     code = M._chdman_begin(args.length + 1, argv);
     lastSeq = emitBinProgress(M, lastSeq, code !== -1);
+    if (code === -1 && M.parChecked) await M.parChecked();
     while (code === -1) {
       var waitAt = performance.now();
       if (sinkFull()) await sinkDrained();
@@ -438,7 +467,7 @@ async function runJob(msg) {
   }
 
   if (msg.ports && msg.ports.length) setupParallel(M, msg.ports, msg.hashPort || null, !!msg.noPlan);
-  var ckpt = await setupCheckpoint(M, backing, allStores, msg);
+  var ckpt = await setupCheckpoint(M, backing, msg);
   activeBacking = backing;
 
   var started = performance.now(), code;

@@ -653,22 +653,7 @@ function EcmStore(base, label) {
   this.last = 0;
   this.edc = 0;      // of the image read in order so far, up to edcAt
   this.edcAt = 0;
-  this.edcHist = [{ at: 0, edc: 0 }];
 }
-EcmStore.prototype.edcAtOrBefore = function (limit) {
-  var best = { at: 0, edc: 0 };
-  for (var i = 0; i < this.edcHist.length; i++) {
-    if (this.edcHist[i].at <= limit && this.edcHist[i].at >= best.at) best = this.edcHist[i];
-  }
-  return best;
-};
-EcmStore.prototype.restoreEdc = function (st) {
-  if (st && typeof st.at === 'number' && st.at >= 0) {
-    this.edcAt = st.at;
-    this.edc = st.edc >>> 0;
-    this.edcHist = [{ at: this.edcAt, edc: this.edc }];
-  }
-};
 EcmStore.prototype.damaged = function (o, why) {
   if (!this.reported) {
     this.reported = true;
@@ -719,8 +704,6 @@ EcmStore.prototype.window = function (w) {
   if (cp.out[w] === this.edcAt) {
     this.edc = M._wasm_ecm_edc(this.edc, dst, outLen) >>> 0;
     this.edcAt += outLen;
-    this.edcHist.push({ at: this.edcAt, edc: this.edc });
-    if (this.edcHist.length > 16) this.edcHist.shift();
     if (this.edcAt === this.sizeV && this.edc !== this.edcWant) { this.bad = true; throw this.damaged(0, 'the image rebuilt from it doesn’t match the checksum it ends with.'); }
   }
   var data = M.HEAPU8.slice(dst, dst + outLen);

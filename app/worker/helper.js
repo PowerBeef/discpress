@@ -107,6 +107,20 @@ function attachHelper(msg) {
     if (bytes.length !== len) throw new Error('the file is shorter than it was');
     return bytes;
   }
+  // the source's hunks from m.first on, in m.data (which comes with the message when there is one to use again)
+  function readHunks(m, n) {
+    if (hs.unread) throw new Error('a test: DEBUG.failHelpers');
+    var whole = planStretch(hs.plan, m.first, n), data;
+    if (whole) {
+      data = readBlob(whole.blob, whole.at, whole.len);
+      m.data = data.buffer;
+      return data;
+    }
+    if (!m.data) m.data = new ArrayBuffer(m.size || n * hs.hb);
+    data = new Uint8Array(m.data, 0, n * hs.hb);
+    planHunks(hs.plan, m.first, n, data, readBlob);
+    return data;
+  }
   port.onmessage = function (e) {
     var m = e.data;
     try {
@@ -133,6 +147,22 @@ function attachHelper(msg) {
         return;
       }
       if (m.type === 'source') { hs.plan = m.plan; return; }
+      if (m.type === 'check') {
+        // are these hunks still what a checkpoint was made from? 1 = yes, 0 = no, -1 = can't read them
+        var same = -1, sums = 0, bytes = null;
+        try { bytes = readHunks(m, m.n); } catch (err) { /* the job worker reads them */ }
+        if (bytes) {
+          var room = M._wasm_helper_inbuf_batch(m.n);
+          if (!room) throw new Error('helper batch allocation failed');
+          M.HEAPU8.set(bytes, room);
+          sums = wasmAlloc(M, m.n * 20);
+          M._wasm_helper_sha1_batch(m.n, sums);
+          same = m.sums.every(function (v, i) { return v === M.HEAPU8[sums + i]; }) ? 1 : 0;
+          M._free(sums);
+        }
+        port.postMessage({ type: 'checked', id: m.id, ok: same });
+        return;
+      }
       if (m.type === 'hash-begin') { hashBegin(M, m); return; }
       if (m.type === 'hash') {
         var sum = hashAdd(M, m);
@@ -144,18 +174,8 @@ function attachHelper(msg) {
         if (m.first == null) data = new Uint8Array(m.data, 0, n * hb);
         else {
           // hunks from m.first on, for this helper to read
-          try {
-            if (hs.unread) throw new Error('a test: DEBUG.failHelpers');
-            var whole = planStretch(hs.plan, m.first, n);
-            if (whole) {
-              data = readBlob(whole.blob, whole.at, whole.len);
-              m.data = data.buffer;
-            } else {
-              if (!m.data) m.data = new ArrayBuffer(m.size);
-              data = new Uint8Array(m.data, 0, n * hb);
-              planHunks(hs.plan, m.first, n, data, readBlob);
-            }
-          } catch (err) { port.postMessage({ type: 'unread', id: m.id, message: errText(err) }); return; }
+          try { data = readHunks(m, n); }
+          catch (err) { port.postMessage({ type: 'unread', id: m.id, message: errText(err) }); return; }
         }
         var inbuf = M._wasm_helper_inbuf_batch(n);
         var outbuf = M._wasm_helper_outbuf_batch(n);

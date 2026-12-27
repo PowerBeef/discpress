@@ -348,20 +348,15 @@ function crc32Bytes(u8) {
   for (var i = 0; i < u8.length; i++) crc = CRC32_T[(crc ^ u8[i]) & 255] ^ (crc >>> 8);
   return (crc ^ 0xFFFFFFFF) >>> 0;
 }
-// Hash every byte in bounded chunks. Blob snapshots are immutable, so a matched
-// source can reuse its digest when starting the job. Never resume on a weak fallback.
+// Tells a source from another one of the same name and size, without reading all of it: a digest of its
+// first and last MiB, which is all of a cue sheet, and where images keep their headers and track lists. What
+// a checkpoint has converted is checked in full before it goes on, hunk by hunk (sourceCheck, app/worker/job.js).
 var sourceHashes = new WeakMap();
-async function sourceFingerprint(file, job, progress) {
+async function sourceFingerprint(file) {
   if (sourceHashes.has(file)) return sourceHashes.get(file);
-  var step = 8 * 1048576, leaves = new Uint8Array(32 * Math.ceil(file.size / step));
-  for (var pos = 0; pos < file.size; pos += step) {
-    if (job.aborted || jobs.indexOf(job) < 0) throw new Error('Source check canceled');
-    var chunk = await file.slice(pos, pos + step).arrayBuffer();
-    leaves.set(new Uint8Array(await crypto.subtle.digest('SHA-256', chunk)), pos / step * 32);
-    if (progress) progress(pos + chunk.byteLength);
-  }
-  var root = new Uint8Array(await crypto.subtle.digest('SHA-256', leaves));
-  var fp = 'v2:' + file.size + ':' + Array.from(root, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  var edge = 1048576, ends = file.size <= 2 * edge ? file : new Blob([file.slice(0, edge), file.slice(file.size - edge)]);
+  var root = new Uint8Array(await crypto.subtle.digest('SHA-256', await ends.arrayBuffer()));
+  var fp = 'v3:' + file.size + ':' + Array.from(root, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
   sourceHashes.set(file, fp);
   return fp;
 }
@@ -802,7 +797,7 @@ var Engine = {
         else if (m.type === 'scan') o.onScan && o.onScan(m.done / m.total);
         else if (m.type === 'notice') o.onNotice && o.onNotice(m);
         else if (m.type === 'storage') o.onStorage && o.onStorage(m.mode, m.reason);
-        else if (m.type === 'fatal') { cleanup(true); if (sink) sink.abort(); reject(new Error(m.message)); }
+        else if (m.type === 'fatal') { cleanup(true); if (sink) sink.abort(); reject(Object.assign(new Error(m.message), { changed: !!m.changed })); }
         else if (m.type === 'done') {
           cleanup(!!m.aborted, m.memBytes, !!m.aborted);
           if (!sink) { resolve(m); return; }
@@ -3337,7 +3332,7 @@ async function matchResumable(job) {
     var fpOk = true;
     for (var j = 0; j < realInputs.length; j++) {
       var fp;
-      try { fp = await sourceFingerprint(realInputs[j].blob, job); } catch (e) { return; }
+      try { fp = await sourceFingerprint(realInputs[j].blob); } catch (e) { return; }
       if (fp !== ck.inputs[j].fp) { fpOk = false; break; }
     }
     if (!fpOk) {
@@ -5043,19 +5038,10 @@ async function runJobNow(job) {
   var fingerprintAt = performance.now(), safeCheckpoint = null, suspect = false;
   var ckptOpt = null, inputsMeta = [], resumeInfo = job.resumeFrom;
   if (canCheckpoint(job, spec)) {
-    setProgress(job, null, 'Checking source files for recovery…');
     try {
-      var checked = 0, lastCheck = performance.now();
-      var totalCheck = spec.inputs.reduce(function (n, f) { return n + (f.blob ? f.blob.size : 0); }, 0);
-      var reportCheck = function (bytes) {
-        if (job.aborted || performance.now() - lastCheck < 150) return;
-        lastCheck = performance.now();
-        setProgress(job, null, 'Checking source files for recovery…', [fmtBytes(checked + bytes) + ' of ' + fmtBytes(totalCheck)]);
-      };
       for (var mi = 0; mi < spec.inputs.length; mi++) {
         var input = spec.inputs[mi];
-        if (input.blob) inputsMeta.push({ name: input.name, size: input.blob.size, fp: await sourceFingerprint(input.blob, job, reportCheck) });
-        if (input.blob) checked += input.blob.size;
+        if (input.blob) inputsMeta.push({ name: input.name, size: input.blob.size, fp: await sourceFingerprint(input.blob) });
       }
       ckptOpt = {
         enabled: true, stride: DEBUG.ckptStride || 0, short: lowBattery,
@@ -5065,21 +5051,23 @@ async function runJobNow(job) {
     if (job.aborted) { job.runBase = ''; Recovery.running(null); job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
   }
   phases.fingerprintMs = performance.now() - fingerprintAt;
-  if (resumeInfo && (!ckptOpt || resumeInfo.argsSig !== ckptOpt.meta.argsSig ||
-      JSON.stringify(resumeInfo.inputs) !== JSON.stringify(inputsMeta))) {
+  // the checkpoint stays listed, for the conversion that it belongs to
+  function dropCheckpoint() {
     Recovery.resumable.push(resumeInfo);
     resumeInfo = job.resumeFrom = null;
     renderEarlier();
     appendLog(job, 'Source or conversion settings changed. Starting from the beginning.');
     toast('The checkpoint does not match this conversion. Starting from the beginning.');
   }
+  if (resumeInfo && (!ckptOpt || resumeInfo.argsSig !== ckptOpt.meta.argsSig ||
+      JSON.stringify(resumeInfo.inputs) !== JSON.stringify(inputsMeta))) dropCheckpoint();
   var storeId = resumeInfo ? resumeInfo.jobId : job.id;
   var storeSess = resumeInfo ? resumeInfo.session : Store.session;
   job.storeId = storeId;
   job.storeSession = storeSess;
   var runDirPath = resumeInfo ? Store.dirPath(storeId, storeSess) : Store.claim(job.id);
   var t0 = performance.now(), lastPhase = '', workerError = '', rates = [], heartbeat = t0;
-  var hiddenAt = document.hidden ? t0 : 0, hiddenMs = 0, binary = false;
+  var hiddenAt = document.hidden ? t0 : 0, hiddenMs = 0, binary = false, startOver = false;
   phases.setupMs = t0 - phases.setupAt;
   delete phases.setupAt;
   function onRunVis() {
@@ -5250,12 +5238,15 @@ async function runJobNow(job) {
     }
   } catch (e) {
     Recovery.running(null);
-    if (e.canceled && job.stalled) { job.state = 'error'; job.errorText = STALLED; }
+    startOver = !!(e.changed && resumeInfo && !job.aborted && jobs.indexOf(job) >= 0);
+    if (startOver) dropCheckpoint();
+    else if (e.canceled && job.stalled) { job.state = 'error'; job.errorText = STALLED; }
     else if (e.canceled && job.storageRefused) { job.state = 'error'; job.errorText = 'The browser\u2019s storage wasn\u2019t available for this job, so it stopped rather than keep its results in memory. Try again in a moment.'; }
     else if (e.canceled) { job.state = 'canceled'; }
     else { job.state = 'error'; job.errorText = readFailHint(e.message); appendLog(job, e.message); }
     // Only a missed deadline leaves the coordinator's last flushed prefix trusted.
-    if (!e.canceled && !suspect && safeCheckpoint && /^Multi-core compression failed \(no result/.test(e.message)) {
+    if (startOver) { /* the checkpoint keeps its files */ }
+    else if (!e.canceled && !suspect && safeCheckpoint && /^Multi-core compression failed \(no result/.test(e.message)) {
       job.resumeFrom = safeCheckpoint;
     } else {
       safeCheckpoint = job.resumeFrom = null;
@@ -5265,6 +5256,10 @@ async function runJobNow(job) {
     clearInterval(monitor);
     job.runBase = '';
     document.removeEventListener('visibilitychange', onRunVis);
+  }
+  if (startOver) {
+    job.retryLog = job.log.slice();
+    return runJobNow(job);
   }
   if (job.state === 'error' && engineFailure(job.errorText)) {
     // Retry once at reduced concurrency. An engine trap always starts fresh.

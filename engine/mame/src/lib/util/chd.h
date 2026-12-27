@@ -525,6 +525,7 @@ public:
 	static void wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count) noexcept;
 	// Discpress: crash-resumable checkpoint restore helper (populates m_rawmap and m_current_map)
 	bool wasm_ckpt_restore_chunk(uint32_t start_hunk, const uint8_t *entries32, uint32_t count);
+	bool wasm_ckpt_hash_source(uint32_t first, uint32_t count, uint8_t *sha1s) noexcept;
 	// Discpress: progress & read-ahead introspection for compress_common (copy & -op parent walk)
 	bool walking_parent() const noexcept { return m_walking_parent; }
 	uint64_t read_done_offset() const noexcept { return m_read_done_offset.load(std::memory_order_relaxed); }

@@ -4646,7 +4646,7 @@
  }
  
  /**
-@@ -2966,15 +3195,127 @@
+@@ -2966,14 +3195,126 @@
  
  chd_file_compressor::~chd_file_compressor()
  {
@@ -4658,8 +4658,8 @@
 -	for (auto & elem : m_codecs)
 -		delete elem;
 +	compress_abort();
- }
- 
++}
++
 +void chd_file_compressor::compress_abort() noexcept
 +{
 +#ifndef __EMSCRIPTEN__
@@ -4775,12 +4775,11 @@
 +		}
 +		m_done_cv.notify_one();
 +	}
-+}
+ }
 +#endif
-+
+ 
  /**
   * @fn  void chd_file_compressor::compress_begin()
-  *
 @@ -2985,9 +3326,11 @@
  
  void chd_file_compressor::compress_begin()
@@ -4794,7 +4793,7 @@
  	m_total_out = 0;
  	m_compsha1.reset();
  
-@@ -2997,31 +3340,133 @@
+@@ -2997,31 +3340,143 @@
  
  	// reset read state
  	m_read_queue_offset = 0;
@@ -4872,6 +4871,21 @@
  	m_write_hunk = 0;
 +
 +#ifdef __EMSCRIPTEN__
++	// Discpress: helper workers, and whether they can read the source
++	uint32_t const par_flags = (m_libdeflate ? 1u : 0u) | (m_ultra ? 2u : 0u) | (uint32_t(m_zstd_level) << 8);
++	s_wasm_par = compressed() ? wasm_par_enabled(hunk_bytes(), unit_bytes(), m_compression, par_flags) : 0;
++	m_wasm_plan = m_wasm_hash = false;
++	if (s_wasm_par)
++	{
++		std::vector<source_run> runs;
++		if (source_plan(runs))
++		{
++			for (source_run const &run : runs)
++				wasm_par_source_run(run.file.c_str(), double(run.dst), double(run.src), double(run.units), run.src_unit, run.dst_unit, run.swap ? 1 : 0);
++			m_wasm_plan = wasm_par_source_ready(double(logical_bytes())) != 0;
++		}
++	}
++
 +	// Discpress: restore from OPFS checkpoint if one matches this job & parameters
 +	if (m_ckpt_stride > 0u && !m_parent && compressed() && m_file)
 +	{
@@ -4901,6 +4915,11 @@
 +					ok = true;
 +				}
 +			}
++			if (resumed < 0) // the source isn't what the checkpoint was made from: the page starts again
++			{
++				m_read_error = std::errc::operation_canceled;
++				m_has_read_error.store(true, std::memory_order_release);
++			}
 +			if (!ok)
 +			{
 +				memset(m_rawmap.data(), 0xff, m_rawmap.size());
@@ -4908,18 +4927,8 @@
 +			}
 +		}
 +	}
-+	uint32_t const par_flags = (m_libdeflate ? 1u : 0u) | (m_ultra ? 2u : 0u) | (uint32_t(m_zstd_level) << 8);
-+	s_wasm_par = compressed() ? wasm_par_enabled(hunk_bytes(), unit_bytes(), m_compression, par_flags) : 0;
-+	m_wasm_plan = m_wasm_hash = false;
 +	if (s_wasm_par)
 +	{
-+		std::vector<source_run> runs;
-+		if (source_plan(runs))
-+		{
-+			for (source_run const &run : runs)
-+				wasm_par_source_run(run.file.c_str(), double(run.dst), double(run.src), double(run.units), run.src_unit, run.dst_unit, run.swap ? 1 : 0);
-+			m_wasm_plan = wasm_par_source_ready(double(logical_bytes())) != 0;
-+		}
 +		uint8_t sha92[92];
 +		put_sha1_state(sha92, m_compsha1.save_state());
 +		m_wasm_hash = wasm_par_hash_begin(sha92, m_write_hunk, m_hunkcount, double(logical_bytes()), m_wasm_plan ? 1 : 0) != 0;
@@ -4942,7 +4951,7 @@
  }
  
  /**
-@@ -3040,17 +3485,30 @@
+@@ -3040,17 +3495,30 @@
  std::error_condition chd_file_compressor::compress_continue(double &progress, double &ratio)
  {
  	// if we got an error, return the error
@@ -4978,7 +4987,7 @@
  			++curitem;
  
  		// if it's not all clear, defer
-@@ -3059,27 +3517,54 @@
+@@ -3059,27 +3527,54 @@
  
  		// if we're walking the parent, we want one more item to have cleared so we
  		// can read an extra hunk there
@@ -5043,7 +5052,7 @@
  
  		if (m_walking_parent)
  		{
-@@ -3091,7 +3576,7 @@
+@@ -3091,7 +3586,7 @@
  			for (uint32_t unit = 0; unit < units; unit++)
  			{
  				if (m_parent_map.find(item.m_hash[unit].m_crc16, item.m_hash[unit].m_sha1) == hashmap::NOT_FOUND)
@@ -5052,7 +5061,7 @@
  			}
  		}
  		else if (!compressed())
-@@ -3123,33 +3608,122 @@
+@@ -3123,33 +3618,122 @@
  			}
  			else
  			{
@@ -5182,7 +5191,7 @@
  				if (!compressed())
  					return std::error_condition();
  				std::error_condition err = set_raw_sha1(m_compsha1.finish());
-@@ -3162,42 +3736,28 @@
+@@ -3162,42 +3746,28 @@
  
  	// update progress and ratio
  	if (m_walking_parent)
@@ -5239,14 +5248,14 @@
   * @fn  void chd_file_compressor::async_walk_parent(work_item &item)
   *
   * @brief   Asynchronous walk parent.
-@@ -3216,31 +3776,10 @@
+@@ -3216,31 +3786,10 @@
  		item.m_hash[unit].m_crc16 = util::crc16_creator::simple(item.m_data + unit * unit_bytes(), hunk_bytes());
  		item.m_hash[unit].m_sha1 = util::sha1_creator::simple(item.m_data + unit * unit_bytes(), hunk_bytes());
  	}
 -	item.m_status = WS_COMPLETE;
--}
--
--/**
+ }
+ 
+ /**
 - * @fn  void *chd_file_compressor::async_compress_hunk_static(void *param, int threadid)
 - *
 - * @brief   -------------------------------------------------
@@ -5264,15 +5273,15 @@
 -	auto *const item = reinterpret_cast<work_item *>(param);
 -	item->m_compressor->async_compress_hunk(*item, threadid);
 -	return nullptr;
- }
- 
- /**
+-}
+-
+-/**
 - * @fn  void chd_file_compressor::async_compress_hunk(work_item &item, int threadid)
 + * @fn  void chd_file_compressor::async_compress_hunk(work_item &item, uint32_t threadid)
   *
   * @brief   Asynchronous compress hunk.
   *
-@@ -3248,11 +3787,11 @@
+@@ -3248,11 +3797,11 @@
   * @param   threadid        The threadid.
   */
  
@@ -5287,7 +5296,7 @@
  
  	// compute CRC-16 and SHA-1 hashes
  	item.m_hash[0].m_crc16 = util::crc16_creator::simple(item.m_data, hunk_bytes());
-@@ -3260,32 +3799,49 @@
+@@ -3260,32 +3809,49 @@
  
  	// find the best compression scheme, unless we already have a self or parent match
  	// (note we may miss a self match from blocks not yet added, but this just results in extra work)
@@ -5357,7 +5366,7 @@
  }
  
  /**
-@@ -3296,31 +3852,38 @@
+@@ -3296,31 +3862,38 @@
  
  void chd_file_compressor::async_read()
  {
@@ -5410,7 +5419,7 @@
  			while (curoffs < end_offset + 1)
  			{
  				std::error_condition err = m_parent->read_hunk(curhunk, curdest);
-@@ -3331,43 +3894,167 @@
+@@ -3331,43 +3904,167 @@
  				++curhunk;
  			}
  		}
@@ -5594,7 +5603,7 @@
  	}
  }
  
-@@ -3389,7 +4076,8 @@
+@@ -3389,7 +4086,8 @@
  	m_block_list(new entry_block(nullptr))
  {
  	// initialize the map to empty
@@ -5604,7 +5613,7 @@
  }
  
  /**
-@@ -3426,7 +4114,8 @@
+@@ -3426,7 +4124,8 @@
  	m_block_list->m_nextalloc = 0;
  
  	// reset the hash
@@ -5614,7 +5623,7 @@
  }
  
  /**
-@@ -3445,9 +4134,9 @@
+@@ -3445,9 +4144,9 @@
  uint64_t chd_file_compressor::hashmap::find(util::crc16_t crc16, util::sha1_t sha1) const noexcept
  {
  	// look up the entry in the map
@@ -5626,7 +5635,7 @@
  	return NOT_FOUND;
  }
  
-@@ -3469,10 +4158,11 @@
+@@ -3469,10 +4168,11 @@
  	if (m_block_list->m_nextalloc == std::size(m_block_list->m_array))
  		m_block_list = new entry_block(m_block_list);
  	entry_t *entry = &m_block_list->m_array[m_block_list->m_nextalloc++];
@@ -5641,7 +5650,7 @@
  }
  
  std::error_condition chd_file::check_is_hd() const noexcept
-@@ -3512,3 +4202,406 @@
+@@ -3512,3 +4212,432 @@
  	metadata_entry metaentry;
  	return metadata_find(AV_METADATA_TAG, 0, metaentry);
  }
@@ -5747,6 +5756,32 @@
 +		}
 +	}
 +	return true;
++}
++
++// the SHA-1s of hunks of the source, 20 bytes each: a resume compares those of the converted part
++bool chd_file_compressor::wasm_ckpt_hash_source(uint32_t first, uint32_t count, uint8_t *sha1s) noexcept
++{
++	try
++	{
++		std::vector<uint8_t> hunk(hunk_bytes());
++		for (uint32_t i = 0; i < count; i++)
++		{
++			if (read_data(hunk.data(), uint64_t(first + i) * hunk_bytes(), hunk_bytes()) != hunk_bytes())
++				return false;
++			util::sha1_t const sha1 = util::sha1_creator::simple(hunk.data(), hunk_bytes());
++			memcpy(sha1s + size_t(i) * 20, sha1.m_raw, 20);
++		}
++		return true;
++	}
++	catch (...)
++	{
++		return false;
++	}
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE int wasm_ckpt_hash_source(chd_file_compressor *comp, uint32_t first, uint32_t count, uint8_t *sha1s)
++{
++	return comp && comp->wasm_ckpt_hash_source(first, count, sha1s) ? 1 : 0;
 +}
 +
 +extern "C" EMSCRIPTEN_KEEPALIVE int wasm_ckpt_restore_chunk(chd_file_compressor *comp, uint32_t start_hunk, const uint8_t *entries32, uint32_t count)
@@ -6148,7 +6183,7 @@
  };
  
  
-@@ -449,12 +512,57 @@
+@@ -449,12 +512,58 @@
  	// compression management
  	void compress_begin();
  	std::error_condition compress_continue(double &progress, double &ratio);
@@ -6165,6 +6200,7 @@
 +	static void wasm_par_complete_batch(const uint32_t *items, const uint32_t *meta, const uint8_t *data, uint32_t count) noexcept;
 +	// Discpress: crash-resumable checkpoint restore helper (populates m_rawmap and m_current_map)
 +	bool wasm_ckpt_restore_chunk(uint32_t start_hunk, const uint8_t *entries32, uint32_t count);
++	bool wasm_ckpt_hash_source(uint32_t first, uint32_t count, uint8_t *sha1s) noexcept;
 +	// Discpress: progress & read-ahead introspection for compress_common (copy & -op parent walk)
 +	bool walking_parent() const noexcept { return m_walking_parent; }
 +	uint64_t read_done_offset() const noexcept { return m_read_done_offset.load(std::memory_order_relaxed); }
@@ -6206,7 +6242,7 @@
  	// hash map for looking up values
  	class hashmap
  	{
-@@ -472,11 +580,12 @@
+@@ -472,11 +581,12 @@
  		static constexpr uint64_t NOT_FOUND = ~uint64_t(0);
  
  	private:
@@ -6221,7 +6257,7 @@
  			util::sha1_t        m_sha1;             // SHA-1 of the block
  		};
  
-@@ -490,8 +599,8 @@
+@@ -490,8 +600,8 @@
  			entry_t             m_array[16384];     // array of entries
  		};
  
@@ -6232,7 +6268,7 @@
  		entry_block *       m_block_list;           // list of allocated blocks
  	};
  
-@@ -515,8 +624,7 @@
+@@ -515,8 +625,7 @@
  	struct work_item
  	{
  		work_item()
@@ -6242,7 +6278,7 @@
  			, m_status(WS_READY)
  			, m_hunknum(0)
  			, m_data(nullptr)
-@@ -524,12 +632,11 @@
+@@ -524,12 +633,11 @@
  			, m_complen(0)
  			, m_compression(0)
  			, m_codecs(nullptr)
@@ -6257,7 +6293,7 @@
  		std::atomic<int32_t>  m_status;           // current status of this item
  		uint32_t              m_hunknum;          // number of the hunk we're working on
  		uint8_t *             m_data;             // pointer to the data we are working on
-@@ -537,20 +644,25 @@
+@@ -537,20 +645,25 @@
  		uint32_t              m_complen;          // compressed data length
  		int8_t                m_compression;      // type of compression used
  		chd_compressor_group *m_codecs;         // codec instance
@@ -6288,7 +6324,7 @@
  	uint64_t                m_total_out;        // total bytes out
  	util::sha1_creator      m_compsha1;         // running SHA-1 on raw data
  
-@@ -558,22 +670,56 @@
+@@ -558,22 +671,56 @@
  	hashmap                 m_parent_map;       // hash map for parent
  	hashmap                 m_current_map;      // hash map for current
  

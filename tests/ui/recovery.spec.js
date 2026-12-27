@@ -157,8 +157,25 @@ test('where results live in memory, a conversion stopped by a reload is reported
   await expect(page.locator('#earlier .note.warn').first()).toContainText('A conversion didn’t finish');
 });
 
-for (const [threads, change] of [[1], [4], [4, 'source'], [4, 'preset']]) {
-  test(change ? `recovery rejects a changed ${change}` : `an interrupted conversion resumes from its OPFS checkpoint and matches chdman byte for byte (${threads} thread${threads > 1 ? 's' : ''})`, async ({ app, page }) => {
+// 'source': another file of the same name and size. 'converted part' and 'rest': the same file, changed somewhere
+// between its first and last MiB, which are all that is compared until the conversion goes on
+// cd: a disc of two tracks in two files; cso: a compressed ISO, which only the job worker can read
+const SOURCES = {
+  cd: { command: 'createcd', add: ['resume cd.cue', 'resume cd 1.bin', 'resume cd 2.bin'], ref: 'resume cd.cue' },
+  cso: { command: 'createdvd', add: fixture('ps2-cso').add, ref: 'agent.iso' },
+  iso: { command: 'createdvd', add: ['agent.iso'], ref: 'agent.iso' },
+};
+function writeResumeCd() {
+  if (fs.existsSync(path.join(FIXTURES, 'resume cd.cue'))) return;
+  const iso = fs.readFileSync(path.join(FIXTURES, 'agent.iso'));
+  const write = (name, data) => { const tmp = path.join(FIXTURES, `${name}.tmp${process.pid}`); fs.writeFileSync(tmp, data); fs.renameSync(tmp, path.join(FIXTURES, name)); };
+  write('resume cd 1.bin', iso.subarray(0, 8000 * 2048));
+  write('resume cd 2.bin', iso.subarray(9 << 20, (9 << 20) + 5000 * 2352));
+  write('resume cd.cue', 'FILE "resume cd 1.bin" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\nFILE "resume cd 2.bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n');
+}
+for (const [threads, change, from = 'iso'] of [[1], [4], [4, '', 'cd'], [1, '', 'cd'], [4, '', 'cso'], [4, 'source'], [4, 'preset'], [1, 'converted part'], [4, 'converted part'], [1, 'rest'], [4, 'rest']]) {
+  test(change === 'rest' ? `a source changed after the converted part gives the CHD of the file as it is now (${threads} thread${threads > 1 ? 's' : ''})` :
+    change ? `recovery rejects a changed ${change}${change === 'converted part' ? ` (${threads} thread${threads > 1 ? 's' : ''})` : ''}` : `an interrupted conversion resumes from its OPFS checkpoint and matches chdman byte for byte (${from}, ${threads} thread${threads > 1 ? 's' : ''})`, async ({ app, page }) => {
     await page.addInitScript(() => {
       const W = window.Worker;
       window.__killed = false;
@@ -166,7 +183,7 @@ for (const [threads, change] of [[1], [4], [4, 'source'], [4, 'preset']]) {
         constructor(...a) {
           super(...a);
           this.addEventListener('message', e => {
-            if (e.data && e.data.type === 'ckpt' && window.__killOnCkpt && !window.__killed) {
+            if (e.data && e.data.type === 'ckpt' && e.data.nextHunk >= window.__killOnCkpt && !window.__killed) {
               window.__ckpt = e.data;
               window.__killed = true;
               setTimeout(() => { this.terminate(); }, 30);
@@ -176,8 +193,10 @@ for (const [threads, change] of [[1], [4], [4, 'source'], [4, 'preset']]) {
       };
     });
     await app.open({ settings: { threads, rename: false, target: change === 'preset' ? 'fast-universal' : 'universal' }, debug: { ckptStride: 256 } });
-    await page.evaluate(() => { window.__killOnCkpt = true; });
-    await app.add(fixture('ps2-dvd').add);
+    await page.evaluate(n => { window.__killOnCkpt = n; }, change === 'converted part' ? 1024 : 256);
+    if (from === 'cd') writeResumeCd();
+    const src = SOURCES[from];
+    await app.add(src.add);
     const card = app.jobs().first();
     await app.settled(card);
     await card.locator('.job-foot button.primary').click();
@@ -203,7 +222,15 @@ for (const [threads, change] of [[1], [4], [4, 'source'], [4, 'preset']]) {
       return;
     }
     // re-adding the original source file auto-attaches the checkpoint
-    await app.add(fixture('ps2-dvd').add);
+    let source = src.ref;
+    if (change === 'converted part' || change === 'rest') {
+      const bytes = fs.readFileSync(path.join(FIXTURES, source));
+      bytes[change === 'rest' ? bytes.length - (2 << 20) : 3 << 20] ^= 1;
+      const file = test.info().outputPath('agent.iso');
+      fs.writeFileSync(file, bytes);
+      source = path.relative(FIXTURES, file);
+    }
+    await app.add(change ? [source] : src.add);
     const resumed = app.jobs().first();
     await app.settled(resumed);
     await expect(resumed.locator('.resume-note')).toContainText('Resumable from');
@@ -221,11 +248,19 @@ for (const [threads, change] of [[1], [4], [4, 'source'], [4, 'preset']]) {
     }
     // resume and finish the conversion
     await app.run(resumed, { timeout: 90_000 });
+    if (change === 'converted part') {
+      await expect(resumed.locator('pre.logtext')).toContainText('Starting from the beginning');
+      await expect(resumed.locator('pre.logtext')).not.toContainText('Resumed from checkpoint at');
+      const [out] = await app.downloads(resumed);
+      if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createdvd', source)));
+      await expect(earlier).toContainText('Resume interrupted conversion'); // still there for the file it was made from
+      return;
+    }
     await expect(resumed.locator('pre.logtext')).toContainText('Resumed from checkpoint at');
     const [dl] = await Promise.all([page.waitForEvent('download'), resumed.locator('.result .out button').first().click()]);
     const file = test.info().outputPath(`resumed-${threads}.chd`);
     await dl.saveAs(file);
-    if (nativeChdman() && sameVersion()) expect(sha1File(file)).toBe(sha1File(reference('createdvd', 'agent.iso')));
+    if (nativeChdman() && sameVersion()) expect(sha1File(file)).toBe(sha1File(reference(src.command, source)));
     // no checkpoint files left behind in OPFS, and reload shows nothing left in #earlier
     const ckptLeft = await page.evaluate(async () => {
       const work = await (await navigator.storage.getDirectory()).getDirectoryHandle('chdman-work');

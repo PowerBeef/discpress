@@ -98,13 +98,13 @@ function setupParallel(M, ports, hashPort, noPlan) {
   // sent/dsent: the batches a helper has and hasn't answered yet, kept until it does. A helper that fails
   // (a WebAssembly trap: some Safari versions' optimizing compiler miscompiles now and then) is dropped,
   // and the others do its batches: compression is deterministic, so the CHD is the same
-  var helpers = ports.map(function (port, i) { return { port: port, inflight: 0, id: i, dead: false, sent: {}, dsent: {} }; });
+  var helpers = ports.map(function (port, i) { return { port: port, inflight: 0, id: i, dead: false, sent: {}, dsent: {}, checks: {} }; });
   function liveHelpers() { return helpers.filter(function (h) { return !h.dead; }); }
   var hunkbytes = 0, batchSize = 1, scratch = 0, parComps = [], bufPool = [], open = null, pending = [], fifo = [], watch = watchHelpers(helpers, helperDown);
   var sleeper = null, seq = 0, failed = null, closed = false, maxActive = helpers.length;
   // plan: the helpers read the source themselves. hasher: raw batches, in order, make the image's SHA-1:
   // done early, they wait in raw. states: that SHA-1 before some hunks, for checkpoints and the end
-  var runs = [], plan = null, hasher = null, raw = new Map(), nextRaw = 0, states = new Map(), wantState = 0, image = null, unreadable = false;
+  var runs = [], plan = null, hasher = null, raw = new Map(), nextRaw = 0, states = new Map(), wantState = 0, image = null, unreadable = false, checks = null;
   M.setThrottle = function (n) { maxActive = Math.max(1, Math.min(helpers.length, n | 0)); };
   if (activeLimit) M.setThrottle(activeLimit);
   var mc = new MessageChannel(), wakeFn = null;
@@ -188,7 +188,8 @@ function setupParallel(M, ports, hashPort, noPlan) {
     h.inflight = 0;
     var lost = Object.keys(h.sent).map(function (k) { return h.sent[k]; });
     var dlost = Object.keys(h.dsent).map(function (k) { return h.dsent[k]; });
-    h.sent = {}; h.dsent = {};
+    if (checks) checks.again = Object.keys(h.checks).map(function (k) { return h.checks[k]; }).concat(checks.again);
+    h.sent = {}; h.dsent = {}; h.checks = {};
     var left = liveHelpers().length;
     // (compressing, nothing can take new hunks now: the run stops, and the page runs the job again;
     // an extract or verify decompresses by itself instead)
@@ -200,6 +201,7 @@ function setupParallel(M, ports, hashPort, noPlan) {
     pending = lost.concat(pending);
     rd.queue = dlost.filter(function (b) { return b.gen === rd.gen; }).concat(rd.queue);
     rd.busy -= dlost.filter(function (b) { return b.gen !== rd.gen; }).reduce(function (n, b) { return n + b.n; }, 0);
+    if (checks) { checkNext(); return; }
     if (left && !failed) dispatch();
     rdDispatch();
     maybeWake();
@@ -224,6 +226,7 @@ function setupParallel(M, ports, hashPort, noPlan) {
       }
       if (m.type === 'error') { helperDown(h, m.message); return; }
       if (h.dead) return; // a result it sent before failing: its batches were given to the others
+      if (m.type === 'checked') { checkedRun(h, m); return; }
       if (m.type !== 'result' && m.type !== 'dresult' && m.type !== 'unread') return;
       if (!Number.isSafeInteger(m.id)) { helperDown(h, 'invalid batch number'); return; }
       if (m.type === 'dresult') {
@@ -329,6 +332,41 @@ function setupParallel(M, ports, hashPort, noPlan) {
     postMessage({ type: 'notice', level: 'debug', message: 'multi-core compression: ' + live.length + ' helper threads, batch ' + batchSize });
     return true;
   };
+  // A resumed conversion (sourceCheck): helpers read the converted part again, two runs of hunks each at a
+  // time, and compare. False when they can't read the source. parChecked resolves once it is all checked; it
+  // never does if the source has changed, as the page then stops this worker
+  M.parCheck = function (check) {
+    if (!plan) return false;
+    checks = { check: check, again: [], resolve: null };
+    return true;
+  };
+  M.parChecked = function () {
+    if (!checks) return null;
+    return new Promise(function (resolve) { checks.resolve = resolve; checkNext(); });
+  };
+  function checkNext() {
+    if (!checks || !checks.resolve || checks.check.failed) return;
+    var check = checks.check, live = liveHelpers();
+    if (!check.left || !live.length) { checks.resolve(); checks = null; return; } // (no helper left: see parWait)
+    for (var round = 0; round < 2; round++) live.forEach(function (h) {
+      if (h.inflight > round || !(checks.again.length || check.next < check.count)) return;
+      var run = checks.again.pop() || check.take(batchSize), id = ++seq;
+      h.inflight++;
+      h.checks[id] = run;
+      watch.sent(h, id);
+      h.port.postMessage({ type: 'check', id: id, first: run.first, n: run.n, sums: run.sums });
+    });
+  }
+  function checkedRun(h, m) {
+    var run = h.checks[m.id];
+    if (!run || !checks) return;
+    watch.answered(h, m.id);
+    delete h.checks[m.id];
+    h.inflight--;
+    if (m.ok === -1) checks.check.here(run); // it couldn't read: chdman may
+    else checks.check.finish(run, m.ok === 1);
+    checkNext();
+  }
   // chdman describes its input run by run, then asks whether the helpers can read it
   M.parSourceRun = function (file, dst, src, units, srcUnit, dstUnit, swap) {
     runs.push({ file: file, dst: dst, src: src, units: units, srcUnit: srcUnit, dstUnit: dstUnit, swap: swap });
@@ -381,7 +419,7 @@ function setupParallel(M, ports, hashPort, noPlan) {
     rd.busy = 0;
     helpers.forEach(function (h) { h.sent = {}; h.dsent = {}; h.port.onmessage = null; try { h.port.close(); } catch (e) { /* ignore */ } });
     try { mc.port1.close(); mc.port2.close(); } catch (e) { /* ignore */ }
-    M.parSourceRun = M.parSourceReady = M.parHashBegin = M.parHashState = M.parSetup = M.parSubmit = M.parWait = M.parClose = M.rdSetup = M.rdDirect = M.rdSubmit = M.rdSubmitAt = M.rdHold = M.rdHoldAdd = M.rdHoldResult = M.rdClose = M.rdBusy = M.rdWait = M.setThrottle = null;
+    M.parCheck = M.parChecked = M.parSourceRun = M.parSourceReady = M.parHashBegin = M.parHashState = M.parSetup = M.parSubmit = M.parWait = M.parClose = M.rdSetup = M.rdDirect = M.rdSubmit = M.rdSubmitAt = M.rdHold = M.rdHoldAdd = M.rdHoldResult = M.rdClose = M.rdBusy = M.rdWait = M.setThrottle = null;
   };
   // codecs: the codec slots the codec plan tries for this hunk, a bit each (15 = all; bits 4-5 adaptive)
   // ptr: the hunk's data, or 0 when the helpers read it
