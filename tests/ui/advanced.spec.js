@@ -244,6 +244,8 @@ test('typed commands keep an apostrophe inside a name, typed either way', async 
 // every result of the last command, downloaded: [{name, path}]
 async function cliResults(page) {
   const buttons = page.locator('#cliOuts .out button'), out = [];
+  // the page records the results in private storage between the exit code and showing them
+  await expect(buttons.first()).toBeVisible();
   for (let i = 0; i < await buttons.count(); i++) {
     const [dl] = await Promise.all([page.waitForEvent('download'), buttons.nth(i).click()]);
     const p = test.info().outputPath('results', dl.suggestedFilename());
