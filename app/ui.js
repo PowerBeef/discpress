@@ -4854,7 +4854,29 @@ async function publishOutputs(job, result) {
 }
 
 var lastConversion = null;
+/* ---------- a run of a job ----------
+   prepareRun waits for what it depends on and settles names, threads and questions to the user. Then one of
+   renameChd, rebuildChd and convert does the work. convert plans the recovery, starts chdman, and ends in
+   keepResults (which also checks them), chdmanFailed or runBroke. r holds what these share:
+     from prepareRun: spec (buildJob), tune, agreed (names in the folder that may be replaced), base (the
+       results' name), rootDir, segs and dir (where they go), aborted and stopped (Cancel)
+     from planRecovery: ckpt, inputs, resume (the checkpoint to go on from), storeId, session, path
+     while it runs: clock, writer (a format chdman doesn't write), saved (the last checkpoint), suspect (a
+       helper went wrong, so don't trust it), workerError, redump (verify's checksums), startOver */
 async function runJobNow(job) {
+  var r = await prepareRun(job);
+  if (!r) return;
+  if (r.spec.rename) return renameChd(job, r);
+  if (r.spec.rebuild) return rebuildChd(job, r);
+  if (await convert(job, r)) return runJobNow(job);
+}
+function endCanceled(job) {
+  job.runBase = '';
+  job.state = 'canceled';
+  if (jobs.indexOf(job) >= 0) refreshJob(job, true);
+}
+// null: the job ended here (canceled, or it can't run)
+async function prepareRun(job) {
   var earlier = job.engineRetried && job.phases;
   var phases = job.phases = { setupAt: performance.now(), workload: 'general', retry: !!job.engineRetried };
   if (earlier) { phases.retryReason = earlier.retryReason; phases.retryMs = earlier.retryMs; }
@@ -4869,8 +4891,7 @@ async function runJobNow(job) {
   async function stopped(p) {
     await Promise.race([p, aborted]);
     if (!job.aborted) return false;
-    job.state = 'canceled';
-    if (jobs.indexOf(job) >= 0) refreshJob(job, true);
+    endCanceled(job);
     return true;
   }
   job.stalled = false;
@@ -4885,36 +4906,36 @@ async function runJobNow(job) {
   job.helperStopped = false;
   refreshJob(job, false);
   setProgress(job, null, 'Starting…');
-  try { if (await stopped(Engine.ready())) return; }
-  catch (e) { job.state = 'error'; job.errorText = e.message; refreshJob(job, true); return; }
+  try { if (await stopped(Engine.ready())) return null; }
+  catch (e) { job.state = 'error'; job.errorText = e.message; refreshJob(job, true); return null; }
   if (identifying) {
     setProgress(job, null, 'Identifying game…');
     // start as soon as the game is known; the checksum confirming the exact release can finish
     // meanwhile (results are renamed if needed). Files written straight into a folder are named
     // when created, so that mode waits for the checksum.
-    if (await stopped(settings.storage === 'folder' && outDir ? job.identPromise : job.identKnown)) return;
-    if (job.state !== 'running') return;
+    if (await stopped(settings.storage === 'folder' && outDir ? job.identPromise : job.identKnown)) return null;
+    if (job.state !== 'running') return null;
     applyIdent(job, true);
   }
   if (job.cleanupPromise) {
     try { await job.cleanupPromise; } catch (e) { /* ignore */ }
     job.cleanupPromise = null;
-    if (job.aborted) { job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
+    if (job.aborted) { endCanceled(job); return null; }
   }
   // wait for any already-running speed test so conversions never race Tuning.measure()
   if (Tuning.running) {
     setProgress(job, null, 'Measuring this device\u2019s speed\u2026');
-    if (await stopped(Tuning.running.catch(function () {}))) return;
-    if (job.state !== 'running') return;
+    if (await stopped(Tuning.running.catch(function () {}))) return null;
+    if (job.state !== 'running') return null;
   }
   phases.workload = job.kind === 'create' ? tuningClass(job) : 'general';
   Tuning.select(phases.workload);
-  if (job.subScan && await stopped(job.subScan)) return;
+  if (job.subScan && await stopped(job.subScan)) return null;
   var runRootDir = outDir, runSegs = settings.storage === 'folder' && runRootDir ? jobOutSegs(job) : [];
   var runDir = runRootDir;
   if (settings.storage === 'folder' && runRootDir && runSegs.length) {
     try { runDir = await ensureSubdir(runRootDir, runSegs); }
-    catch (e) { job.state = 'error'; job.errorText = 'Could not create subfolder in “' + runRootDir.name + '”: ' + e.message; refreshJob(job, true); return; }
+    catch (e) { job.state = 'error'; job.errorText = 'Could not create subfolder in “' + runRootDir.name + '”: ' + e.message; refreshJob(job, true); return null; }
   }
   var runBase = outBase(job); // snapshot folder & output base before prompts and chdman run
   job.runBase = runBase;
@@ -4922,181 +4943,174 @@ async function runJobNow(job) {
   if (job.engineRetried && spec.helpers > 0) spec.helpers = spec.helpers > 2 ? Math.floor(spec.helpers / 2) : 0;
   // a long conversion on a device that wasn't measured yet finds its thread count as it goes
   var tune = !job.engineRetried && /^create/.test(spec.args[0] || '') && job.opts.preset !== 'none' && job.disc !== 'ld' ? Tuning.plan(queuedImageBytes(job)) : null;
-  var tuneOver = null;
   if (tune) spec.helpers = tune.counts[tune.counts.length - 1];
   var agreed = approval && approval.root === runRootDir && approval.path === runSegs.join('/') ? approval.names.slice() : [];
   if (settings.storage === 'folder' && runDir && (spec.rename || spec.outMode === 'stream')) {
     var names = folderNames(job, spec, runBase);
-    if (!(await confirmReplace(runDir, names, agreed))) { job.runBase = ''; job.state = 'canceled'; refreshJob(job, true); return; }
-    if (job.aborted) { job.runBase = ''; job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
+    if (!(await confirmReplace(runDir, names, agreed))) { endCanceled(job); return null; }
+    if (job.aborted) { endCanceled(job); return null; }
   }
   var tempInMemory = spec.rebuild && !Store.available ? spec.expected : 0;
-  if (!confirmMemory(memoryNeed(spec) + tempInMemory)) { job.runBase = ''; job.state = 'canceled'; refreshJob(job, true); return; }
-  if (spec.rename) {
-    var nm = runBase + '.chd', src = job.files[0].file;
-    try {
-      if (settings.storage === 'folder' && runDir) {
-        setProgress(job, null, 'Copying to folder…');
-        var had = agreed.indexOf(nm) >= 0;
-        var fh = await runDir.getFileHandle(nm, { create: true });
-        var w = await fh.createWritable();
-        // Cancel or Remove stop the copy (the writable is aborted: a file that was there stays as it was)
-        var ac = new AbortController();
-        aborted.then(function () { ac.abort(); });
-        try { await src.stream().pipeTo(w, { signal: ac.signal }); }
-        catch (e) {
-          if (!job.aborted) throw e;
-          if (!had) await runDir.removeEntry(nm).catch(function () {});
-          job.runBase = '';
-          job.state = 'canceled';
-          if (jobs.indexOf(job) >= 0) refreshJob(job, true);
-          return;
-        }
-        job.folderName = runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name;
-        job.outputs = [{ name: nm, size: src.size, kind: 'disk', dir: runDir, rootDir: runRootDir, segs: runSegs }];
-      } else {
-        job.outputs = [{ name: nm, size: src.size, kind: 'blob', blob: src, input: true }]; // the user's own file, renamed
+  if (!confirmMemory(memoryNeed(spec) + tempInMemory)) { endCanceled(job); return null; }
+  return { spec: spec, tune: tune, agreed: agreed, base: runBase, rootDir: runRootDir, segs: runSegs, dir: runDir, aborted: aborted, stopped: stopped };
+}
+
+// A CHD that only gets another name: copied into the folder, or offered as it is
+async function renameChd(job, r) {
+  var runRootDir = r.rootDir, runSegs = r.segs, runDir = r.dir, agreed = r.agreed;
+  var nm = r.base + '.chd', src = job.files[0].file;
+  try {
+    if (settings.storage === 'folder' && runDir) {
+      setProgress(job, null, 'Copying to folder…');
+      var had = agreed.indexOf(nm) >= 0;
+      var fh = await runDir.getFileHandle(nm, { create: true });
+      var w = await fh.createWritable();
+      // Cancel or Remove stop the copy (the writable is aborted: a file that was there stays as it was)
+      var ac = new AbortController();
+      r.aborted.then(function () { ac.abort(); });
+      try { await src.stream().pipeTo(w, { signal: ac.signal }); }
+      catch (e) {
+        if (!job.aborted) throw e;
+        if (!had) await runDir.removeEntry(nm).catch(function () {});
+        endCanceled(job);
+        return;
       }
-      if (job.sbi) await addSbi(job, { outMode: settings.storage === 'folder' && runDir ? 'stream' : 'mem' }, runDir, runBase, agreed);
-      job.state = 'done';
-      if (settings.storage === 'folder' && runRootDir) await autoWriteM3u(job, runRootDir);
-    } catch (e) { job.state = 'error'; job.errorText = e.message; }
-    job.runBase = '';
-    refreshJob(job, true);
-    return;
-  }
-  job.storageRefused = false;
-  function storageGuard(planned, bytes) {
-    return function (mode, reason) {
-      job.storage = mode;
-      if (planned !== 'opfs' || mode !== 'mem') return;
-      if (!confirmMemory(bytes)) { job.storageRefused = true; job.run.cancel(); return; }
-      if (reason !== 'NoModificationAllowedError' && reason !== 'InvalidStateError') { Store.available = false; updateChips(); }
-    };
-  }
+      job.folderName = runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name;
+      job.outputs = [{ name: nm, size: src.size, kind: 'disk', dir: runDir, rootDir: runRootDir, segs: runSegs }];
+    } else {
+      job.outputs = [{ name: nm, size: src.size, kind: 'blob', blob: src, input: true }]; // the user's own file, renamed
+    }
+    if (job.sbi) await addSbi(job, { outMode: settings.storage === 'folder' && runDir ? 'stream' : 'mem' }, runDir, r.base, agreed);
+    job.state = 'done';
+    if (settings.storage === 'folder' && runRootDir) await autoWriteM3u(job, runRootDir);
+  } catch (e) { job.state = 'error'; job.errorText = e.message; }
+  job.runBase = '';
+  refreshJob(job, true);
+}
+
+// asks before a run whose results end up in memory after all, and stops it on a no
+function storageGuard(job, planned, bytes) {
+  return function (mode, reason) {
+    job.storage = mode;
+    if (planned !== 'opfs' || mode !== 'mem') return;
+    if (!confirmMemory(bytes)) { job.storageRefused = true; job.run.cancel(); return; }
+    if (reason !== 'NoModificationAllowedError' && reason !== 'InvalidStateError') { Store.available = false; updateChips(); }
+  };
+}
+
+// A CHD's layout repaired in two steps: extracted to temporary files, then created again from them
+async function rebuildChd(job, r) {
+  var spec = r.spec, runRootDir = r.rootDir, runSegs = r.segs, runDir = r.dir, runBase = r.base, agreed = r.agreed;
   function repairNotice(m) {
     if (m.level !== 'debug') appendLog(job, m.message);
     if (/^A helper thread stopped/.test(m.message)) job.helperStopped = true;
   }
-  if (spec.rebuild) {
-    // 2-step CHD container/layout repair (extract to temp store -> re-create CHD -> clean temp store)
-    var rfix = spec.rebuild, rMode = rfix.mode, tmpId = job.id + '-rtmp', tmpMode = Store.available ? 'opfs' : 'mem';
-    Recovery.running(job);
-    var t0r = performance.now();
-    appendLog(job, '$ ' + spec.cmdline);
-    try {
-      var extCmd = rMode === 'dvd-to-cd' ? 'extractdvd' : 'extractcd';
-      var extOut = rMode === 'gdi-to-cd' ? 'tmp.gdi' : rMode === 'dvd-to-cd' ? 'tmp.iso' : 'tmp.cue';
-      var extArgs = [extCmd, '-i', '/in/' + job.files[0].name, '-o', '/out/' + extOut].concat(chdInputs(job).parentArgs);
-      setProgress(job, null, 'Step 1 of 2: Extracting…');
-      job.run = Engine.run({
-        jobId: tmpId, dirPath: Store.claim(tmpId), args: extArgs, inputs: spec.inputs, writable: [],
-        slots: rMode === 'dvd-to-cd' ? 2 : ((job.info && job.info.tracks) || 99) + 3, helpers: readHelpers(), outMode: tmpMode,
-        onStorage: storageGuard(tmpMode, spec.expected + memoryNeed(spec)), onNotice: repairNotice,
-        onLine: function (s, t) { appendLog(job, t); },
-        onProgress: function (t) { var m = /([\d.]+)% complete/.exec(t); if (m) setProgress(job, parseFloat(m[1]) * 0.4, 'Step 1 of 2: Extracting ' + parseFloat(m[1]).toFixed(1) + '%'); }
-      });
-      var r1 = await job.run.promise;
-      if (r1.code !== 0) throw new Error(r1.error || 'Step 1 extract failed (code ' + r1.code + ').');
-      var step2Inputs = [], heldBytes = 0;
-      for (var ri2 = 0; ri2 < (r1.outputs || []).length; ri2++) {
-        var ro = r1.outputs[ri2];
-        var rf = ro.kind === 'blob' ? ro.blob : await Store.file(tmpId, ro.slot);
-        if (ro.kind === 'blob') heldBytes += rf.size;
-        step2Inputs.push({ name: ro.name, blob: rf });
-      }
-      if (job.aborted) throw { canceled: true };
-      var crCmd = (rMode === 'cd-to-dvd' || rMode === 'cd-to-dvd-2048') ? 'createdvd' : 'createcd';
-      var crIn = crCmd === 'createdvd'
-        ? ((step2Inputs.find(function (x) { return /\.(bin|iso)$/i.test(x.name); }) || step2Inputs[0]).name)
-        : extOut;
-      var crArgs = [crCmd, '-i', '/in/' + crIn, '-o', '/out/' + runBase + '.chd', '--codecplan', '--libdeflate'];
-      if (rMode === 'cd-to-dvd-2048') crArgs.push('-hs', '2048');
-      setProgress(job, 40, 'Step 2 of 2: Creating repaired CHD…');
-      job.run = Engine.run({
-        onStorage: storageGuard(spec.outMode, heldBytes + spec.expected), onNotice: repairNotice,
-        jobId: job.id, dirPath: Store.claim(job.id), args: crArgs, inputs: step2Inputs, writable: [],
-        slots: 2, helpers: threadCount() > 1 ? threadCount() : 0, outMode: spec.outMode, outDir: runDir, agreed: agreed,
-        onLine: function (s, t) { appendLog(job, t); },
-        onProgress: function (t) { var m = /([\d.]+)% complete/.exec(t); if (m) setProgress(job, 40 + parseFloat(m[1]) * 0.6, 'Step 2 of 2: Compressing ' + parseFloat(m[1]).toFixed(1) + '%'); }
-      });
-      var r2 = await job.run.promise;
-      if (r2.code !== 0) throw new Error(r2.error || 'Step 2 create failed (code ' + r2.code + ').');
-      if (job.aborted) throw { canceled: true };
-      job.elapsed = performance.now() - t0r;
-      job.state = 'done';
-      job.folderName = spec.outMode === 'stream' && runDir ? (runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name) : '';
-      job.outputs = (r2.outputs || []).filter(function (o) { return o.name; });
-      job.outputs.forEach(function (o) { if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; o.segs = runSegs; } });
-      if (job.sbi) await addSbi(job, spec, runDir, runBase, agreed);
-      if (spec.outMode === 'stream') await autoWriteM3u(job, runRootDir);
-      if (!job.aborted) await publishOutputs(job, r2);
-    } catch (e) {
-      job.state = e && e.canceled && !job.storageRefused ? 'canceled' : 'error';
-      if (job.storageRefused) job.errorText = 'Repair stopped because storage was unavailable and the memory fallback was declined.';
-      else if (!e || !e.canceled) job.errorText = e && e.message || String(e);
-      await Store.removeJob(job.id);
-    } finally {
-      Recovery.running(null);
-      await Store.removeJob(tmpId);
-      job.runBase = '';
-    }
-    if (job.aborted && jobs.indexOf(job) < 0) return;
-    if (job.state === 'done') await verifyNewOutput(job);
-    refreshJob(job, true);
-    return;
-  }
-  appendLog(job, '$ ' + spec.cmdline);
+  job.storageRefused = false;
+  // 2-step CHD container/layout repair (extract to temp store -> re-create CHD -> clean temp store)
+  var rfix = spec.rebuild, rMode = rfix.mode, tmpId = job.id + '-rtmp', tmpMode = Store.available ? 'opfs' : 'mem';
   Recovery.running(job);
-  if (spec.outMode === 'opfs' && spec.expected) {
-    var est = await Store.estimate();
-    var free = est && est.quota ? Math.max(0, est.quota - est.usage) : 0;
-    if (est && est.quota && free < spec.expected * 1.05) {
-      appendLog(job, 'Warning: browser storage may be too small (' + fmtBytes(free) + ' free, about ' + fmtBytes(spec.expected) + ' needed).');
-      toast('Browser storage may be too small for this job (' + fmtBytes(free) + ' free).', 'err');
+  var t0r = performance.now();
+  appendLog(job, '$ ' + spec.cmdline);
+  try {
+    var extCmd = rMode === 'dvd-to-cd' ? 'extractdvd' : 'extractcd';
+    var extOut = rMode === 'gdi-to-cd' ? 'tmp.gdi' : rMode === 'dvd-to-cd' ? 'tmp.iso' : 'tmp.cue';
+    var extArgs = [extCmd, '-i', '/in/' + job.files[0].name, '-o', '/out/' + extOut].concat(chdInputs(job).parentArgs);
+    setProgress(job, null, 'Step 1 of 2: Extracting…');
+    job.run = Engine.run({
+      jobId: tmpId, dirPath: Store.claim(tmpId), args: extArgs, inputs: spec.inputs, writable: [],
+      slots: rMode === 'dvd-to-cd' ? 2 : ((job.info && job.info.tracks) || 99) + 3, helpers: readHelpers(), outMode: tmpMode,
+      onStorage: storageGuard(job, tmpMode, spec.expected + memoryNeed(spec)), onNotice: repairNotice,
+      onLine: function (s, t) { appendLog(job, t); },
+      onProgress: function (t) { var m = /([\d.]+)% complete/.exec(t); if (m) setProgress(job, parseFloat(m[1]) * 0.4, 'Step 1 of 2: Extracting ' + parseFloat(m[1]).toFixed(1) + '%'); }
+    });
+    var r1 = await job.run.promise;
+    if (r1.code !== 0) throw new Error(r1.error || 'Step 1 extract failed (code ' + r1.code + ').');
+    var step2Inputs = [], heldBytes = 0;
+    for (var ri2 = 0; ri2 < (r1.outputs || []).length; ri2++) {
+      var ro = r1.outputs[ri2];
+      var rf = ro.kind === 'blob' ? ro.blob : await Store.file(tmpId, ro.slot);
+      if (ro.kind === 'blob') heldBytes += rf.size;
+      step2Inputs.push({ name: ro.name, blob: rf });
     }
+    if (job.aborted) throw { canceled: true };
+    var crCmd = (rMode === 'cd-to-dvd' || rMode === 'cd-to-dvd-2048') ? 'createdvd' : 'createcd';
+    var crIn = crCmd === 'createdvd'
+      ? ((step2Inputs.find(function (x) { return /\.(bin|iso)$/i.test(x.name); }) || step2Inputs[0]).name)
+      : extOut;
+    var crArgs = [crCmd, '-i', '/in/' + crIn, '-o', '/out/' + runBase + '.chd', '--codecplan', '--libdeflate'];
+    if (rMode === 'cd-to-dvd-2048') crArgs.push('-hs', '2048');
+    setProgress(job, 40, 'Step 2 of 2: Creating repaired CHD…');
+    job.run = Engine.run({
+      onStorage: storageGuard(job, spec.outMode, heldBytes + spec.expected), onNotice: repairNotice,
+      jobId: job.id, dirPath: Store.claim(job.id), args: crArgs, inputs: step2Inputs, writable: [],
+      slots: 2, helpers: threadCount() > 1 ? threadCount() : 0, outMode: spec.outMode, outDir: runDir, agreed: agreed,
+      onLine: function (s, t) { appendLog(job, t); },
+      onProgress: function (t) { var m = /([\d.]+)% complete/.exec(t); if (m) setProgress(job, 40 + parseFloat(m[1]) * 0.6, 'Step 2 of 2: Compressing ' + parseFloat(m[1]).toFixed(1) + '%'); }
+    });
+    var r2 = await job.run.promise;
+    if (r2.code !== 0) throw new Error(r2.error || 'Step 2 create failed (code ' + r2.code + ').');
+    if (job.aborted) throw { canceled: true };
+    job.elapsed = performance.now() - t0r;
+    job.state = 'done';
+    job.folderName = spec.outMode === 'stream' && runDir ? (runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name) : '';
+    job.outputs = (r2.outputs || []).filter(function (o) { return o.name; });
+    job.outputs.forEach(function (o) { if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; o.segs = runSegs; } });
+    if (job.sbi) await addSbi(job, spec, runDir, runBase, agreed);
+    if (spec.outMode === 'stream') await autoWriteM3u(job, runRootDir);
+    if (!job.aborted) await publishOutputs(job, r2);
+  } catch (e) {
+    job.state = e && e.canceled && !job.storageRefused ? 'canceled' : 'error';
+    if (job.storageRefused) job.errorText = 'Repair stopped because storage was unavailable and the memory fallback was declined.';
+    else if (!e || !e.canceled) job.errorText = e && e.message || String(e);
+    await Store.removeJob(job.id);
+  } finally {
+    Recovery.running(null);
+    await Store.removeJob(tmpId);
+    job.runBase = '';
   }
-  if (job.aborted) { job.runBase = ''; Recovery.running(null); job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
-  var customWorker = spec.cisoWrite ? 'ciso-write' : spec.xisoRepack ? 'xiso-repack' : spec.cdiExtract ? 'cdi-extract' : '';
-  var extraMsg = spec.cisoWrite ? Object.assign({ blob: job.files[0].file }, spec.cisoWrite)
-    : spec.xisoRepack ? Object.assign({ blob: job.files[0].file }, spec.xisoRepack)
-    : spec.cdiExtract ? Object.assign({ blob: job.files[0].file }, spec.cdiExtract)
-    : null;
-  var fingerprintAt = performance.now(), safeCheckpoint = null, suspect = false;
-  var ckptOpt = null, inputsMeta = [], resumeInfo = job.resumeFrom;
+  if (job.aborted && jobs.indexOf(job) < 0) return;
+  if (job.state === 'done') await verifyNewOutput(job);
+  refreshJob(job, true);
+}
+
+// The checkpoints of this run, and the one it goes on from
+async function planRecovery(job, r) {
+  var spec = r.spec, at = performance.now();
+  r.ckpt = null; r.inputs = []; r.resume = job.resumeFrom;
   if (canCheckpoint(job, spec)) {
     try {
       for (var mi = 0; mi < spec.inputs.length; mi++) {
         var input = spec.inputs[mi];
-        if (input.blob) inputsMeta.push({ name: input.name, size: input.blob.size, fp: await sourceFingerprint(input.blob) });
+        if (input.blob) r.inputs.push({ name: input.name, size: input.blob.size, fp: await sourceFingerprint(input.blob) });
       }
-      ckptOpt = {
+      r.ckpt = {
         enabled: true, stride: DEBUG.ckptStride || 0, short: lowBattery,
-        meta: { title: job.title, outName: runBase + '.chd', cmd: spec.args[0], argsSig: checkpointSignature(spec), inputs: inputsMeta }
+        meta: { title: job.title, outName: r.base + '.chd', cmd: spec.args[0], argsSig: checkpointSignature(spec), inputs: r.inputs }
       };
     } catch (e) { appendLog(job, 'Recovery unavailable. Could not fingerprint all inputs.'); }
-    if (job.aborted) { job.runBase = ''; Recovery.running(null); job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
+    if (job.aborted) return;
   }
-  phases.fingerprintMs = performance.now() - fingerprintAt;
-  // the checkpoint stays listed, for the conversion that it belongs to
-  function dropCheckpoint() {
-    Recovery.resumable.push(resumeInfo);
-    resumeInfo = job.resumeFrom = null;
-    renderEarlier();
-    appendLog(job, 'Source or conversion settings changed. Starting from the beginning.');
-    toast('The checkpoint does not match this conversion. Starting from the beginning.');
-  }
-  if (resumeInfo && (!ckptOpt || resumeInfo.argsSig !== ckptOpt.meta.argsSig ||
-      JSON.stringify(resumeInfo.inputs) !== JSON.stringify(inputsMeta))) dropCheckpoint();
-  var storeId = resumeInfo ? resumeInfo.jobId : job.id;
-  var storeSess = resumeInfo ? resumeInfo.session : Store.session;
-  job.storeId = storeId;
-  job.storeSession = storeSess;
-  var runDirPath = resumeInfo ? Store.dirPath(storeId, storeSess) : Store.claim(job.id);
-  var t0 = performance.now(), lastPhase = '', workerError = '', rates = [], heartbeat = t0;
-  var hiddenAt = document.hidden ? t0 : 0, hiddenMs = 0, binary = false, startOver = false;
-  phases.setupMs = t0 - phases.setupAt;
-  delete phases.setupAt;
+  job.phases.fingerprintMs = performance.now() - at;
+  if (r.resume && (!r.ckpt || r.resume.argsSig !== r.ckpt.meta.argsSig ||
+      JSON.stringify(r.resume.inputs) !== JSON.stringify(r.inputs))) dropCheckpoint(job, r);
+  r.storeId = job.storeId = r.resume ? r.resume.jobId : job.id;
+  r.session = job.storeSession = r.resume ? r.resume.session : Store.session;
+  r.path = r.resume ? Store.dirPath(r.storeId, r.session) : Store.claim(job.id);
+}
+// the checkpoint stays listed, for the conversion that it belongs to
+function dropCheckpoint(job, r) {
+  Recovery.resumable.push(r.resume);
+  r.resume = job.resumeFrom = null;
+  renderEarlier();
+  appendLog(job, 'Source or conversion settings changed. Starting from the beginning.');
+  toast('The checkpoint does not match this conversion. Starting from the beginning.');
+}
+function forgetStore(r) { return Store.removeJob(r.storeId, r.session !== Store.session ? r.session : undefined); }
+
+// Time, speed and progress of a run. quiet: nothing else notices if it stops (no helpers), so say so
+function runClock(job, quiet) {
+  var t0 = performance.now(), lastPhase = '', rates = [], heartbeat = t0;
+  var hiddenAt = document.hidden ? t0 : 0, hiddenMs = 0;
   function onRunVis() {
     rates = [];
     heartbeat = performance.now();
@@ -5117,27 +5131,97 @@ async function runJobNow(job) {
     setProgress(job, pct, phase + ' ' + pct.toFixed(1) + '%', bits);
     if (job === current) document.title = Math.floor(pct) + '% · ' + job.title + ' · Discpress';
   }
-  var monitor = spec.helpers ? null : setInterval(function () {
+  var monitor = !quiet ? null : setInterval(function () {
     if (!document.hidden && performance.now() - heartbeat >= 30000 && job.state === 'running') {
       setProgress(job, null, 'No update for 30 seconds. You can wait or cancel and retry.');
       heartbeat = performance.now();
     }
   }, 5000);
   document.addEventListener('visibilitychange', onRunVis);
+  return {
+    progress: progress,
+    restart: function () { rates = []; },
+    ms: function () { return performance.now() - t0; },
+    hiddenMs: function () { return hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0); },
+    stop: function () { clearInterval(monitor); document.removeEventListener('visibilitychange', onRunVis); }
+  };
+}
+
+// Runs chdman (or the writer of another format) and keeps what it makes. True: run the job again
+async function convert(job, r) {
+  var spec = r.spec, phases = job.phases;
+  appendLog(job, '$ ' + spec.cmdline);
+  Recovery.running(job);
+  if (spec.outMode === 'opfs' && spec.expected) {
+    var est = await Store.estimate();
+    var free = est && est.quota ? Math.max(0, est.quota - est.usage) : 0;
+    if (est && est.quota && free < spec.expected * 1.05) {
+      appendLog(job, 'Warning: browser storage may be too small (' + fmtBytes(free) + ' free, about ' + fmtBytes(spec.expected) + ' needed).');
+      toast('Browser storage may be too small for this job (' + fmtBytes(free) + ' free).', 'err');
+    }
+  }
+  if (job.aborted) { Recovery.running(null); endCanceled(job); return false; }
+  await planRecovery(job, r);
+  if (job.aborted) { Recovery.running(null); endCanceled(job); return false; }
+  r.writer = spec.cisoWrite ? 'ciso-write' : spec.xisoRepack ? 'xiso-repack' : spec.cdiExtract ? 'cdi-extract' : '';
+  r.saved = null; r.suspect = false; r.workerError = ''; r.redump = []; r.startOver = false;
+  r.clock = runClock(job, !spec.helpers);
+  phases.setupMs = performance.now() - phases.setupAt;
+  delete phases.setupAt;
+  startEngine(job, r);
+  try {
+    var res = await job.run.promise;
+    recordRun(job, r, res);
+    if (!(res.code === 0 ? await keepResults(job, r, res) : chdmanFailed(job, r, res))) return false;
+  } catch (e) {
+    runBroke(job, r, e);
+  } finally {
+    if (r.tuneOver) r.tuneOver();
+    r.clock.stop();
+    job.runBase = '';
+  }
+  if (r.startOver) {
+    job.retryLog = job.log.slice();
+    return true;
+  }
+  if (job.state === 'error' && engineFailure(job.errorText)) {
+    // Retry once at reduced concurrency. An engine trap always starts fresh.
+    if (!job.engineRetried && !job.aborted && jobs.indexOf(job) >= 0) {
+      job.engineRetried = true;
+      job.phases.retryReason = job.resumeFrom ? 'helper deadline, checkpoint' : 'engine failure, restart';
+      job.phases.retryMs = r.clock.ms();
+      appendLog(job, 'The browser\u2019s WebAssembly engine failed (' + job.errorText.split('\n')[0] + '). Converting again\u2026');
+      job.retryLog = job.log.slice();
+      if (!job.resumeFrom && await r.stopped(forgetStore(r))) return false;
+      if (!job.aborted && jobs.indexOf(job) >= 0) return true;
+    }
+    if (!job.resumeFrom) forgetStore(r);
+    job.errorText += '\n' + ENGINE_HINT;
+  }
+  job.engineRetried = false;
+  refreshJob(job, true);
+  return false;
+}
+
+function startEngine(job, r) {
+  var spec = r.spec, phases = job.phases, customWorker = r.writer;
+  var extraMsg = spec.cisoWrite ? Object.assign({ blob: job.files[0].file }, spec.cisoWrite)
+    : spec.xisoRepack ? Object.assign({ blob: job.files[0].file }, spec.xisoRepack)
+    : spec.cdiExtract ? Object.assign({ blob: job.files[0].file }, spec.cdiExtract)
+    : null;
   job.xisoMeta = null;
-  var verifyRedump = [];
-  if (tune) tuneOver = Tuning.during();
+  var tuneOver = r.tuneOver = r.tune ? Tuning.during() : null, binary = false;
   job.run = Engine.run({
-    tune: tune,
+    tune: r.tune,
     onTuned: function (m) {
-      phases.tuningMs = performance.now() - t0;
+      phases.tuningMs = r.clock.ms();
       Tuning.adopt(Object.assign({ cap: spec.helpers }, m), phases.workload === 'general' ? presetSpeed(job) : 1);
       tuneOver();
     },
     workerType: customWorker || 'run', extraMsg: extraMsg,
-    jobId: storeId, dirPath: runDirPath, args: spec.args, inputs: spec.inputs, writable: spec.writable,
-    slots: spec.slots, helpers: spec.helpers, outMode: spec.outMode, outDir: runDir, agreed: agreed,
-    ckpt: ckptOpt, resume: !!resumeInfo,
+    jobId: r.storeId, dirPath: r.path, args: spec.args, inputs: spec.inputs, writable: spec.writable,
+    slots: spec.slots, helpers: spec.helpers, outMode: spec.outMode, outDir: r.dir, agreed: r.agreed,
+    ckpt: r.ckpt, resume: !!r.resume,
     outputBudget: memoryNeed(Object.assign({}, spec, { outMode: 'mem' })),
     // tests: 'one' or 'all' helpers fail on the first run, 'always' (all) on every run
     debugFail: DEBUG.failHelpers === 'hash' ? null : DEBUG.failHelpers === 'always' ? 'all' : job.engineRetried ? null : DEBUG.failHelpers,
@@ -5145,7 +5229,7 @@ async function runJobNow(job) {
     plain: !!job.engineRetried,
     onLine: function (s, t) {
       var rm = job.kind === 'chd' && job.action === 'verify' && /^Redump:\s+(\d+)\s+([0-9a-fA-F]{8})\s+(.+)$/.exec(t);
-      if (rm) { verifyRedump.push({ size: +rm[1], crc: rm[2].toUpperCase(), name: rm[3].trim() }); return; }
+      if (rm) { r.redump.push({ size: +rm[1], crc: rm[2].toUpperCase(), name: rm[3].trim() }); return; }
       appendLog(job, t);
       var fm = /final ratio = ([\d.]+)%/.exec(t);
       if (fm) setProgress(job, 100, 'Finishing…', [fm[1] + '% of the original']);
@@ -5156,21 +5240,21 @@ async function runJobNow(job) {
       if (!customWorker && m.phase === 5) { setProgress(job, 100, 'Finishing…'); return; }
       var phase = spec.xisoRepack ? 'Repacking XISO' : spec.cdiExtract ? 'Extracting .cdi' :
         !customWorker && m.phase === 2 ? 'Examining parent' : 'Compressing';
-      progress(phase, pct, m.ratio > 0 && !spec.cdiExtract ? m.ratio.toFixed(1) : '');
+      r.clock.progress(phase, pct, m.ratio > 0 && !spec.cdiExtract ? m.ratio.toFixed(1) : '');
     },
     onCkpt: function (m) {
       job.ckptPct = m.pct;
-      safeCheckpoint = {
-        jobId: storeId, session: storeSess, title: job.title, outName: runBase + '.chd',
-        pct: m.pct, nextHunk: m.nextHunk, hunkCount: m.hunkCount, inputs: inputsMeta || [],
-        argsSig: ckptOpt && ckptOpt.meta ? ckptOpt.meta.argsSig : '', ts: Date.now()
+      r.saved = {
+        jobId: r.storeId, session: r.session, title: job.title, outName: r.base + '.chd',
+        pct: m.pct, nextHunk: m.nextHunk, hunkCount: m.hunkCount, inputs: r.inputs,
+        argsSig: r.ckpt ? r.ckpt.meta.argsSig : '', ts: Date.now()
       };
-      Recovery.checkpoint(safeCheckpoint, storeSess);
+      Recovery.checkpoint(r.saved, r.session);
     },
     onResumed: function (m) {
       job.resumedAt = m.pct;
-      safeCheckpoint = resumeInfo;
-      rates = [];
+      r.saved = r.resume;
+      r.clock.restart();
       appendLog(job, 'Resumed from checkpoint at ' + m.pct.toFixed(1) + '% (hunk ' + m.nextHunk + ' of ' + m.hunkCount + ').');
       setProgress(job, m.pct, 'Resuming ' + m.pct.toFixed(1) + '%');
     },
@@ -5178,140 +5262,124 @@ async function runJobNow(job) {
       if (stalledProgress(t)) { if (!job.stalled) { job.stalled = true; job.run.cancel(); } return; }
       var m = /^\s*([A-Za-z][A-Za-z ]*?),\s*([\d.]+)% complete(?:.*ratio=([\d.]+)%)?/.exec(t);
       if (!m) return;
-      if (!binary || !/^(Compressing|Examining parent)$/i.test(m[1])) progress(m[1], parseFloat(m[2]), m[3]);
+      if (!binary || !/^(Compressing|Examining parent)$/i.test(m[1])) r.clock.progress(m[1], parseFloat(m[2]), m[3]);
     },
     onNotice: function (m) {
       if (m.level !== 'debug') appendLog(job, m.message);
-      if (m.level === 'error') { toast(m.message, 'err'); workerError = workerError || m.message; }
+      if (m.level === 'error') { toast(m.message, 'err'); r.workerError = r.workerError || m.message; }
       if (/^A helper thread stopped/.test(m.message)) {
         job.helperStopped = true;
-        if (!/no result after a second deadline/.test(m.message)) suspect = true;
+        if (!/no result after a second deadline/.test(m.message)) r.suspect = true;
       }
     },
     onScan: function (f) { setProgress(job, null, 'Reading the ECM image\u2026 ' + Math.floor(f * 100) + '%'); },
-    onStorage: storageGuard(spec.outMode, memoryNeed(Object.assign({}, spec, { outMode: 'mem' })))
+    onStorage: storageGuard(job, spec.outMode, memoryNeed(Object.assign({}, spec, { outMode: 'mem' })))
   });
-  try {
-    var res = await job.run.promise;
-    job.elapsed = performance.now() - t0;
-    phases.hiddenMs = hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0);
-    phases.identQueueMs = job.selectionMs;
-    phases.identMs = job.identMs;
-    phases.worker = res.metrics;
-    phases.heapBytes = res.memBytes;
-    phases.warmBytes = Engine.pooledBytes();
-    phases.storage = job.storage;
-    phases.helpers = spec.helpers;
-    phases.cap = Tuning.cap;
-    phases.selection = settings.threads !== 'auto' ? 'manual' : Tuning.result ? 'measured' : 'provisional'; // (measured: maybe by this run)
-    phases.helperReplay = !!job.helperStopped;
-    lastConversion = phases;
-    if (res.error) appendLog(job, res.error);
-    if (res.code === 0) {
-      if (job.kind === 'chd' && job.action === 'verify') {
-        job.unverified = verificationGap(job.log);
-        if (verifyRedump.length) await applyRedumpOutputs(job, verifyRedump);
-        else await redumpCheck(job);
-      }
-      if (job.aborted || jobs.indexOf(job) < 0) { Recovery.running(null); job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return; }
-      job.state = 'done';
-      job.resumeFrom = null;
-      job.folderName = spec.outMode === 'stream' && runDir ? (runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name) : '';
-      job.outputs = (res.outputs || []).filter(function (o) { return o.name; }).sort(function (a, b) {
-        var ea = /\.(cue|gdi|toc)$/i.test(a.name) ? 0 : 1, eb = /\.(cue|gdi|toc)$/i.test(b.name) ? 0 : 1;
-        return ea - eb || a.name.localeCompare(b.name, undefined, { numeric: true });
-      });
-      job.outputs.forEach(function (o) {
-        if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; o.segs = runSegs; }
-        if (o.kind === 'opfs') {
-          o.storeJobId = storeId;
-          if (storeSess !== Store.session) o.session = storeSess;
-        }
-      });
-      job.xisoMeta = res.xisoMeta || null;
-      if (job.kind === 'chd' && job.action === 'info') job.lastInfo = parseInfo(job.log);
-      if (!customWorker && (job.kind === 'create' || job.action === 'repair') && job.sbi) await addSbi(job, spec, runDir, runBase, agreed);
-      if (job.aborted || jobs.indexOf(job) < 0) { Recovery.running(null); return; }
-      if (job.identState === 'done') renameOutputs(job); // the checksum finished while converting
-      if (spec.outMode === 'stream' && runRootDir) await autoWriteM3u(job, runRootDir);
-      // done (a reload from now on loses nothing that ran: the results are recorded instead)
-      Recovery.running(null);
-      var published = await publishOutputs(job, res);
-      if (job.aborted || jobs.indexOf(job) < 0) return;
-      if (published && ckptOpt) await Store.clearCheckpoint(storeId, storeSess);
-      if (job.kind === 'create' || job.action === 'repair') await verifyNewOutput(job);
-      // During multi-job batches, prune finished zip OPFS staging if free space gets tight (< 2 GiB)
-      if (queue.length > 0 && job.files.some(function (f) { return f.file && f.file.unzipDir; })) {
-        var est2 = await Store.estimate();
-        if (est2 && est2.quota && (est2.quota - est2.usage) < 2 * 1073741824) {
-          job.files.forEach(function (f) { if (f.file && f.file.unzipDir) delete f.file.unzipDir; });
-          if (job.descFile && job.descFile.unzipDir) delete job.descFile.unzipDir;
-          if (job.subFile && job.subFile.unzipDir) delete job.subFile.unzipDir;
-          job.zipPruned = true;
-          Unzip.prune();
-        }
-      }
-    } else {
-      Recovery.running(null);
-      job.state = 'error';
-      if (res.readFail) { job.resumeFrom = null; job.errorText = readFailHint(res.error); Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined); refreshJob(job, true); return; }
-      // (a helper that stopped, whose work the others did, isn't why)
-      var errs = job.log.filter(function (l) { return /error|failed|invalid|unsupported|missing|not /i.test(l) && !/^\$ |^A helper thread stopped/.test(l); });
-      job.errorText = (errs.slice(-3).join('\n') || res.error || 'chdman exited with code ' + res.code) + (job.action === 'verify' ? '' : '');
-      if (engineFailure(res.error)) job.errorText = res.error; // the job worker's WebAssembly trapped
-      // the worker's own report (a damaged compressed ISO, an unreadable input, full storage) explains chdman's error best
-      if (workerError && job.errorText.indexOf(workerError) < 0) job.errorText = workerError + '\n' + job.errorText;
-      if (job.kind === 'chd' && job.action === 'verify') job.errorText = 'Verification failed. ' + job.errorText;
-      if (res.prefixKept && safeCheckpoint) {
-        job.resumeFrom = safeCheckpoint;
-        job.errorText += ' The previous checkpoint is still available. Free some space before retrying.';
-      } else {
-        job.resumeFrom = null;
-        if (!engineFailure(job.errorText)) Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined);
-      }
-    }
-  } catch (e) {
-    Recovery.running(null);
-    startOver = !!(e.changed && resumeInfo && !job.aborted && jobs.indexOf(job) >= 0);
-    if (startOver) dropCheckpoint();
-    else if (e.canceled && job.stalled) { job.state = 'error'; job.errorText = STALLED; }
-    else if (e.canceled && job.storageRefused) { job.state = 'error'; job.errorText = 'The browser\u2019s storage wasn\u2019t available for this job, so it stopped rather than keep its results in memory. Try again in a moment.'; }
-    else if (e.canceled) { job.state = 'canceled'; }
-    else { job.state = 'error'; job.errorText = readFailHint(e.message); appendLog(job, e.message); }
-    // Only a missed deadline leaves the coordinator's last flushed prefix trusted.
-    if (startOver) { /* the checkpoint keeps its files */ }
-    else if (!e.canceled && !suspect && safeCheckpoint && /^Multi-core compression failed \(no result/.test(e.message)) {
-      job.resumeFrom = safeCheckpoint;
-    } else {
-      safeCheckpoint = job.resumeFrom = null;
-      if (!engineFailure(job.errorText)) Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined);
-    }
-  } finally {
-    if (tuneOver) tuneOver();
-    clearInterval(monitor);
-    job.runBase = '';
-    document.removeEventListener('visibilitychange', onRunVis);
+}
+function recordRun(job, r, res) {
+  var phases = job.phases;
+  job.elapsed = r.clock.ms();
+  phases.hiddenMs = r.clock.hiddenMs();
+  phases.identQueueMs = job.selectionMs;
+  phases.identMs = job.identMs;
+  phases.worker = res.metrics;
+  phases.heapBytes = res.memBytes;
+  phases.warmBytes = Engine.pooledBytes();
+  phases.storage = job.storage;
+  phases.helpers = r.spec.helpers;
+  phases.cap = Tuning.cap;
+  phases.selection = settings.threads !== 'auto' ? 'manual' : Tuning.result ? 'measured' : 'provisional'; // (measured: maybe by this run)
+  phases.helperReplay = !!job.helperStopped;
+  lastConversion = phases;
+  if (res.error) appendLog(job, res.error);
+}
+// chdman is done: checks and names the results, stores them, and verifies the CHD if asked to. False: the
+// job was canceled or removed meanwhile
+async function keepResults(job, r, res) {
+  var spec = r.spec, runDir = r.dir, runRootDir = r.rootDir, runSegs = r.segs;
+  if (job.kind === 'chd' && job.action === 'verify') {
+    job.unverified = verificationGap(job.log);
+    if (r.redump.length) await applyRedumpOutputs(job, r.redump);
+    else await redumpCheck(job);
   }
-  if (startOver) {
-    job.retryLog = job.log.slice();
-    return runJobNow(job);
-  }
-  if (job.state === 'error' && engineFailure(job.errorText)) {
-    // Retry once at reduced concurrency. An engine trap always starts fresh.
-    if (!job.engineRetried && !job.aborted && jobs.indexOf(job) >= 0) {
-      job.engineRetried = true;
-      phases.retryReason = job.resumeFrom ? 'helper deadline, checkpoint' : 'engine failure, restart';
-      phases.retryMs = performance.now() - t0;
-      appendLog(job, 'The browser\u2019s WebAssembly engine failed (' + job.errorText.split('\n')[0] + '). Converting again\u2026');
-      job.retryLog = job.log.slice();
-      if (!job.resumeFrom && await stopped(Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined))) return;
-      if (!job.aborted && jobs.indexOf(job) >= 0) return runJobNow(job);
+  if (job.aborted || jobs.indexOf(job) < 0) { Recovery.running(null); job.state = 'canceled'; if (jobs.indexOf(job) >= 0) refreshJob(job, true); return false; }
+  job.state = 'done';
+  job.resumeFrom = null;
+  job.folderName = spec.outMode === 'stream' && runDir ? (runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name) : '';
+  job.outputs = (res.outputs || []).filter(function (o) { return o.name; }).sort(function (a, b) {
+    var ea = /\.(cue|gdi|toc)$/i.test(a.name) ? 0 : 1, eb = /\.(cue|gdi|toc)$/i.test(b.name) ? 0 : 1;
+    return ea - eb || a.name.localeCompare(b.name, undefined, { numeric: true });
+  });
+  job.outputs.forEach(function (o) {
+    if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; o.segs = runSegs; }
+    if (o.kind === 'opfs') {
+      o.storeJobId = r.storeId;
+      if (r.session !== Store.session) o.session = r.session;
     }
-    if (!job.resumeFrom) Store.removeJob(storeId, storeSess !== Store.session ? storeSess : undefined);
-    job.errorText += '\n' + ENGINE_HINT;
+  });
+  job.xisoMeta = res.xisoMeta || null;
+  if (job.kind === 'chd' && job.action === 'info') job.lastInfo = parseInfo(job.log);
+  if (!r.writer && (job.kind === 'create' || job.action === 'repair') && job.sbi) await addSbi(job, spec, runDir, r.base, r.agreed);
+  if (job.aborted || jobs.indexOf(job) < 0) { Recovery.running(null); return false; }
+  if (job.identState === 'done') renameOutputs(job); // the checksum finished while converting
+  if (spec.outMode === 'stream' && runRootDir) await autoWriteM3u(job, runRootDir);
+  // done (a reload from now on loses nothing that ran: the results are recorded instead)
+  Recovery.running(null);
+  var published = await publishOutputs(job, res);
+  if (job.aborted || jobs.indexOf(job) < 0) return false;
+  if (published && r.ckpt) await Store.clearCheckpoint(r.storeId, r.session);
+  if (job.kind === 'create' || job.action === 'repair') await verifyNewOutput(job);
+  // During multi-job batches, prune finished zip OPFS staging if free space gets tight (< 2 GiB)
+  if (queue.length > 0 && job.files.some(function (f) { return f.file && f.file.unzipDir; })) {
+    var est2 = await Store.estimate();
+    if (est2 && est2.quota && (est2.quota - est2.usage) < 2 * 1073741824) {
+      job.files.forEach(function (f) { if (f.file && f.file.unzipDir) delete f.file.unzipDir; });
+      if (job.descFile && job.descFile.unzipDir) delete job.descFile.unzipDir;
+      if (job.subFile && job.subFile.unzipDir) delete job.subFile.unzipDir;
+      job.zipPruned = true;
+      Unzip.prune();
+    }
   }
-  job.engineRetried = false;
-  refreshJob(job, true);
+  return true;
+}
+// chdman ended with an error: what to tell the user. False: nothing more to do
+function chdmanFailed(job, r, res) {
+  Recovery.running(null);
+  job.state = 'error';
+  if (res.readFail) { job.resumeFrom = null; job.errorText = readFailHint(res.error); forgetStore(r); refreshJob(job, true); return false; }
+  // (a helper that stopped, whose work the others did, isn't why)
+  var errs = job.log.filter(function (l) { return /error|failed|invalid|unsupported|missing|not /i.test(l) && !/^\$ |^A helper thread stopped/.test(l); });
+  job.errorText = errs.slice(-3).join('\n') || res.error || 'chdman exited with code ' + res.code;
+  if (engineFailure(res.error)) job.errorText = res.error; // the job worker's WebAssembly trapped
+  // the worker's own report (a damaged compressed ISO, an unreadable input, full storage) explains chdman's error best
+  if (r.workerError && job.errorText.indexOf(r.workerError) < 0) job.errorText = r.workerError + '\n' + job.errorText;
+  if (job.kind === 'chd' && job.action === 'verify') job.errorText = 'Verification failed. ' + job.errorText;
+  if (res.prefixKept && r.saved) {
+    job.resumeFrom = r.saved;
+    job.errorText += ' The previous checkpoint is still available. Free some space before retrying.';
+  } else {
+    job.resumeFrom = null;
+    if (!engineFailure(job.errorText)) forgetStore(r);
+  }
+  return true;
+}
+// the run was canceled, or its worker or storage failed
+function runBroke(job, r, e) {
+  Recovery.running(null);
+  r.startOver = !!(e.changed && r.resume && !job.aborted && jobs.indexOf(job) >= 0);
+  if (r.startOver) dropCheckpoint(job, r);
+  else if (e.canceled && job.stalled) { job.state = 'error'; job.errorText = STALLED; }
+  else if (e.canceled && job.storageRefused) { job.state = 'error'; job.errorText = 'The browser\u2019s storage wasn\u2019t available for this job, so it stopped rather than keep its results in memory. Try again in a moment.'; }
+  else if (e.canceled) { job.state = 'canceled'; }
+  else { job.state = 'error'; job.errorText = readFailHint(e.message); appendLog(job, e.message); }
+  // Only a missed deadline leaves the coordinator's last flushed prefix trusted.
+  if (r.startOver) { /* the checkpoint keeps its files */ }
+  else if (!e.canceled && !r.suspect && r.saved && /^Multi-core compression failed \(no result/.test(e.message)) {
+    job.resumeFrom = r.saved;
+  } else {
+    r.saved = job.resumeFrom = null;
+    if (!engineFailure(job.errorText)) forgetStore(r);
+  }
 }
 
 // Results kept in memory (no private storage: a page opened as a file in Chrome or Edge, an older
