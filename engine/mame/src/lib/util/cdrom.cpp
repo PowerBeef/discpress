@@ -1026,7 +1026,13 @@ std::error_condition cdrom_file::parse_metadata(chd_file *chd, toc &toc)
 
 	/* if we got any tracks this way, we're done */
 	if (toc.numtrks > 0)
+	{
+		/* Discpress: every track needs a sector size: extractcd divides by it (damaged metadata can repeat or skip a track number) */
+		for (uint32_t i = 0; i < toc.numtrks; i++)
+			if (toc.tracks[i].datasize == 0)
+				return chd_file::error::INVALID_DATA;
 		return std::error_condition();
+	}
 
 	osd_printf_info("toc.numtrks = %u?!\n", toc.numtrks);
 
@@ -1081,6 +1087,11 @@ std::error_condition cdrom_file::parse_metadata(chd_file *chd, toc &toc)
 			toc.tracks[i].extraframes = swapendian_int32(toc.tracks[i].extraframes);
 		}
 	}
+
+	/* Discpress: as above, for the old-style metadata */
+	for (uint32_t i = 0; i < toc.numtrks; i++)
+		if (toc.tracks[i].datasize == 0)
+			return chd_file::error::INVALID_DATA;
 
 	return std::error_condition();
 }

@@ -1018,7 +1018,7 @@ std::error_condition chd_file::codec_process_hunk(uint32_t hunknum)
 					}
 
 				case V34_MAP_ENTRY_TYPE_PARENT_HUNK:
-					if (UNEXPECTED(m_parent_missing))
+					if (UNEXPECTED(m_parent_missing || !m_parent)) // Discpress: or a map that names a parent the header doesn't (damaged)
 						return std::error_condition(error::REQUIRES_PARENT);
 					return m_parent->codec_process_hunk(blockoffs);
 				}
@@ -1067,7 +1067,7 @@ std::error_condition chd_file::codec_process_hunk(uint32_t hunknum)
 					}
 
 				case COMPRESSION_PARENT:
-					if (UNEXPECTED(m_parent_missing))
+					if (UNEXPECTED(m_parent_missing || !m_parent)) // Discpress: or a map that names a parent the header doesn't (damaged)
 						return std::error_condition(error::REQUIRES_PARENT);
 					return m_parent->codec_process_hunk(blockoffs / (m_parent->hunk_bytes() / m_parent->unit_bytes()));
 				}
@@ -1180,7 +1180,7 @@ std::error_condition chd_file::read_hunk(uint32_t hunknum, void *buffer)
 					}
 
 				case V34_MAP_ENTRY_TYPE_PARENT_HUNK:
-					if (UNEXPECTED(m_parent_missing))
+					if (UNEXPECTED(m_parent_missing || !m_parent)) // Discpress: or a map that names a parent the header doesn't (damaged)
 						return std::error_condition(error::REQUIRES_PARENT);
 					return m_parent->read_hunk(blockoffs, dest);
 				}
@@ -1267,7 +1267,7 @@ std::error_condition chd_file::read_hunk(uint32_t hunknum, void *buffer)
 						}
 
 					case COMPRESSION_PARENT:
-						if (UNEXPECTED(m_parent_missing))
+						if (UNEXPECTED(m_parent_missing || !m_parent)) // Discpress: or a map that names a parent the header doesn't (damaged)
 							return std::error_condition(error::REQUIRES_PARENT);
 						return m_parent->read_bytes(blockoffs * m_parent->unit_bytes(), dest, m_hunkbytes);
 					}

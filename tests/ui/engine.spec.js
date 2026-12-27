@@ -1425,3 +1425,25 @@ test('hostile CD metadata, truncated CDROM_OLD metadata, oversubscribed Huffman,
     expect(r.code, nm).toBe(1);
   }
 });
+
+// A CHD v4 without a parent whose map takes a hunk from one, and CD metadata that gives the same track twice, so
+// that another track has no sector size: 0.289 and the engine up to 2.3.0 crash (a null pointer, and a division by
+// zero in extractcd). Both were found by fuzzing.
+test('a hunk from a parent the CHD doesn\'t have, or a CD track without a sector size, is an error', () => {
+  const orphan = tmp('orphan.chd'), head = Buffer.alloc(108), map = Buffer.alloc(4 * 16 + 16);
+  head.write('MComprHD', 0, 'latin1'); head.writeUInt32BE(108, 8); head.writeUInt32BE(4, 12);
+  head.writeUInt32BE(4, 24); head.writeBigUInt64BE(8192n, 28); head.writeUInt32BE(2048, 44); // 4 hunks of 2,048 bytes, no codec
+  for (let h = 0; h < 4; h++) map[h * 16 + 15] = 5; // V34_MAP_ENTRY_TYPE_PARENT_HUNK
+  map.write('EndOfListCookie', 4 * 16, 'latin1');
+  fs.writeFileSync(orphan, Buffer.concat([head, map]));
+  for (const cmd of ['extractraw', 'extracthd', 'extractdvd', 'copy']) {
+    const r = run(ENGINE, [cmd, '-i', orphan, '-o', tmp('orphan.out'), '-f']);
+    expect({ code: r.code, signal: r.signal }, `${cmd}: ${r.err}`).toEqual({ code: 1, signal: null });
+  }
+  const twice = tmp('twice.chd'), b = fs.readFileSync(makeChd('createcd', 'codec mix cd.cue')), at = b.lastIndexOf('TRACK:2 ');
+  expect(at).toBeGreaterThan(0);
+  b.write('TRACK:1 ', at, 'latin1');
+  fs.writeFileSync(twice, b);
+  const r = run(ENGINE, ['extractcd', '-i', twice, '-o', tmp('twice.cue'), '-ob', tmp('twice.bin'), '-f']);
+  expect({ code: r.code, signal: r.signal }, r.err).toEqual({ code: 1, signal: null });
+});
