@@ -5519,10 +5519,10 @@ function threadCount() {
   return Tuning.result ? Math.min(Tuning.result.threads, Tuning.cap) : Math.min(maxThreads, isMobile ? 4 : 8, Tuning.cap);
 }
 // helper workers for verify and extract, which decompress the hunks chdman is about to read. The job
-// worker stays busy reading, checking and writing (most of the work for DVDs), so it keeps a core.
+// worker waits for them more than half the time on two cores, so it isn't given a core of its own.
 function readHelpers() {
   var nt = threadCount();
-  return nt > 1 ? Math.max(1, Math.min(nt, cores - 1)) : 0;
+  return nt > 1 ? nt : 0;
 }
 // A short desktop job can finish sooner than a full calibration. Never persist a guess.
 function needsCalibration(bytes) {

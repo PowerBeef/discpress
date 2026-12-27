@@ -1,7 +1,11 @@
 // The automatic thread count: a one-off speed test per device decides how many
 // compression threads to use, instead of guessing from the device.
 import { test, expect, fixture } from '../support/app.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { expectBalanced } from '../support/compression.js';
+import { FIXTURES } from '../support/paths.js';
+import { nativeChdman, reference, sha1File, sharedCopy } from '../support/native.js';
 
 const tuning = page => page.evaluate(() => JSON.parse(localStorage.getItem('chdman-web-tuning') || 'null'));
 
@@ -87,6 +91,48 @@ test('a manual thread count skips the speed test', async ({ app, page }) => {
   await app.settled(card);
   await app.run(card);
   expect(await tuning(page)).toBeNull();
+});
+
+// They got one helper less than there are cores: on two cores a single helper decompressed everything
+// while the job worker, given the other core, waited for it more than half the time.
+test('verify and extract use a helper for every thread, and all of them work', async ({ app, page }) => {
+  test.skip(!nativeChdman(), 'needs native chdman to make the CHD');
+  const dir = path.join(FIXTURES, 'chd');
+  fs.mkdirSync(dir, { recursive: true });
+  sharedCopy(reference('createdvd', 'agent.iso'), path.join(dir, 'agent-helpers.chd'));
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    window.runs = [];
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m.type === 'run') {
+        const run = { command: m.args[0], helpers: m.ports.length };
+        const record = ({ data }) => {
+          if (data.type !== 'done') return;
+          this.removeEventListener('message', record);
+          run.working = data.metrics.batches.filter(n => n).length;
+          window.runs.push(run);
+        };
+        this.addEventListener('message', record);
+      }
+      return post.call(this, m, ...rest);
+    };
+  });
+  await app.open({ cores: 2 });
+  await app.add(['chd/agent-helpers.chd']);
+  const card = app.job('agent-helpers');
+  await app.settled(card);
+  await card.locator('.seg button', { hasText: 'Verify' }).click();
+  await app.run(card);
+  await expect(card).toContainText('Verified.');
+  await card.locator('.job-foot button', { hasText: 'Run again' }).click();
+  await card.locator('.seg button', { hasText: 'Extract' }).click();
+  await app.run(card);
+  const [out] = await app.downloads(card);
+  expect(sha1File(out.path)).toBe(sha1File(path.join(FIXTURES, 'agent.iso')));
+  expect((await page.evaluate(() => window.runs)).filter(r => r.command !== 'info')).toEqual([
+    { command: 'verify', helpers: 2, working: 2 },
+    { command: 'extractdvd', helpers: 2, working: 2 },
+  ]);
 });
 
 test('switching back to Automatic uses the measured count', async ({ app, page }) => {
