@@ -965,6 +965,20 @@ if args.bench:
     fixture('bench-dvd-cso', {
         'bench-dvd.cso': lambda: g.ciso(open(os.path.join(OUT, 'bench-dvd.iso'), 'rb').read()),
     }, force=force_bench, add=['bench-dvd.cso'], ref='bench-dvd.iso', job='create', disc='dvd', command='createdvd', sys='ps2', bench=True)
+    # two thirds of it already compressed (video, and archives as deflate leaves them), as on many games: codecs
+    # spend time on hunks they can't shrink
+    third = (args.dvd_mb << 20) // 6
+    fixture('bench-dvd-mixed', {
+        'bench-dvd-mixed.iso': lambda: g.pad_sectors(g.iso9660({
+            'SYSTEM.CNF': b'BOOT2 = cdrom0:\\SLUS_202.65;1\r\nVER = 1.00\r\n', 'SLUS_202.65': exe('SLUS_202.65'),
+            'DATA.BIN': g.filler(third, 96), 'MOVIE.PSS': g.video(third, 97),
+            'ARCHIVE.BIN': zlib.compress(g.filler(3 * third, 98), 6)[:third]}, 'BENCHMIX', 'PLAYSTATION')),
+    }, force=force_bench, add=['bench-dvd-mixed.iso'], job='create', disc='dvd', command='createdvd', sys='ps2', bench=True)
+    # an audio CD, where the job worker's own reading and hashing weigh most
+    fixture('bench-audio', {
+        'bench-audio.cue': lambda: cue([('bench-audio.bin', 'AUDIO', 0)]),
+        'bench-audio.bin': lambda: g.music(args.cd_mb * 2, 99),
+    }, force=force_bench, add=['bench-audio.cue', 'bench-audio.bin'], job='create', disc='cd', command='createcd', sys=None, ident='none', name='bench-audio', bench=True)
     with open(bench_stamp, 'w') as f:
         f.write(bench_cfg + '\n')
 

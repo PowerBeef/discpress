@@ -257,6 +257,18 @@ def filler(size, seed=1):
     return out.tobytes() + bytes(tail)
 
 
+def video(size, seed=1):
+    """Shaped like an MPEG program stream, a film or a game's cutscenes: 2,048-byte packs with fixed
+    headers around data that is already compressed, and now and then a pack of padding."""
+    rng = np.random.default_rng(seed)
+    packs = size // SECTOR
+    out = rng.integers(0, 256, (packs, SECTOR), dtype=np.uint8)
+    head = bytes.fromhex('000001ba44000400040101 89c3f8') + bytes.fromhex('000001e007ec8180052100010001')
+    out[:, :len(head)] = np.frombuffer(head, np.uint8)
+    out[::24, len(head):] = 0xff
+    return out.tobytes() + bytes(size - packs * SECTOR)
+
+
 # ---------------------------------------------------------------- ISO 9660
 
 DATE7 = bytes([100, 1, 1, 0, 0, 0, 0])            # 2000-01-01 00:00:00 UTC
