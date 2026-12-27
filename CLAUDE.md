@@ -12,7 +12,7 @@ Each release ships that one file twice, byte for byte: as the GitHub Release dow
   - `app/CLAUDE.md`: single-file assembly placeholders & syntax rules, `ui.js` / `ident.js` / `quirks.js` / `worker.js` runtime architecture, iOS/WebKit workarounds, warm worker pool, OPFS checkpoints, and all 15 `chdman-web-debug` flags.
   - `engine/CLAUDE.md`: MAME 0.289 fork rules, permissive licensing, Tier R/C/X contract, C++20 coroutines & browser hooks, `engine/libm`, compiler flag bans, and Emscripten `6.0.10` reproducibility.
   - `tests/CLAUDE.md`: dev-page loop, test server routes, interactive preview vs. Playwright suite, native chdman oracles, synthetic fixtures, and CI workflows.
-- **On-demand project skills** (`.agents/skills/`). Claude Code doesn't discover this folder. Open the matching `.agents/skills/<name>/SKILL.md` before that kind of work:
+- **On-demand project skills** (`.claude/skills/`):
   - `discpress-env-setup`: local macOS/Linux toolchain audit and bootstrap.
   - `discpress-app-dev`: editing `app/`, `db/`, or `VERSION`, previewing, testing, benchmarking, and assembling.
   - `discpress-engine-build`: modifying `engine/`, `wasm/`, or `build.sh`, diff/license/sanitizer checks, and reproducible `./build.sh`.
@@ -45,7 +45,7 @@ Run these commands from the repository root. The dev page is assembled from the 
 
 | Task | Command |
 |---|---|
-| Check environment and diagnose missing tools | `./.agents/skills/discpress-env-setup/scripts/check-env.sh` |
+| Check environment and diagnose missing tools | `./.claude/skills/discpress-env-setup/scripts/check-env.sh` |
 | Preview the current UI at `http://127.0.0.1:4174/` | `npm --prefix tests run preview` |
 | Smoke test the dev page across desktop, file URL and emulated phones | `npm --prefix tests run smoke` |
 | Verify dist, licenses and the full Playwright suite with both native references | `npm --prefix tests run verify` |
@@ -60,7 +60,7 @@ Run these commands from the repository root. The dev page is assembled from the 
 - **Browser.** Use a browser tool for interactive checks when the session has one. Keep Playwright on its own port (4173 by default) for conversions, offline assertions, screenshots and traces. See `tests/CLAUDE.md` for test selection. Report the page and projects exercised, skips, and any missing references.
 - **Physical iOS and iPadOS.** Default to [XCUITest on the paired device](tests/ios/README.md). Bundle the exact `dist/discpress.html` in the temporary signed WKWebView host. Use synthetic inputs, compare against native chdman and verify removal of the host and runner. Use Safari separately for Safari-specific behavior. Keep the hardware run separate from Playwright emulation, standard verification and CI.
 - **GitHub.** Use `gh` or the GitHub connector for PRs, checks, job logs and artifacts. Match runs to the exact commit and trigger event. Keep release operations in `discpress-release`. No separate hosting service is needed.
-- **Fresh checkout.** Run the environment check in the table first. No hook runs it in Claude Code. Use `discpress-env-setup` for missing prerequisites. Keep build products, virtual environments and test caches local to each checkout. A dev page reuses existing wasm and cannot validate C++ changes until rebuilt.
+- **Fresh checkout.** Run the environment check in the table first. Use `discpress-env-setup` for missing prerequisites. Keep build products, virtual environments and test caches local to each checkout. A dev page reuses existing wasm and cannot validate C++ changes until rebuilt.
 
 ## Local macOS and Linux notes
 

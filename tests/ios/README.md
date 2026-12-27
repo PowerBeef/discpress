@@ -6,7 +6,7 @@ Run from the repository root on a Mac when the device is available for automatio
 npm --prefix tests run test:ios
 ```
 
-The Codex action **Test physical iPhone or iPad** runs the same command. XCUITest takes over the screen briefly. Keep the phone or tablet unlocked until the command confirms removal of both temporary apps. The regular Playwright suite, CI and worktree setup never launch this test.
+XCUITest takes over the screen briefly. Keep the phone or tablet unlocked until the command confirms removal of both temporary apps. The regular Playwright suite and CI never launch this test.
 
 ## First run
 
@@ -14,7 +14,7 @@ The Codex action **Test physical iPhone or iPad** runs the same command. XCUITes
 2. Pair the device in Xcode. A cable or an existing wireless pairing works. Enable **Settings → Privacy & Security → Developer Mode** and **Settings → Developer → Enable UI Automation** if needed. Approve any prompt to allow UI automation. Safari Web Inspector and Remote Automation can stay off.
 3. Use an Apple Development identity with an existing development profile covering this device and the temporary bundle IDs. The command uses a different suffix each run, so a wildcard development profile works. It does not request account changes, device registration or provisioning updates.
 4. Follow the [test setup](../README.md#setup) for Node, Python, NumPy and both native references. Build them with `./scripts/build-upstream.sh` and `./scripts/build-native.sh`. The device suite needs no browser download, web server or network hosting.
-5. Set `IOS_TEAM` to the ten-character Apple development team ID. To use the Codex action without setting a shell variable each time, save that ID in this checkout's ignored cache.
+5. Set `IOS_TEAM` to the ten-character Apple development team ID. To avoid setting a shell variable each time, save that ID in this checkout's ignored cache.
 
 ```sh
 mkdir -p tests/.cache/ios

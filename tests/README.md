@@ -26,12 +26,8 @@ npm --prefix tests run smoke
 The lockfile pins Playwright, which selects its browser revision. Reinstall Chromium after a Playwright
 upgrade. For the full verification run, build both native references with
 `./scripts/build-upstream.sh` (fetches unmodified MAME 0.289) and `./scripts/build-native.sh`.
-See the [environment setup guide](../.agents/skills/discpress-env-setup/SKILL.md) for GNU diff,
+See the [environment setup guide](../.claude/skills/discpress-env-setup/SKILL.md) for GNU diff,
 Emscripten, and setup diagnostics.
-
-In Codex, the [local environment](../.codex/environments/environment.toml) provides
-**Check environment**, **Preview**, **Smoke test**, **Verify dist** and **Test physical iPhone or iPad**. New worktree setup assembles
-the dev page offline. Test dependencies and native builds are separate steps.
 
 ## Running
 

@@ -27,7 +27,7 @@ Every Discpress release ships `dist/discpress.html` twice, **byte for byte**:
    ./scripts/engine-diff.sh --check
    ```
 3. Optional release notes: if `.github/release-notes/<tag>.md` exists on `main`, `release.yml` uses it (and overwrites existing notes on re-run); otherwise GitHub auto-generates notes. Remind offline users to download `discpress.html` again (the offline file's CSP forbids update checks, while the online build's network-first service worker updates automatically on the next visit).
-4. Resolve the release commit using the tag, draft or main precedence below. Confirm it belongs to `main`. Use the GitHub plugin to check **CI** on that exact SHA with the `push` event. If necessary, check for a successful `workflow_dispatch` run of `ci.yml` on that SHA. Inspect failed jobs and logs before proceeding. A green run on a different commit cannot satisfy this check.
+4. Resolve the release commit using the tag, draft or main precedence below. Confirm it belongs to `main`. Use `gh` or the GitHub connector to check **CI** on that exact SHA with the `push` event. If necessary, check for a successful `workflow_dispatch` run of `ci.yml` on that SHA. Inspect failed jobs and logs before proceeding. A green run on a different commit cannot satisfy this check.
 
 ## Step 2: Confirm & trigger `.github/workflows/release.yml`
 
@@ -49,7 +49,7 @@ gh workflow run release.yml --ref main -f tag=vX.Y.Z
 
 ## Step 3: Post-release verification
 
-Follow the dispatched run through the verify job. Use the GitHub plugin for job status and logs.
+Follow the dispatched run through the verify job. Use `gh` or the GitHub connector for job status and logs.
 For an independent check, use the SHA-256 digest reported by the prepare job for the selected release commit.
 For the latest release, run `./scripts/check-release.sh latest --expect "$digest"`.
 For an older release, run `./scripts/check-release.sh "$tag" --expect "$digest" --no-site`.

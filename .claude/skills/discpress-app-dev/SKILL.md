@@ -21,7 +21,7 @@ Run these commands from the repository root. `npm --prefix tests run dev-page` r
 ### Interactive review
 
 1. Run `npm --prefix tests run preview` in a terminal you can stop with Ctrl-C. Use `PORT=4184` or another free port if 4174 is occupied. Leave 4173 for Playwright.
-2. Open the printed loopback URL in the Codex in-app browser when available. Confirm **Engine ready**. For synthetic checksum matches run `npm --prefix tests run fixtures` and open `/discpress.html?testdb=1`.
+2. Open the printed loopback URL with a browser tool when the session has one. Confirm **Engine ready**. For synthetic checksum matches run `npm --prefix tests run fixtures` and open `/discpress.html?testdb=1`.
 3. After editing, run `npm --prefix tests run dev-page` and reload the tab. Check the affected interaction and console. Use `app/CLAUDE.md` for `chdman-web-debug` flags. Prefer the Playwright fixture's `app.open({ debug: … })` for reproducible fault injection.
 4. Stop only the server you started when finished. If interactive inspection is unavailable, run the corresponding Playwright specs and inspect local screenshots.
 

@@ -10,12 +10,11 @@ description: >-
 Run commands from the repository root. Start with the read-only diagnostic.
 
 ```sh
-./.agents/skills/discpress-env-setup/scripts/check-env.sh
+./.claude/skills/discpress-env-setup/scripts/check-env.sh
 ```
 
 The diagnostic reports individual prerequisites. A missing optional tool does not block unrelated work.
-The Codex SessionStart hook uses `--brief` and only lists absent files. It stays quiet when they exist.
-Codex requires [hook review](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks) before automatic execution. The diagnostic also works directly without the hook.
+With `--brief` it only lists absent files, and stays quiet when they exist.
 The full command checks source stamps, versions and the headless browser installation. Use a smoke
 test to confirm that the browser launches.
 
@@ -26,7 +25,7 @@ test to confirm that the browser launches.
 With Python 3, Node.js and npm, run `npm --prefix tests run preview`. This recovers wasm
 from dist, assembles an ignored dev page and serves it on loopback port 4174. It needs no
 packages, compiler or native builds. See `discpress-app-dev` for interactive testing.
-The Codex worktree setup runs just `npm --prefix tests run dev-page`.
+A new worktree only needs `npm --prefix tests run dev-page`.
 
 ### Playwright tests
 
@@ -79,4 +78,4 @@ em++ --version
 ```
 
 Check the first line against both compiler pins in `build.sh`. Source the environment
-in the same shell invocation as the build. A later Codex terminal command may start a fresh shell.
+in the same shell invocation as the build. A later command may start a fresh shell.

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 cd "$ROOT"
 
-# SessionStart only checks file presence. Do not run builds, binaries, or installers here.
+# --brief only checks file presence. Do not run builds, binaries, or installers here.
 if [ "${1:-}" = --brief ]; then
   missing=""
   for f in build/chdman.js build/chdman.wasm build/chdman-nosimd.wasm build/engine-sources.sha256 \

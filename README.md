@@ -357,11 +357,11 @@ python3 scripts/assemble.py
 ./scripts/check-dist.sh
 ```
 
-For engine changes, use the pinned **Emscripten 6.0.10** toolchain, Python 3 and Make. Follow the [setup guide](.agents/skills/discpress-env-setup/SKILL.md), then run `./build.sh` and `./scripts/check-dist.sh`.
+For engine changes, use the pinned **Emscripten 6.0.10** toolchain, Python 3 and Make. Follow the [setup guide](.claude/skills/discpress-env-setup/SKILL.md), then run `./build.sh` and `./scripts/check-dist.sh`.
 
 Follow the [test setup](tests/README.md) to install Playwright, generate synthetic fixtures and build both native references. Run `npm --prefix tests run smoke` for the dev page or `npm --prefix tests run verify` for the assembled file.
 
-Use the [interaction benchmark](tests/README.md#interaction-benchmark) to measure queue responsiveness, DAT imports and first conversions. The [screenshot guide](.agents/skills/discpress-db-and-brand/SKILL.md#part-c-regenerating-readme-screenshots--brand-graphics) explains how to recapture the assembled app with synthetic discs.
+Use the [interaction benchmark](tests/README.md#interaction-benchmark) to measure queue responsiveness, DAT imports and first conversions. The [screenshot guide](.claude/skills/discpress-db-and-brand/SKILL.md#part-c-regenerating-readme-screenshots--brand-graphics) explains how to recapture the assembled app with synthetic discs.
 
 On a Mac, use [XCUITest on a physical iPhone or iPad](tests/ios/README.md) with `npm --prefix tests run test:ios`. A temporary app loads the same offline HTML and checks synthetic conversions against native chdman.
 
