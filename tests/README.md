@@ -49,6 +49,7 @@ Playwright runs in the same checkout because they share reports and temporary fi
 | `npm test -- ui/convert.spec.js` | run one file on dist by default |
 | `npx playwright test --project=iphone` | one project: `desktop`, `file-url`, `iphone`, `android`, `layout` |
 | `EXTRA_BROWSERS=1 npx playwright test --project=webkit` | real WebKit and Firefox too (`webkit`, `iphone-webkit`, `firefox`), once installed: `PLAYWRIGHT_BROWSERS_PATH=<dir> npx playwright install webkit firefox` and `npx playwright install-deps webkit firefox`, with Chromium linked into `<dir>`. Playwright's Linux WebKit has no `navigator.storage` and fails navigations while offline, so the private-storage tests and the offline reload skip there; `engine.spec` and `facts.spec` run in the Chromium projects only |
+| `npm run faults -- --runs 1000 --seed 3` | [random faults](#fault-tests) in random runs |
 | `npm run report` | open the HTML report of the last run (traces and screenshots of failures) |
 | `npm run bench -- --quick` | quick benchmark on the small fixtures (under a minute) |
 | `npm run bench` | full benchmark on large generated images (300 MB CD, 1 GB DVD) |
@@ -147,7 +148,7 @@ game database when it is requested as `/discpress.html?testdb=1` (`app.open({ te
 | `verify` | Verify on a finished card, the verify-after setting, verify by itself after a helper failed (or lied), the question before results too large for memory |
 | `advanced` | the Advanced tab: form, text commands, validation, listtemplates |
 | `edge-cases` | missing tracks, lone tracks, duplicates, unsupported files, descriptors and CloneCD images chdman can't convert, truncated images, compressed ISOs (as a CD, not one at all, damaged), ECM images (finding their cue sheet, not one at all, damaged), tracks of the same name in several game folders, cue sheets with unquoted, single-quoted or macOS-style names, DVD/CD switch, cancel, remove, the questions before unsaved results are thrown away |
-| `fallbacks` | no SIMD, no OPFS, memory-only, input staging and page streaming (iOS web views, also of a compressed ISO and an ECM image), single core, helper workers that fail to start or trap (the others, or a second run, finish the job; extract and verify go on), the message when the browser's engine fails again, SIMD vs non-SIMD CD-audio FLAC parity, and warm worker pool reuse, idle-reap, and memory-cap eviction |
+| `fallbacks` | the self-check that catches a helper which compresses wrongly, no SIMD, no OPFS, memory-only, input staging and page streaming (iOS web views, also of a compressed ISO and an ECM image), single core, helper workers that fail to start or trap (the others, or a second run, finish the job; extract and verify go on), the message when the browser's engine fails again, SIMD vs non-SIMD CD-audio FLAC parity, and warm worker pool reuse, idle-reap, and memory-cap eviction |
 | `mobile` | phone layout, thread defaults (the iPhone speed test tries up to 4, and one stored at 1.3.1's limit of 2 is measured again), the fixed-header scrolling used inside iOS app web views, saving through the share sheet (its failure falls back to a download, results too large for it download), the Safari tip in iOS app web views, the Safari fallback for big results in a Home Screen web app |
 | `recovery` | results kept from an earlier visit (listed after a reload, saved, deleted), a conversion stopped by a reload, OPFS checkpoint resume after reload (1 and 4 threads, a DVD, a CD and a compressed ISO, byte-for-byte match with native chdman; a source changed in the converted part starts over, one changed after it gives the CHD of the file as it is), where results live in memory (also from `file://`, where Chrome gives no private storage), and which results a reload lost |
 | `folder` | writing results into a folder (a fake File System Access folder): a file already there is replaced only if the user agrees, and never deleted by a cancel; a cancel leaves no new file |
@@ -165,6 +166,21 @@ test passes while the bug exists and Playwright reports it when a fix lands, so 
 
 Emulated phones use Chromium with phone viewports, touch and user agents; they catch layout and
 logic problems but not WebKit-specific rendering.
+
+## Fault tests
+
+`npm run faults` makes, verifies and extracts small CHDs over and over, and breaks something in most runs. A run must end with the right file or with a message that says what went wrong. A wrong file, or a run that never ends, fails.
+
+| Fault | What happens | The run must |
+|---|---|---|
+| `kill`, `stall`, `trap`, `garble` | a helper is terminated, stops answering, fails in WebAssembly, or sends an answer that can't be | finish with the right file |
+| `spoil` | a helper compresses one bit wrongly, and the self-check is on | finish with the right file (or one that chdman 0.289 verifies with the same SHA-1s: some bits don't matter) |
+| `unread`, `plain` | helpers can't read the source, or don't | finish with the right file |
+| `full` | private storage is full after a random number of bytes | finish, or say so |
+| `cancel` | Cancel, at a random moment or right after a checkpoint, then again from the start | finish the second time |
+| `reload` | the page reloads during a conversion | finish on the next visit, from its checkpoint if there is one |
+
+`--seed` repeats the same runs, though not their timing. `--only kill,full` picks faults, `--keep-going` doesn't stop at the first failure and `--html` tests another page. 1,000 runs take about half an hour on two cores. It needs both native chdmans. CI does 60.
 
 ## Benchmarks (`bench/bench.js`)
 

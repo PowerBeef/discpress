@@ -775,6 +775,11 @@ function lz4Block(src, from, to, out, o, want) {
 // overlap, reads flush what they touch, and switching to another file writes this one's out,
 // so only one file holds buffers at a time.
 var WBUF = 2 << 20, NBUF = 4, lastWriter = null;
+// (tests: DEBUG.storageFull, how many bytes a run can write before its storage is full)
+var storageLeft = Infinity;
+function useStorage(n) {
+  if ((storageLeft -= n) < 0) throw new DOMException('a test', 'QuotaExceededError');
+}
 function OpfsStore(slot, preserveOnInit) {
   this.slot = slot;
   this.h = slot.handle;
@@ -785,7 +790,7 @@ function OpfsStore(slot, preserveOnInit) {
 }
 OpfsStore.prototype.put = function (src, pos) {
   var n;
-  try { n = this.h.write(src, { at: pos }); }
+  try { useStorage(src.length); n = this.h.write(src, { at: pos }); }
   catch (e) {
     postMessage({ type: 'notice', level: 'error', message: 'Storage full: the browser refused to write more data (' + (e && e.name || e) + ').' });
     throw { errno: ERR.ENOSPC };

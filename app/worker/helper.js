@@ -120,6 +120,7 @@ function attachHelper(msg) {
   hs.fail = !!msg.fail;
   hs.lie = !!msg.lie;
   hs.unread = !!msg.unread;
+  hs.spoil = !!msg.spoil;
   hs.plan = hs.chd = null;
   if (!hs.port) {
     postMessage({ type: 'detached', memBytes: hs.M.HEAPU8.buffer.byteLength });
@@ -208,7 +209,8 @@ function attachHelper(msg) {
         M.HEAPU8.set(data, inbuf);
         var cp32 = hs.codecsPtr >>> 2;
         for (var ci = 0; ci < n; ci++) M.HEAPU32[cp32 + ci] = codecs ? codecs[ci] : 15;
-        var total = M._wasm_helper_compress_batch(n, hs.codecsPtr, hs.metaPtr, m.flags || 0);
+        var total = M._wasm_helper_compress_batch(n, hs.codecsPtr, hs.metaPtr, (m.flags || 0) | (hs.spoil ? 8 : 0));
+        if (total === -2) throw new Error('what it compressed doesn\u2019t decompress to the same');
         if (total < 0) throw new Error('codec compression failed (' + total + ')');
         var meta = M.HEAPU32.slice(hs.metaPtr >>> 2, (hs.metaPtr >>> 2) + n * 8);
         var out = M.HEAPU8.slice(outbuf, outbuf + total);

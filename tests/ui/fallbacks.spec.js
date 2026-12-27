@@ -160,6 +160,30 @@ for (const [mode, logged] of [['one', 'A helper thread stopped (Out of bounds me
   });
 }
 
+// Worse than a trap is a wrong result. Helpers can decompress what they compressed and compare it (the
+// self-check): always in Safari, elsewhere for the rest of a run in which a helper failed.
+test('a helper that compresses wrongly is caught by the self-check, and the others do its work', async ({ app }) => {
+  await app.open({ settings: { threads: 4 }, debug: { failHelpers: 'spoil', selfCheck: true } });
+  const card = await convertAgent(app);
+  await expect(card.locator('pre.logtext')).toContainText('A helper thread stopped (what it compressed doesn\u2019t decompress to the same');
+  await expect(card.locator('pre.logtext')).not.toContainText('Converting again');
+});
+for (const [browser, userAgent, on] of [
+  ['Safari', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15', true],
+  ['Chrome', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36', false],
+]) {
+  test(`the self-check is ${on ? 'on' : 'off'} in ${browser}`, async ({ app, page }) => {
+    await page.addInitScript(ua => {
+      Object.defineProperty(navigator, 'userAgent', { get: () => ua });
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (m, ...rest) { if (m.type === 'run' && /^create/.test(m.args[0])) window.selfCheck = m.selfCheck; return post.call(this, m, ...rest); };
+    }, userAgent);
+    await app.open({ settings: { threads: 2 } });
+    await convertAgent(app);
+    expect(await page.evaluate(() => window.selfCheck)).toBe(on);
+  });
+}
+
 test('when the engine fails again, the error says what to do about the browser, not about threads', async ({ app }) => {
   await app.open({ settings: { threads: 4 }, debug: { failHelpers: 'always' } });
   await app.add(fixture('ps2-dvd').add);

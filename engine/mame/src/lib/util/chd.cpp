@@ -4598,7 +4598,7 @@ void chd_file::wasm_read_done(uint32_t hunknum, int ok) noexcept
 // fills dest with a hunk that a helper decompressed and checked
 bool chd_file::wasm_read_checked(uint32_t hunknum, void *dest) noexcept
 {
-	if (m_wasm_slots.empty())
+	if (m_wasm_slots.empty() || m_wasm_buf.empty()) // (no buffer when the page keeps the data)
 		return false;
 	uint32_t const idx = hunknum & m_wasm_ring_mask;
 	wasm_ahead_slot const &slot = m_wasm_slots[idx];
@@ -4612,7 +4612,7 @@ bool chd_file::wasm_read_checked(uint32_t hunknum, void *dest) noexcept
 // like any decompression); the caller checks the CRC as usual
 bool chd_file::wasm_read_cached(uint32_t hunknum, uint8_t type, void *dest)
 {
-	if (m_wasm_slots.empty())
+	if (m_wasm_slots.empty() || m_wasm_buf.empty()) // (no buffer when the page keeps the data)
 		return false;
 	uint32_t const idx = hunknum & m_wasm_ring_mask;
 	wasm_ahead_slot const &slot = m_wasm_slots[idx];

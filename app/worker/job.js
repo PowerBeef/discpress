@@ -59,6 +59,7 @@ function writeCkptJson(handle, obj) {
   var pkt = new Uint8Array(4 + json.length);
   new DataView(pkt.buffer).setUint32(0, (crcUpdate(-1, json) ^ -1) >>> 0, true);
   pkt.set(json, 4);
+  useStorage(pkt.length);
   if (handle.write(pkt, { at: 0 }) !== pkt.length) return false;
   handle.truncate(pkt.length);
   handle.flush();
@@ -214,6 +215,7 @@ async function setupCheckpoint(M, backing, msg) {
         var deltaBytes = deltaCount * 32;
         var deltaOff = (nextHunk - deltaCount) * 32;
         var deltaView = M.HEAPU8.subarray(deltaPtr, deltaPtr + deltaBytes);
+        useStorage(deltaBytes);
         if (logH.write(deltaView, { at: deltaOff }) !== deltaBytes) return false;
         logH.flush();
         var nextSeq = seq + 1;
@@ -319,6 +321,8 @@ async function runChdman(M, args) {
 async function runJob(msg) {
   sinkPending = 0; sinkWaiter = null; lastWriter = null; ckptUrgent = false;
   SINK_MAX = msg.debugSinkMax || (64 << 20);
+  storageLeft = msg.debugStorageFull || Infinity;
+  minDeadline = msg.debugDeadline || 5000;
   await loadModule(msg);
   var backing = await makeBacking(msg);
   postMessage({ type: 'storage', mode: backing.mode, reason: memReason });
@@ -466,7 +470,7 @@ async function runJob(msg) {
     return;
   }
 
-  if (msg.ports && msg.ports.length) setupParallel(M, msg.ports, msg.hashPort || null, !!msg.noPlan, msg.tune || null);
+  if (msg.ports && msg.ports.length) setupParallel(M, msg.ports, msg);
   var ckpt = await setupCheckpoint(M, backing, msg);
   activeBacking = backing;
 

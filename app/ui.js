@@ -126,6 +126,8 @@ function detectDevice() {
 }
 var device = detectDevice();
 var isMobile = device.mobile, isIOS = device.ios, isTouchOS = isIOS || device.android;
+// Safari's engine, also in every browser on iPhones and iPads
+var isWebKit = isIOS || (/Safari\//.test(navigator.userAgent) && !/Chrome|Chromium|Edg\/|Firefox|OPR\//.test(navigator.userAgent));
 var APP_VERSION = '/*VERSION*/', ENGINE_SHA = '/*ENGINE_SHA*/';
 var cores = device.processors || 4;
 var lowBattery = false, cpuCritical = false, restingHelpers = 0, restTimer = 0;
@@ -602,9 +604,9 @@ var Engine = {
           hw.onerror = function (e) { r.dead = true; onFatal(e.message || 'failed to start'); };
         })(rec);
         var fail = debugFail === 'all' || (debugFail === 'one' && i === 0);
-        var lie = debugFail === 'lie' && i === 0, unread = debugFail === 'unread' && i === 0;
-        if (pooled) hw.postMessage({ type: 'attach', port: ch.port2, fail: fail, lie: lie, unread: unread }, [ch.port2]);
-        else self.post(hw, { type: 'helper', port: ch.port2, fail: fail, lie: lie, unread: unread }, [ch.port2]);
+        var lie = debugFail === 'lie' && i === 0, unread = debugFail === 'unread' && i === 0, spoil = debugFail === 'spoil' && i === 0;
+        if (pooled) hw.postMessage({ type: 'attach', port: ch.port2, fail: fail, lie: lie, unread: unread, spoil: spoil }, [ch.port2]);
+        else self.post(hw, { type: 'helper', port: ch.port2, fail: fail, lie: lie, unread: unread, spoil: spoil }, [ch.port2]);
         list.push(rec);
         ports.push(ch.port1);
       } catch (e) { break; }
@@ -834,10 +836,11 @@ var Engine = {
           maxActive: pressureLimit(helpers.length),
           type: o.workerType || 'run', jobId: o.jobId, dirPath: o.dirPath, args: o.args, inputs: o.inputs || [],
           writable: o.writable || [], slots: o.slots || 0, outMode: o.outMode || 'mem', ports: ports, hashPort: hashPort,
-          noPlan: !!o.plain || DEBUG.sourcePlan === false, 
+          noPlan: !!o.plain || DEBUG.sourcePlan === false, selfCheck: DEBUG.selfCheck != null ? !!DEBUG.selfCheck : isWebKit || !!o.plain,
           tune: o.tune && helpers.length >= o.tune.start ? Object.assign({}, o.tune, { counts: o.tune.counts.filter(function (n) { return n <= helpers.length; }) }) : null,
           ckpt: o.ckpt || null, resume: !!o.resume,
-          debugStage: DEBUG.stage, debugSinkMax: DEBUG.sinkMax, debugStorage: DEBUG.failStorage
+          debugStage: DEBUG.stage, debugSinkMax: DEBUG.sinkMax, debugStorage: DEBUG.failStorage,
+          debugStorageFull: DEBUG.storageFull, debugDeadline: DEBUG.helperDeadline
         }, o.extraMsg || {}), hashPort ? ports.concat(hashPort) : ports);
       } catch (e) {
         cleanup(true);
@@ -5434,7 +5437,7 @@ function verifyRow(job) {
 // of some Safari versions) miscompile now and then (docs/ios/README.md)
 function engineFailure(text) { return /out of bounds memory access|memory access out of bounds|Multi-core compression failed/i.test(text || ''); }
 var ENGINE_HINT = isIOS ? 'This is a fault in the browser engine of this iOS version, not in your files. Update iOS (Settings \u2192 General \u2192 Software Update), then try again.'
-  : /Safari\//.test(navigator.userAgent) && !/Chrome|Chromium|Edg\/|Firefox|OPR\//.test(navigator.userAgent) ? 'This is a fault in this version of Safari, not in your files. Update Safari (or macOS), or convert in Chrome, Edge or Firefox.'
+  : isWebKit ? 'This is a fault in this version of Safari, not in your files. Update Safari (or macOS), or convert in Chrome, Edge or Firefox.'
   : 'This is a fault in the browser, not in your files. Update the browser, or convert in another one.';
 
 // the job's .sbi file, as a result named after its CHD: written into the folder with the CHD, or

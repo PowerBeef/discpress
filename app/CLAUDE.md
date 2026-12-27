@@ -114,7 +114,7 @@ Custom Emscripten filesystem (`makeFS`) backends (12 stores):
 
 **Resuming.** A conversion starts without reading its source first. A checkpoint knows its inputs by name, size and a digest of their first and last MiB (`sourceFingerprint`), and its log has the SHA-1 of every converted hunk. Before a resumed run compresses anything, the converted part is read again and compared (`sourceCheck`): by the helpers with a source plan, else by the job worker. If it matches, the finished CHD is the one a fresh conversion of that file would give, even if the file has changed further on. If it doesn't, the page starts over and leaves the checkpoint listed (`changed`). Keep it that way: never resume on names, dates or the digest alone.
 
-**Helper failure resilience.** Each run gets fresh MessagePorts. Validate the codec acknowledgement, owner, batch ID, lengths, codec mask and item addresses before committing any result. A foreground deadline and probe cover unanswered batches. Freeze these while hidden or waiting for a folder sink. Quarantine a failed worker before releasing helpers. Replay a missing compression batch once, then retry once at lower concurrency and verify the CHD. Only a pure missed deadline may reuse a matching flushed checkpoint. Extract and verify can decompress locally. Keep the CSO window bounded by the next ordered commit.
+**Helper failure resilience.** Each run gets fresh MessagePorts. Validate the codec acknowledgement, owner, batch ID, lengths, codec mask and item addresses before committing any result. A foreground deadline and probe cover unanswered batches. Freeze these while hidden or waiting for a folder sink. Quarantine a failed worker before releasing helpers. Replay a missing compression batch once, then retry once at lower concurrency and verify the CHD. Only a pure missed deadline may reuse a matching flushed checkpoint. Extract and verify can decompress locally. In Safari, and for the rest of a run in which a helper failed, helpers decompress what they compressed and compare (`selfCheck`, about a tenth more time); a mismatch drops that helper like a trap. Keep the CSO window bounded by the next ordered commit.
 
 ## Game Identification (`app/ident.js`)
 
@@ -136,15 +136,17 @@ Runs on the main thread; reads boot headers via ISO 9660 from raw images or from
 
 ## Debug Flags (`localStorage['chdman-web-debug']`)
 
-*(Sole reference for all 18 debug flags.)* JSON object supporting:
+*(Sole reference for all 21 debug flags.)* JSON object supporting:
 - `"stage": 1` (async-copy inputs into storage + main-thread CRC) or `2` (fail worker reads to force page chunk streaming, iOS web-view path)
 - `"identDelay"`, `"crcDelay"`, `"crcSlow"` (ms delays)
 - `"sinkMax"`, `"memMax"`, `"shareMax"`, `"savePickerMin"` (override byte thresholds)
 - `"ckptStride"` (override OPFS checkpoint interval in hunks for deterministic mid-conversion resume testing)
 - `"pressureStep"` (override the ms between resting one more helper under lasting CPU pressure on phones and tablets, default 30000)
 - `"sourcePlan"`: `false` (the job worker reads the source, as before 2.4), `"hashWorker"`: `true` or `false` (always or never hash in a worker of its own)
+- `"selfCheck"`: `true` or `false` (always or never let helpers decompress and compare what they compressed)
+- `"storageFull"` (bytes a run can write to private storage before it is full), `"helperDeadline"` (override the 5000 ms after which a silent helper is asked, and then given up)
 - `"poolIdleMs"`, `"poolMemCap"` (override warm worker pool idle-reap delay in ms and memory-eviction threshold in bytes)
-- `"failHelpers"`: `"one"`, `"all"`, `"always"` (simulate WASM traps), `"lie"` (wrong hunk response), `"unread"` (one helper can't read the source) or `"hash"` (the hash worker traps)
+- `"failHelpers"`: `"one"`, `"all"`, `"always"` (simulate WASM traps), `"lie"` (wrong hunk response), `"unread"` (one helper can't read the source), `"spoil"` (one helper compresses wrongly, as faulty browser engines have) or `"hash"` (the hash worker traps)
 - `"failStorage"`: `"lock"` or truthy (simulate locked/missing OPFS)
 - `"unzipFull"`: simulate full storage during zip extraction
 - `"hosted"`: simulate `https://` online mode (service worker + manifest) locally

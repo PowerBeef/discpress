@@ -32,6 +32,7 @@ std::vector<uint8_t> s_checked;
 constexpr uint32_t HELPER_STORED = 1;     // send the data of stored hunks too: the job worker doesn't have it
 constexpr uint32_t HELPER_NO_REPEATS = 2; // compress repeats as well: this batch is another helper's, done again
 constexpr uint32_t HELPER_CHECK = 4;      // decompress each result and compare it with the source
+constexpr uint32_t HELPER_SPOIL = 8;      // a test: change a bit of the first result, as a faulty browser engine would
 }
 
 // flags: bit 0 = libdeflate, bit 1 = ultra, bits 8..15 = zstd level (0 => 22)
@@ -96,9 +97,6 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_init(uint32_t hunkbytes, uint32_
 	}
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_helper_inbuf() { return s_in.data(); }
-extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_helper_outbuf() { return s_out.data(); }
-
 extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_helper_inbuf_batch(uint32_t count)
 {
 	if (!s_hunkbytes || !count || count > 256)
@@ -133,7 +131,8 @@ bool helper_checks_out(int slot, const uint8_t *data, uint32_t length, const uin
 		return true; // nothing to compare
 	if (s_checked.size() < s_hunkbytes)
 		s_checked.resize(s_hunkbytes);
-	s_check[slot]->decompress(data, length, s_checked.data(), s_hunkbytes);
+	try { s_check[slot]->decompress(data, length, s_checked.data(), s_hunkbytes); }
+	catch (...) { return false; }
 	return !std::memcmp(s_checked.data(), src, s_hunkbytes);
 }
 }
@@ -178,6 +177,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_compress_batch(uint32_t count, c
 			int8_t const compression = s_group->find_best_compressor(src, s_out.data() + out_pos, complen, codecs_arr ? codecs_arr[k] : 0x0fu, false);
 			m[0] = uint32_t(int32_t(compression));
 			m[1] = complen;
+			if (compression >= 0 && (flags & HELPER_SPOIL))
+			{
+				s_out[out_pos + complen / 2] ^= 0x10;
+				flags &= ~HELPER_SPOIL;
+			}
 			if (compression >= 0 && (flags & HELPER_CHECK) && !helper_checks_out(compression, s_out.data() + out_pos, complen, src))
 				return -2;
 			// Stored data is still owned by the coordinator's work item, unless this helper read it.
@@ -198,51 +202,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_compress_batch(uint32_t count, c
 	}
 }
 
-// result[0] = compressed length, result[1] = crc16; sha1out receives 20 bytes.
-// codecs: the codec slots to try, a bit each (the codec plan; 15 = all).
-// returns the codec index (-1 = stored uncompressed, -2 = probable duplicate, -3 = error)
-extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_compress(uint32_t *result, uint8_t *sha1out, uint32_t codecs)
-{
-	if (!s_group || !s_hunkbytes || (s_in.size() < s_hunkbytes) || (s_out.size() < s_hunkbytes))
-		return -3;
-	try
-	{
-		result[1] = uint16_t(util::crc16_creator::simple(s_in.data(), s_hunkbytes));
-		util::sha1_t const sha1 = util::sha1_creator::simple(s_in.data(), s_hunkbytes);
-		std::memcpy(sha1out, sha1.m_raw, sizeof(sha1.m_raw));
-
-		// a repeat of a hunk this helper already handled (earlier in the file) will be
-		// stored as a "copy from self" by the writer, so don't waste time compressing it;
-		// returns -2 and the writer compresses it itself if it turns out not to be a copy
-		uint64_t key;
-		std::memcpy(&key, sha1.m_raw, sizeof(key));
-		key ^= uint64_t(result[1]) << 48;
-		if (key == 0)
-			key = 1;
-		uint32_t const slot = uint32_t(key ^ (key >> 32)) & (SEEN_SLOTS - 1);
-		if (s_seen[slot] == key)
-		{
-			result[0] = 0;
-			return -2;
-		}
-		s_seen[slot] = key;
-
-		uint32_t complen = s_hunkbytes;
-		int8_t const compression = s_group->find_best_compressor(s_in.data(), s_out.data(), complen, codecs);
-		result[0] = complen;
-		return compression;
-	}
-	catch (...)
-	{
-		return -3;
-	}
-}
-
-
 // ---------------------------------------------------------------------------
 // Decompression for extract and verify: the job worker hands over a hunk's
 // compressed bytes and its codec slot, and gets the hunk back
-// (chd_file::wasm_read_ahead). The job worker still checks each hunk's CRC.
+// (chd_file::wasm_read_ahead). The helper checks the CRC.
 // ---------------------------------------------------------------------------
 
 namespace {

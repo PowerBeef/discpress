@@ -91,6 +91,10 @@ jobs:
         env:
           REQUIRE_NATIVE: '1'
         run: npm test
+      # random faults in random runs: 60 of them here, the same each time (tests/README.md, Fault tests)
+      - name: Fault tests
+        working-directory: tests
+        run: npm run faults -- --runs 60
       # the layout spec's screenshots of every screen size and theme, for reviewing UI changes
       - name: Layout screenshots
         if: always()

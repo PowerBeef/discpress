@@ -2,7 +2,7 @@
 
 // Each run owns fresh MessagePorts. Track the oldest unanswered request on each
 // port, even when newer replies arrive. A pong alone cannot replace a lost batch.
-var jobHidden = false, visibilityEpoch = 0, metrics;
+var jobHidden = false, visibilityEpoch = 0, metrics, minDeadline = 5000;
 function watchHelpers(helpers, fail) {
   var samples = [], last = performance.now(), epoch = visibilityEpoch;
   helpers.forEach(function (h) { h.pending = new Map(); });
@@ -10,7 +10,7 @@ function watchHelpers(helpers, fail) {
     var now = performance.now(), reset = jobHidden || visibilityEpoch !== epoch || now - last > 3000 || sinkFull() || !!sinkWaiter;
     last = now; epoch = visibilityEpoch;
     var sorted = samples.slice().sort(function (a, b) { return a - b; });
-    var grace = Math.max(5000, Math.min(60000, 10 * (sorted[Math.ceil(sorted.length * 0.95) - 1] || 0)));
+    var grace = Math.max(minDeadline, Math.min(60000, 10 * (sorted[Math.ceil(sorted.length * 0.95) - 1] || 0)));
     helpers.forEach(function (h) {
       if (h.dead || !h.pending.size) return;
       if (reset) {
@@ -140,7 +140,11 @@ function makeTuner(tune, done) {
   return self;
 }
 
-function setupParallel(M, ports, hashPort, noPlan, tune) {
+// opts: hashPort, noPlan, tune (makeTuner), selfCheck: helpers decompress what they compressed and compare. That
+// takes them about a tenth longer, so it is for browsers whose WebAssembly has gone wrong before (Safari), and
+// for the rest of a run in which a helper failed
+function setupParallel(M, ports, opts) {
+  var hashPort = opts.hashPort || null, noPlan = !!opts.noPlan, tune = opts.tune || null, selfCheck = !!opts.selfCheck;
   // sent/dsent: the batches a helper has and hasn't answered yet, kept until it does. A helper that fails
   // (a WebAssembly trap: some Safari versions' optimizing compiler miscompiles now and then) is dropped,
   // and the others do its batches: compression is deterministic, so the CHD is the same
@@ -223,7 +227,7 @@ function setupParallel(M, ports, hashPort, noPlan, tune) {
         watch.sent(h, id);
         b.probe = probe;
         if (!firstBatch) firstBatch = performance.now();
-        var items = b.items.slice(0, b.n), codecs = b.codecs.slice(0, b.n), flags = (plan ? 1 : 0) | (plan && b.replayed ? 2 : 0);
+        var items = b.items.slice(0, b.n), codecs = b.codecs.slice(0, b.n), flags = (plan ? 1 : 0) | (plan && b.replayed ? 2 : 0) | (selfCheck ? 4 : 0);
         if (plan && !b.ptrs) {
           // the helper reads these hunks: it gets a buffer to put them in, if there is one to spare
           var spare = bufPool.length ? bufPool.pop().buffer : null;
@@ -272,6 +276,7 @@ function setupParallel(M, ports, hashPort, noPlan, tune) {
     // (compressing, nothing can take new hunks now: the run stops, and the page runs the job again;
     // an extract or verify decompresses by itself instead)
     if (tuner) tuner.stop();
+    selfCheck = true;
     // One replay per compression batch. A second loss takes the bounded
     // restart path even when idle helpers have yet to receive any work.
     if (M.parActive && (!left || lost.some(function (b) { return b.replayed; }))) failed = message;

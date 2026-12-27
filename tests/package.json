@@ -13,6 +13,7 @@
     "test": "playwright test",
     "test:ios": "node ios/run.js",
     "test:dev": "npm run dev-page && DISCPRESS_HTML=build/discpress-dev.html playwright test",
+    "faults": "node faults/faults.js",
     "report": "playwright show-report .cache/report",
     "bench:ui": "node bench/interactions.js",
     "bench": "node bench/bench.js",
