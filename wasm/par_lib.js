@@ -44,8 +44,8 @@ addToLibrary({
     var list = [HEAPU32[p], HEAPU32[p + 1], HEAPU32[p + 2], HEAPU32[p + 3]];
     return Module['rdSetup'](chd >>> 0, hunkbytes >>> 0, unitbytes >>> 0, list) ? 1 : 0;
   },
-  wasm_rd_submit: function (chd, hunk, codec, data, length) {
-    Module['rdSubmit'](chd >>> 0, hunk >>> 0, codec, data >>> 0, length >>> 0);
+  wasm_rd_submit: function (chd, hunk, codec, data, length, crc) {
+    Module['rdSubmit'](chd >>> 0, hunk >>> 0, codec, data >>> 0, length >>> 0, crc >>> 0);
   },
   // helpers can read a CHD themselves if it is one of the files the page was given (found by its header)
   wasm_rd_direct: function (chd, header, length) {
@@ -53,6 +53,17 @@ addToLibrary({
   },
   wasm_rd_submit_at: function (chd, hunk, codec, offset, length, crc) {
     Module['rdSubmitAt'](chd >>> 0, hunk >>> 0, codec, offset, length >>> 0, crc >>> 0);
+  },
+  // verify: the page keeps what the helpers read and hashes it (chd_file::wasm_hold_begin); wasm_rd_hold_add:
+  // a hunk that no helper could read. wasm_rd_hold_result: 0 = not done, 1 = done, -1 = hashing failed
+  wasm_rd_hold: function (chd, count, logical, segs, segments, tracks, crc) {
+    return Module['rdHold'] && Module['rdHold'](chd >>> 0, count >>> 0, logical, segs >>> 0, segments >>> 0, tracks >>> 0, !!crc) ? 1 : 0;
+  },
+  wasm_rd_hold_add: function (hunk, data, length) {
+    Module['rdHoldAdd'](hunk >>> 0, data >>> 0, length >>> 0);
+  },
+  wasm_rd_hold_result: function (state, crcs, sizes) {
+    return Module['rdHoldResult'](state >>> 0, crcs >>> 0, sizes >>> 0) | 0;
   },
   wasm_rd_close: function (chd) {
     if (Module['rdClose']) Module['rdClose'](chd >>> 0);

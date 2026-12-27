@@ -109,6 +109,8 @@ Custom Emscripten filesystem (`makeFS`) backends (12 stores):
 - A helper that can't read its hunks answers `unread`. chdman then reads them itself and, if it can't either, reports the error with its own words.
 - A retry after an engine failure runs without the plan and without the hash worker (`plain`).
 
+**Extract and verify** work the same way when the CHD is a picked file (`rdDirect`): helpers read, decompress and check the hunks. Extract puts them into the engine's slots, as the job worker writes the files. Verify never sees the data: it goes from the helpers to the hasher (`rdHold`). A hash worker that stops makes chdman verify again in the job worker, with no second run by the page.
+
 **Helper failure resilience.** Each run gets fresh MessagePorts. Validate the codec acknowledgement, owner, batch ID, lengths, codec mask and item addresses before committing any result. A foreground deadline and probe cover unanswered batches. Freeze these while hidden or waiting for a folder sink. Quarantine a failed worker before releasing helpers. Replay a missing compression batch once, then retry once at lower concurrency and verify the CHD. Only a pure missed deadline may reuse a matching flushed checkpoint. Extract and verify can decompress locally. Keep the CSO window bounded by the next ordered commit.
 
 ## Game Identification (`app/ident.js`)

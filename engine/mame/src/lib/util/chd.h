@@ -393,7 +393,16 @@ public:
 	// still with a helper; read_hunk then takes those from memory. Other hunks are read as usual.
 	bool wasm_read_ahead(uint32_t first, uint32_t count);
 	uint8_t *wasm_read_slot(uint32_t hunknum) noexcept;
-	void wasm_read_done(uint32_t hunknum, bool ok, bool checked) noexcept;
+	void wasm_read_done(uint32_t hunknum, int ok) noexcept;
+
+	// for a command that only hashes: the page keeps what helpers read ahead and hashes it, in order.
+	// wasm_hold_begin returns false if it can't. Hunks it doesn't have (wasm_held) are given to it.
+	// tracks: 5 uint32_t for each segment of a CD's tracks, as wasm_hash_begin takes them
+	bool wasm_hold_begin(const std::vector<uint32_t> &tracks, uint32_t trackcount, bool crc);
+	void wasm_hold_end();
+	bool wasm_held(uint32_t hunknum) const noexcept;
+	// 0 = not hashed yet, 1 = done, -1 = hashing failed; the CRC-32s and sizes are those of the tracks
+	int wasm_hold_result(util::sha1_t *sha1, std::vector<uint32_t> &crcs, std::vector<double> &sizes);
 #endif
 
 private:
@@ -471,8 +480,8 @@ private:
 
 #ifdef __EMSCRIPTEN__
 	// Discpress: flat fixed-size ring for hunks handed to helper workers (zero per-hunk heap allocations)
-	// state: 0 = with a helper, 1 = decompressed by it, 2 = it failed, 3 = compressed bytes, 4 = uncompressed hunk,
-	// 5 = read from the file and decompressed by a helper, which has checked its CRC
+	// state: 0 = with a helper, 1 = decompressed by it and its CRC is right, 2 = it couldn't, 3 = compressed
+	// bytes, 4 = uncompressed hunk, 5 = as 1, but the page has the data (wasm_hold_begin)
 	struct wasm_ahead_slot { uint32_t hunk = ~uint32_t(0); uint32_t len = 0; int state = 0; };
 	bool wasm_read_cached(uint32_t hunknum, uint8_t type, void *dest);
 	bool wasm_read_checked(uint32_t hunknum, void *dest) noexcept;
@@ -481,6 +490,8 @@ private:
 	uint32_t                m_wasm_ring_mask = 0;
 	std::vector<uint8_t>    m_wasm_span;        // this window's stored data, read in one go
 	int                     m_wasm_rd = -1;     // -1 = not asked yet, -2 = no read-ahead, 0 = without helpers, 1 = with, 2 = they read the file too
+	bool                    m_wasm_hold = false; // the page keeps the data
+	void wasm_read_open();
 	uint32_t                m_wasm_first = 0, m_wasm_count = 0; // the window last asked for
 	uint64_t                m_wasm_scan = 0;    // hunks of the window before this one are ready
 	uint64_t                m_wasm_queued = 0;  // hunks before this one were handed out (if codec-compressed)

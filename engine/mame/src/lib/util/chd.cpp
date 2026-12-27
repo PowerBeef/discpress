@@ -41,9 +41,11 @@ extern "C" {
 	int wasm_par_hash_state(uint32_t hunk, uint8_t *sha1_state92);
 	// and decompression, for commands that read (see chd_file::wasm_read_ahead)
 	int wasm_rd_enabled(const void *chd, uint32_t hunkbytes, uint32_t unitbytes, const uint32_t *compression);
-	void wasm_rd_submit(const void *chd, uint32_t hunknum, uint32_t codec, const uint8_t *data, uint32_t length);
+	void wasm_rd_submit(const void *chd, uint32_t hunknum, uint32_t codec, const uint8_t *data, uint32_t length, uint32_t crc16);
 	int wasm_rd_direct(const void *chd, const uint8_t *header, uint32_t length);
 	void wasm_rd_submit_at(const void *chd, uint32_t hunknum, uint32_t codec, double offset, uint32_t length, uint32_t crc16);
+	int wasm_rd_hold(const void *chd, uint32_t hunk_count, double logical_bytes, const uint32_t *tracks, uint32_t segments, uint32_t trackcount, int crc);
+	int wasm_rd_hold_result(uint8_t *sha1_state92, uint32_t *crcs, double *sizes);
 	void wasm_rd_close(const void *chd);
 	// crash-resumable checkpoints (browser build, OPFS-backed compressed non-parent runs)
 	uint32_t wasm_ckpt_enabled(uint32_t hunkbytes, uint32_t hunkcount);
@@ -905,6 +907,7 @@ void chd_file::close()
 	if (m_wasm_rd > 0)
 		wasm_rd_close(this);
 	m_wasm_rd = -1;
+	m_wasm_hold = false;
 	std::vector<wasm_ahead_slot>().swap(m_wasm_slots);
 	std::vector<uint8_t>().swap(m_wasm_buf);
 	m_wasm_ring_mask = 0;
@@ -4308,17 +4311,57 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_ckpt_restore_chunk(chd_file_compressor 
 	return comp && comp->wasm_ckpt_restore_chunk(start_hunk, entries32, count) ? 1 : 0;
 }
 
-bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
+void chd_file::wasm_read_open()
 {
 	// only compressed v5 CHDs; helper workers decompress if the page has them for these codecs
-	if (m_wasm_rd == -1)
+	if (m_wasm_rd != -1)
+		return;
+	m_wasm_rd = (m_file && (m_version == 5) && compressed()) ? wasm_rd_enabled(this, m_hunkbytes, m_unitbytes, m_compression) : -2;
+	// the page finds the file they can read by its header
+	uint8_t header[V5_HEADER_SIZE];
+	if (m_wasm_rd == 1 && !file_read(0, header, sizeof(header)) && wasm_rd_direct(this, header, sizeof(header)))
+		m_wasm_rd = 2;
+}
+
+bool chd_file::wasm_hold_begin(const std::vector<uint32_t> &tracks, uint32_t trackcount, bool crc)
+{
+	wasm_read_open();
+	m_wasm_hold = m_wasm_rd > 0 && wasm_rd_hold(this, m_hunkcount, double(m_logicalbytes), tracks.data(), tracks.size() / 5, trackcount, crc ? 1 : 0) != 0;
+	return m_wasm_hold;
+}
+
+void chd_file::wasm_hold_end()
+{
+	m_wasm_hold = false;
+	std::vector<wasm_ahead_slot>().swap(m_wasm_slots);
+	m_wasm_first = m_wasm_count = 0;
+	m_wasm_scan = m_wasm_queued = 0;
+}
+
+bool chd_file::wasm_held(uint32_t hunknum) const noexcept
+{
+	if (m_wasm_slots.empty())
+		return false;
+	wasm_ahead_slot const &slot = m_wasm_slots[hunknum & m_wasm_ring_mask];
+	return slot.hunk == hunknum && slot.state == 5;
+}
+
+int chd_file::wasm_hold_result(util::sha1_t *sha1, std::vector<uint32_t> &crcs, std::vector<double> &sizes)
+{
+	uint8_t state[92];
+	int const result = wasm_rd_hold_result(sha1 ? state : nullptr, crcs.data(), sizes.data());
+	if (result > 0 && sha1)
 	{
-		m_wasm_rd = (m_file && (m_version == 5) && compressed()) ? wasm_rd_enabled(this, m_hunkbytes, m_unitbytes, m_compression) : -2;
-		// the page finds the file they can read by its header
-		uint8_t header[V5_HEADER_SIZE];
-		if (m_wasm_rd == 1 && !file_read(0, header, sizeof(header)) && wasm_rd_direct(this, header, sizeof(header)))
-			m_wasm_rd = 2;
+		util::sha1_creator creator;
+		creator.load_state(get_sha1_state(state));
+		*sha1 = creator.finish();
 	}
+	return result;
+}
+
+bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
+{
+	wasm_read_open();
 	if (m_wasm_rd == -2)
 		return true;
 
@@ -4332,7 +4375,8 @@ bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
 		try
 		{
 			m_wasm_slots.assign(need, wasm_ahead_slot{});
-			m_wasm_buf.resize(size_t(need) * m_hunkbytes);
+			if (!m_wasm_hold || m_wasm_rd != 2)
+				m_wasm_buf.resize(size_t(need) * m_hunkbytes);
 			m_wasm_ring_mask = need - 1;
 			m_wasm_queued = first;
 		}
@@ -4463,7 +4507,7 @@ bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
 			if (m_wasm_rd > 0)
 			{
 				slot = wasm_ahead_slot{ uint32_t(hunknum), 0, 0 };
-				wasm_rd_submit(this, uint32_t(hunknum), type, data, blocklen);
+				wasm_rd_submit(this, uint32_t(hunknum), type, data, blocklen, get_u16be(&rawmap[10]));
 			}
 			else
 			{
@@ -4488,7 +4532,7 @@ bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
 
 uint8_t *chd_file::wasm_read_slot(uint32_t hunknum) noexcept
 {
-	if (m_wasm_slots.empty())
+	if (m_wasm_slots.empty() || m_wasm_buf.empty())
 		return nullptr;
 	uint32_t const idx = hunknum & m_wasm_ring_mask;
 	wasm_ahead_slot const &slot = m_wasm_slots[idx];
@@ -4497,26 +4541,26 @@ uint8_t *chd_file::wasm_read_slot(uint32_t hunknum) noexcept
 	return &m_wasm_buf[size_t(idx) * m_hunkbytes];
 }
 
-void chd_file::wasm_read_done(uint32_t hunknum, bool ok, bool checked) noexcept
+void chd_file::wasm_read_done(uint32_t hunknum, int ok) noexcept
 {
 	if (m_wasm_slots.empty())
 		return;
 	wasm_ahead_slot &slot = m_wasm_slots[hunknum & m_wasm_ring_mask];
 	if (slot.hunk == hunknum && slot.state == 0)
 	{
-		slot.len = ok ? m_hunkbytes : 0;
-		slot.state = ok ? (checked ? 5 : 1) : 2;
+		slot.len = (ok == 1) ? m_hunkbytes : 0;
+		slot.state = (ok == 1) ? 1 : (ok == 2) ? 5 : 2;
 	}
 }
 
-// fills dest with a hunk that a helper read and checked
+// fills dest with a hunk that a helper decompressed and checked
 bool chd_file::wasm_read_checked(uint32_t hunknum, void *dest) noexcept
 {
 	if (m_wasm_slots.empty())
 		return false;
 	uint32_t const idx = hunknum & m_wasm_ring_mask;
 	wasm_ahead_slot const &slot = m_wasm_slots[idx];
-	if (slot.hunk != hunknum || slot.state != 5)
+	if (slot.hunk != hunknum || slot.state != 1)
 		return false;
 	memcpy(dest, &m_wasm_buf[size_t(idx) * m_hunkbytes], m_hunkbytes);
 	return true;
@@ -4535,7 +4579,6 @@ bool chd_file::wasm_read_cached(uint32_t hunknum, uint8_t type, void *dest)
 	uint8_t const *const src = &m_wasm_buf[size_t(idx) * m_hunkbytes];
 	switch (slot.state)
 	{
-	case 1: // decompressed by a helper
 	case 4: // stored uncompressed
 		if (slot.len < m_hunkbytes)
 			return false;
@@ -4556,9 +4599,9 @@ extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_rd_slot(chd_file *chd, uint32_t hu
 	return chd->wasm_read_slot(hunknum);
 }
 
-// ok: 0 = the helper couldn't, 1 = decompressed, 2 = and its CRC is right
+// ok: 0 = the helper couldn't, 1 = the hunk is in its slot, 2 = the page keeps it; its CRC is right
 extern "C" EMSCRIPTEN_KEEPALIVE void wasm_rd_done(chd_file *chd, uint32_t hunknum, int ok)
 {
-	chd->wasm_read_done(hunknum, ok != 0, ok == 2);
+	chd->wasm_read_done(hunknum, ok);
 }
 #endif

@@ -249,7 +249,7 @@ namespace {
 std::vector<uint8_t> d_store;
 std::unique_ptr<chd_file> d_chd;
 chd_decompressor::ptr d_codec[4];
-std::vector<uint8_t> d_in, d_out;
+std::vector<uint8_t> d_out;
 uint32_t d_hunkbytes = 0;
 uint32_t d_unitbytes = 0;
 uint32_t d_comp[4] = { 0, 0, 0, 0 };
@@ -268,7 +268,6 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_dinit(uint32_t hunkbytes, uint32
 		codec.reset();
 	d_chd.reset();
 	d_store.clear();
-	d_in.clear();
 	d_out.clear();
 	try
 	{
@@ -292,7 +291,6 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_dinit(uint32_t hunkbytes, uint32
 				return -1;
 			}
 		}
-		d_in.assign(hunkbytes, 0);
 		d_out.assign(hunkbytes, 0);
 		d_hunkbytes = hunkbytes;
 		d_unitbytes = unitbytes;
@@ -306,31 +304,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_dinit(uint32_t hunkbytes, uint32
 		for (auto &codec : d_codec)
 			codec.reset();
 		d_chd.reset();
-		d_in.clear();
 		d_out.clear();
 		return -2;
 	}
 }
-
-extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_helper_dinbuf() { return d_in.data(); }
-extern "C" EMSCRIPTEN_KEEPALIVE uint8_t *wasm_helper_doutbuf() { return d_out.data(); }
-
-// decompresses length bytes from the input buffer with codec slot 0-3; returns 0, or -1 on failure
-extern "C" EMSCRIPTEN_KEEPALIVE int wasm_helper_decompress(uint32_t codec, uint32_t length)
-{
-	if (!d_hunkbytes || (codec > 3) || !d_codec[codec] || (length > d_in.size()) || (d_out.size() < d_hunkbytes))
-		return -1;
-	try
-	{
-		d_codec[codec]->decompress(d_in.data(), length, d_out.data(), d_hunkbytes);
-		return 0;
-	}
-	catch (...)
-	{
-		return -1;
-	}
-}
-
 
 // Decompresses count hunks whose stored data lies in data, into d_out one after the other.
 // entries: 4 uint32_t per hunk: [codec slot, or 4 = stored as it is; offset in data; length; CRC-16].

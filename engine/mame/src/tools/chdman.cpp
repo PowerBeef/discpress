@@ -50,6 +50,7 @@
 
 extern "C" int wasm_par_active(void); // browser build: hunks are being compressed by helper workers
 extern "C" int wasm_out_full(void); // Discpress: browser build: results written into a folder are waiting to be written
+extern "C" void wasm_rd_hold_add(uint32_t hunknum, const uint8_t *data, uint32_t length); // Discpress: see chd_file::wasm_hold_begin
 #endif
 
 using util::string_format;
@@ -2317,6 +2318,21 @@ static void adjust_gdrom_toc_for_cue(cdrom_file::toc &toc, bool redump)
 	}
 }
 
+// Discpress: swaps the bytes of each pair, four at a time
+static void swap_byte_pairs(uint8_t *data, uint32_t length)
+{
+	uint32_t i = 0;
+	for ( ; i + 4 <= length; i += 4)
+	{
+		uint32_t word;
+		memcpy(&word, data + i, 4);
+		word = ((word & 0x00ff00ff) << 8) | ((word >> 8) & 0x00ff00ff);
+		memcpy(data + i, &word, 4);
+	}
+	for ( ; i + 2 <= length; i += 2)
+		std::swap(data[i], data[i + 1]);
+}
+
 //-------------------------------------------------
 //  do_verify - validate the SHA-1 on a CHD
 //-------------------------------------------------
@@ -2364,6 +2380,7 @@ static chdman_task do_verify(parameters_map &params)
 	std::vector<std::string> track_filenames;
 	std::vector<util::crc32_creator> trk_crc;
 	std::vector<uint64_t> trk_bytes;
+	std::vector<uint32_t> trk_sums; // the finished CRCs
 	std::string cue_buf;
 	util::crc32_creator dvd_crc;
 	size_t seg_idx = 0;
@@ -2451,9 +2468,57 @@ static chdman_task do_verify(parameters_map &params)
 	// create an array to read into (Discpress: at least one hunk when hunk_bytes > TEMP_BUFFER_SIZE)
 	std::vector<uint8_t> buffer(size_t(std::max<uint32_t>(1, TEMP_BUFFER_SIZE / input_chd.hunk_bytes())) * input_chd.hunk_bytes());
 
+	util::sha1_t computed_sha1;
+	bool in_workers = false;
+#ifdef __EMSCRIPTEN__
+	// Discpress: helper workers read, decompress and check the hunks, and a worker (or the page's side of this
+	// one) hashes them in order. What a helper can't do is read here, with the usual errors.
+	{
+		std::vector<uint32_t> page_segs;
+		for (auto const &sg : segs)
+			page_segs.insert(page_segs.end(), { sg.chd_start, sg.chd_end, uint32_t(sg.out_trk), sg.datasize, sg.swap_audio ? 1u : 0u });
+		std::vector<uint32_t> crcs(std::max<size_t>(1, trk_crc.size()));
+		std::vector<double> sizes(crcs.size());
+		in_workers = input_chd.wasm_hold_begin(page_segs, redump_cd ? trk_crc.size() : 0, redump_dvd);
+		uint32_t const hunk_bytes = input_chd.hunk_bytes();
+		for (uint64_t offset = 0; in_workers && offset < input_chd.logical_bytes(); offset += buffer.size())
+		{
+			progress(false, "Verifying, %.1f%% complete... \r", 100.0 * double(offset) / double(input_chd.logical_bytes()));
+			uint32_t const bytes_to_read = (std::min<uint64_t>)(buffer.size(), input_chd.logical_bytes() - offset);
+			co_await read_ahead(input_chd, offset, bytes_to_read);
+			uint32_t const first = offset / hunk_bytes, count = (bytes_to_read + hunk_bytes - 1) / hunk_bytes;
+			for (uint32_t hunknum = first; hunknum < first + count; hunknum++)
+			{
+				if (input_chd.wasm_held(hunknum))
+					continue;
+				std::error_condition err = input_chd.read_hunk(hunknum, &buffer[0]);
+				if (err)
+					report_error(1, "Error reading CHD file (%s): %s", *input_chd_str->second, err.message());
+				wasm_rd_hold_add(hunknum, &buffer[0], hunk_bytes);
+			}
+			in_workers = input_chd.wasm_hold_result(nullptr, crcs, sizes) >= 0;
+		}
+		for (int result = 0; in_workers && !result; )
+		{
+			result = input_chd.wasm_hold_result(&computed_sha1, crcs, sizes);
+			if (!result)
+				co_await read_pause();
+			in_workers = result >= 0;
+		}
+		input_chd.wasm_hold_end();
+		for (size_t t = 0; in_workers && t < trk_bytes.size(); t++)
+		{
+			trk_sums.push_back(crcs[t]);
+			trk_bytes[t] = sizes[t];
+		}
+		if (in_workers && redump_dvd)
+			trk_sums.push_back(crcs[0]);
+	}
+#endif
+
 	// read all the data and build up an SHA-1
 	util::sha1_creator rawsha1;
-	for (uint64_t offset = 0; offset < input_chd.logical_bytes(); )
+	for (uint64_t offset = 0; !in_workers && offset < input_chd.logical_bytes(); )
 	{
 		progress(false, "Verifying, %.1f%% complete... \r", 100.0 * double(offset) / double(input_chd.logical_bytes()));
 
@@ -2481,10 +2546,7 @@ static chdman_task do_verify(parameters_map &params)
 				{
 					uint8_t *fp = &buffer[size_t(f - first_frame) * cdrom_file::FRAME_SIZE];
 					if (sg.swap_audio)
-					{
-						for (uint32_t k = 0; k + 1 < sg.datasize; k += 2)
-							std::swap(fp[k], fp[k + 1]);
-					}
+						swap_byte_pairs(fp, sg.datasize);
 					trk_crc[sg.out_trk].append(fp, sg.datasize);
 					trk_bytes[sg.out_trk] += sg.datasize;
 				}
@@ -2496,7 +2558,14 @@ static chdman_task do_verify(parameters_map &params)
 		}
 		offset += bytes_to_read;
 	}
-	util::sha1_t computed_sha1 = rawsha1.finish();
+	if (!in_workers)
+	{
+		computed_sha1 = rawsha1.finish();
+		for (auto &crc : trk_crc)
+			trk_sums.push_back(uint32_t(util::crc32_t(crc.finish())));
+		if (redump_dvd)
+			trk_sums.push_back(uint32_t(util::crc32_t(dvd_crc.finish())));
+	}
 
 	// finish up (Discpress: a mismatch is a failure unless --fix corrected it; upstream exits 0)
 	bool mismatch = false;
@@ -2552,14 +2621,12 @@ static chdman_task do_verify(parameters_map &params)
 		util::stream_format(std::cout, "Redump: %u %08x check.cue\n", uint64_t(cue_buf.size()), uint32_t(cue_crc));
 		for (size_t t = 0; t < track_filenames.size(); t++)
 		{
-			util::crc32_t const tc = trk_crc[t].finish();
-			util::stream_format(std::cout, "Redump: %u %08x %s\n", trk_bytes[t], uint32_t(tc), track_filenames[t]);
+			util::stream_format(std::cout, "Redump: %u %08x %s\n", trk_bytes[t], trk_sums[t], track_filenames[t]);
 		}
 	}
 	else if (redump_dvd)
 	{
-		util::crc32_t const dc = dvd_crc.finish();
-		util::stream_format(std::cout, "Redump: %u %08x check.iso\n", input_chd.logical_bytes(), uint32_t(dc));
+		util::stream_format(std::cout, "Redump: %u %08x check.iso\n", input_chd.logical_bytes(), trk_sums[0]);
 	}
 }
 
@@ -4020,7 +4087,8 @@ static chdman_task do_extract_cd(parameters_map &params)
 			};
 			for (uint32_t frame = 0; frame < actualframes; frame++)
 			{
-				progress(false, "Extracting, %.1f%% complete... \r", 100.0 * double(totaloutputoffs + outputoffs) / double(total_bytes));
+				if (!(frame % 64)) // Discpress: reading the clock costs more than a frame's copy
+					progress(false, "Extracting, %.1f%% complete... \r", 100.0 * double(totaloutputoffs + outputoffs) / double(total_bytes));
 
 				int trk, frameofs;
 				if (tracknum > 0 && frame < eff_split)
@@ -4056,12 +4124,7 @@ static chdman_task do_extract_cd(parameters_map &params)
 				// for CDRWin and GDI audio tracks must be reversed
 				// in the case of GDI and CHD version < 5 we assuming source CHD image is GDROM so audio tracks is already reversed
 				if (((mode == MODE_GDI && input_chd.version() > 4) || (mode == MODE_CUEBIN)) && (toc.tracks[trk].trktype == cdrom_file::CD_TRACK_AUDIO))
-					for (int swapindex = 0; swapindex < toc.tracks[trk].datasize; swapindex += 2)
-					{
-						uint8_t swaptemp = buffer[bufferoffs + swapindex];
-						buffer[bufferoffs + swapindex] = buffer[bufferoffs + swapindex + 1];
-						buffer[bufferoffs + swapindex + 1] = swaptemp;
-					}
+					swap_byte_pairs(&buffer[bufferoffs], toc.tracks[trk].datasize);
 				bufferoffs += toc.tracks[trk].datasize;
 				discoffs++;
 

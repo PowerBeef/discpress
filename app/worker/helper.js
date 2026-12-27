@@ -7,7 +7,7 @@ async function initHelper(msg) {
   helperState = {
     M: M, port: null, fail: false, lie: false,
     codecsPtr: wasmAlloc(M, 256 * 4), metaPtr: wasmAlloc(M, 256 * 32),
-    hb: 0, dinbuf: 0, doutbuf: 0, dhb: 0
+    hb: 0, dhb: 0
   };
   if (msg.port) attachHelper(msg);
   postMessage({ type: 'helper-ready' });
@@ -27,11 +27,65 @@ function hashAdd(M, m) {
   M.HEAPU8.set(new Uint8Array(m.data, 0, m.len), buf);
   M._wasm_hash_append(m.offset, m.len);
   if (!m.want) return null;
-  var at = wasmAlloc(M, 92);
+  // the SHA-1 up to here, and the CRC-32 and size of each track (or of everything)
+  var at = wasmAlloc(M, 104), tracks = [], view;
   M._wasm_hash_state(at);
   var state = M.HEAPU8.slice(at, at + 92);
+  view = new DataView(M.HEAPU8.buffer, at, 104);
+  for (var i = 0, count = M._wasm_hash_track(0, at + 92, at + 96); i < count; i++) {
+    M._wasm_hash_track(i, at + 92, at + 96);
+    tracks.push([view.getUint32(92, true), view.getFloat64(96, true)]);
+  }
   M._free(at);
-  return state;
+  return { state: state, tracks: tracks };
+}
+
+// Decompresses a batch of a CHD's hunks and checks their CRCs. Without data, this helper reads the stored
+// hunks from the file: they mostly lie one after the other, apart from repeats of earlier ones.
+function decompressBatch(hs, m, workAt) {
+  var M = hs.M, n = m.n, hb = hs.dhb, meta = m.meta, at = m.at, ok = new Uint8Array(n), i;
+  var out = m.spare && m.spare.byteLength >= n * hb ? m.spare : new ArrayBuffer(n * hb), entries = 0, used = 0;
+  try {
+    if (hs.unread) throw new Error('a test: DEBUG.failHelpers');
+    var spans = [], place = new Array(n);
+    for (i = 0; i < n && !m.data; i++) {
+      var from = at[i], to = from + meta[i * 4 + 2], span = spans[spans.length - 1];
+      if (span && from >= span.end && from - span.end <= 65536) span.end = to;
+      else if (!span || from < span.at || to > span.end) {
+        span = null;
+        for (var k = 0; k < spans.length && !span; k++) if (from >= spans[k].at && to <= spans[k].end) span = spans[k];
+        if (!span) spans.push(span = { at: from, end: to });
+      }
+      place[i] = span;
+    }
+    spans.forEach(function (s) { s.pos = used; used += s.end - s.at; });
+    if (m.data) used = m.data.byteLength;
+    entries = wasmAlloc(M, n * 17 + used);
+    var buf = entries + n * 17, table = new Uint32Array(n * 4);
+    if (m.data) M.HEAPU8.set(new Uint8Array(m.data), buf);
+    spans.forEach(function (s) {
+      var bytes = new Uint8Array(getReader().readAsArrayBuffer(hs.chd.slice(s.at, s.end)));
+      if (bytes.length !== s.end - s.at) throw new Error('the file is shorter than it was');
+      M.HEAPU8.set(bytes, buf + s.pos);
+    });
+    for (i = 0; i < n; i++) {
+      table[i * 4] = meta[i * 4 + 1];
+      table[i * 4 + 1] = m.data ? at[i] : place[i].pos + at[i] - place[i].at;
+      table[i * 4 + 2] = meta[i * 4 + 2];
+      table[i * 4 + 3] = meta[i * 4 + 3];
+    }
+    M.HEAPU32.set(table, entries >>> 2);
+    var from8 = M._wasm_helper_decompress_batch(n, entries, buf, used, entries + n * 16);
+    if (from8) {
+      new Uint8Array(out).set(M.HEAPU8.subarray(from8, from8 + n * hb));
+      ok.set(M.HEAPU8.subarray(entries + n * 16, entries + n * 17));
+    }
+  } catch (e) {
+    // the job worker reads these hunks itself, and says what is wrong. A trap is this helper's end
+    if (e instanceof WebAssembly.RuntimeError) throw e;
+    ok.fill(0);
+  } finally { if (entries) M._free(entries); }
+  return [{ type: 'dresult', id: m.id, gen: m.gen, ms: performance.now() - workAt, meta: meta, ok: ok, out: out }, [meta.buffer, ok.buffer, out]];
 }
 
 function attachHelper(msg) {
@@ -42,7 +96,7 @@ function attachHelper(msg) {
   hs.fail = !!msg.fail;
   hs.lie = !!msg.lie;
   hs.unread = !!msg.unread;
-  hs.plan = null;
+  hs.plan = hs.chd = null;
   if (!hs.port) {
     postMessage({ type: 'detached', memBytes: hs.M.HEAPU8.buffer.byteLength });
     return;
@@ -60,28 +114,15 @@ function attachHelper(msg) {
       if (m.type === 'dinit') {
         var dr = M._wasm_helper_dinit(m.hunkbytes, m.unitbytes, m.comps[0], m.comps[1], m.comps[2], m.comps[3]);
         if (dr !== 0) throw new Error('codec init failed (' + dr + ')');
-        hs.dinbuf = M._wasm_helper_dinbuf();
-        hs.doutbuf = M._wasm_helper_doutbuf();
         hs.dhb = m.hunkbytes;
         port.postMessage({ type: 'initialized', role: 'dinit', gen: m.gen });
         return;
       }
       var workAt = performance.now();
       if ((m.type === 'dbatch' || m.type === 'batch' || m.type === 'hash') && hs.fail) throw new Error('Out of bounds memory access (a test: DEBUG.failHelpers)');
+      if (m.type === 'dsource') { hs.chd = m.blob; return; }
       if (m.type === 'dbatch') {
-        var dmeta = m.meta, ddata = new Uint8Array(m.data), dn = dmeta.length / 3;
-        var ok = new Uint8Array(dn), dout = new Uint8Array(dn * hs.dhb), doff = 0;
-        for (var di = 0; di < dn; di++) {
-          var dlen = dmeta[di * 3 + 2];
-          if (dlen > hs.dhb) { doff += dlen; continue; }
-          M.HEAPU8.set(ddata.subarray(doff, doff + dlen), hs.dinbuf);
-          doff += dlen;
-          if (M._wasm_helper_decompress(dmeta[di * 3 + 1], dlen) === 0) {
-            ok[di] = 1;
-            dout.set(M.HEAPU8.subarray(hs.doutbuf, hs.doutbuf + hs.dhb), di * hs.dhb);
-          }
-        }
-        port.postMessage({ type: 'dresult', id: m.id, gen: m.gen, ms: performance.now() - workAt, meta: dmeta, ok: ok, out: dout }, [dmeta.buffer, ok.buffer, dout.buffer]);
+        port.postMessage.apply(port, decompressBatch(hs, m, workAt));
         return;
       }
       if (m.type === 'init') {
@@ -94,8 +135,8 @@ function attachHelper(msg) {
       if (m.type === 'source') { hs.plan = m.plan; return; }
       if (m.type === 'hash-begin') { hashBegin(M, m); return; }
       if (m.type === 'hash') {
-        var state = hashAdd(M, m);
-        port.postMessage({ type: 'hashed', id: m.id, ms: performance.now() - workAt, end: m.end, state: state, data: m.data }, [m.data]);
+        var sum = hashAdd(M, m);
+        port.postMessage({ type: 'hashed', id: m.id, ms: performance.now() - workAt, end: m.end, sum: sum, data: m.data }, [m.data]);
         return;
       }
       if (m.type === 'batch') {

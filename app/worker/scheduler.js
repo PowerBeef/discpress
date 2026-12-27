@@ -74,9 +74,9 @@ function makeHasher(M, port, progress, fail) {
       port.postMessage({ type: 'hash', id: id, offset: offset, data: data, len: len, end: end, want: !!want }, [data]);
       return;
     }
-    var state = hashAdd(M, { offset: offset, data: data, len: len, want: want });
+    var sum = hashAdd(M, { offset: offset, data: data, len: len, want: want });
     self.hashed = end;
-    progress(end, state, data);
+    progress(end, sum, data);
   }
   if (port) {
     port.onmessageerror = function () { down(peer, 'unreadable reply'); };
@@ -88,7 +88,7 @@ function makeHasher(M, port, progress, fail) {
       watch.answered(peer, m.id);
       metrics.hashMs += m.ms;
       self.hashed = m.end;
-      progress(m.end, m.state, m.data);
+      progress(m.end, m.sum, m.data);
     };
   }
   return self;
@@ -121,7 +121,7 @@ function setupParallel(M, ports, hashPort, noPlan) {
     for (var r; (r = raw.get(nextRaw)); ) {
       raw.delete(nextRaw);
       var at = nextRaw * hunkbytes, end = nextRaw + r.n;
-      hasher.add(at, r.data, Math.min(end * hunkbytes, image.logical) - at, end, end % 256 === 0 || end === image.count);
+      hasher.add(at, r.data, Math.min(end * hunkbytes, image.logical) - at, end, end === image.count || (!rd.hold && end % 256 === 0));
       nextRaw = end;
     }
   }
@@ -231,14 +231,14 @@ function setupParallel(M, ports, hashPort, noPlan) {
         if (!db) return; // not a batch this helper has (anything else would be a fault)
         // the batch's own hunks, each a hunk long: anything else would count hunks it never had
         var dm = m.meta, dok = m.ok, dlive = db.gen === rd.gen;
-        var dfit = dm instanceof Uint32Array && dok instanceof Uint8Array && (!dlive || h.dinit === rd.gen) && m.gen === db.gen && dm.length === db.n * 3 && dok.length === db.n && (!dlive || (m.out instanceof Uint8Array && m.out.length === db.n * rd.hb));
-        for (var dq = 0; dfit && dq < db.n; dq++) if (dok[dq] > 1 || dm[dq * 3] !== db.meta[dq * 3]) dfit = false;
+        var dfit = dm instanceof Uint32Array && dok instanceof Uint8Array && (!dlive || h.dinit === rd.gen) && m.gen === db.gen && dm.length === db.n * 4 && dok.length === db.n && (!dlive || (m.out instanceof ArrayBuffer && m.out.byteLength >= db.n * rd.hb));
+        for (var dq = 0; dfit && dq < db.n; dq++) if ((dok[dq] !== 0 && dok[dq] !== 2) || dm[dq * 4] !== db.meta[dq * 4]) dfit = false;
         if (!dfit) { helperDown(h, 'it answered for other hunks'); return; }
         watch.answered(h, m.id);
         delete h.dsent[m.id];
         h.inflight--;
         worked(m.ms);
-        rdResult(m);
+        rdResult(db, dok, m.out);
         rdDispatch();
         rdWake();
         return;
@@ -347,8 +347,8 @@ function setupParallel(M, ports, hashPort, noPlan) {
     if (!hashPort && !planned) return false;
     image = { count: count, logical: logical };
     nextRaw = first;
-    hasher = makeHasher(M, hashPort, function (end, state, data) {
-      if (state) states.set(end, state);
+    hasher = makeHasher(M, hashPort, function (end, sum, data) {
+      if (sum) states.set(end, sum.state);
       giveBuf(data);
       if (hashPort) { dispatch(); maybeWake(); }
     }, function (message) { failed = message; maybeWake(); });
@@ -381,7 +381,7 @@ function setupParallel(M, ports, hashPort, noPlan) {
     rd.busy = 0;
     helpers.forEach(function (h) { h.sent = {}; h.dsent = {}; h.port.onmessage = null; try { h.port.close(); } catch (e) { /* ignore */ } });
     try { mc.port1.close(); mc.port2.close(); } catch (e) { /* ignore */ }
-    M.parSourceRun = M.parSourceReady = M.parHashBegin = M.parHashState = M.parSetup = M.parSubmit = M.parWait = M.parClose = M.rdSetup = M.rdSubmit = M.rdClose = M.rdBusy = M.rdWait = M.setThrottle = null;
+    M.parSourceRun = M.parSourceReady = M.parHashBegin = M.parHashState = M.parSetup = M.parSubmit = M.parWait = M.parClose = M.rdSetup = M.rdDirect = M.rdSubmit = M.rdSubmitAt = M.rdHold = M.rdHoldAdd = M.rdHoldResult = M.rdClose = M.rdBusy = M.rdWait = M.setThrottle = null;
   };
   // codecs: the codec slots the codec plan tries for this hunk, a bit each (15 = all; bits 4-5 adaptive)
   // ptr: the hunk's data, or 0 when the helpers read it
@@ -411,24 +411,28 @@ function setupParallel(M, ports, hashPort, noPlan) {
     });
   };
 
-  // Extract and verify: helpers decompress the hunks chdman is about to read (chd_file::wasm_read_ahead
-  // hands them over with wasm_rd_submit); the results go straight into the engine's cache slots.
-  // One file at a time; a closed file's late results are dropped by generation.
-  var rd = { chd: 0, gen: 0, hb: 0, batch: 1, open: null, queue: [], busy: 0, waiting: null };
+  // Extract and verify: helpers decompress the hunks chdman is about to read (chd_file::wasm_read_ahead) and
+  // check their CRCs. They read them too when the CHD is a file the page was given (rdDirect); otherwise
+  // chdman does, and hands them over. The results go into the engine's cache slots or, when all chdman wants
+  // is their hash (rdHold), straight to the hasher. One file at a time; a closed file's late results are
+  // dropped by generation.
+  var rd = { chd: 0, gen: 0, hb: 0, batch: 1, open: null, queue: [], busy: 0, waiting: null, direct: false, hold: false, sum: null, lost: false, spare: [] };
   function rdFlush() {
     if (rd.open && rd.open.n) rd.queue.push(rd.open);
     rd.open = null;
   }
   // Every batch goes out at once, to the least busy helper: the job worker can't hand out work while
-  // chdman uses a window of hunks, so helpers need their queue (at most two windows, see wasm_read_ahead)
+  // chdman uses a window of hunks, so helpers need their queue (at most two windows, see wasm_read_ahead).
+  // Only a hasher that falls behind holds them back, as what waits for it is in memory
   function rdDispatch() {
     rdFlush();
     var live = liveHelpers();
     while (rd.queue.length) {
+      if (rd.hold && (rd.queue[0].meta[0] - hasher.hashed) * rd.hb > (48 << 20)) return;
       var b = rd.queue.shift();
       if (!live.length) {
         // no helper left: the job worker decompresses these hunks itself, as it does a hunk a helper couldn't
-        rdResult({ gen: b.gen, meta: b.meta.slice(0, b.n * 3), ok: new Uint8Array(b.n), out: new Uint8Array(0) });
+        rdResult(b, new Uint8Array(b.n), null);
         continue;
       }
       var h = live[0];
@@ -437,21 +441,32 @@ function setupParallel(M, ports, hashPort, noPlan) {
       h.inflight++;
       h.dsent[id] = b;
       watch.sent(h, id);
-      var meta = b.meta.slice(0, b.n * 3), data = b.data.slice(0, b.used);
-      h.port.postMessage({ type: 'dbatch', id: id, gen: b.gen, meta: meta, data: data.buffer }, [meta.buffer, data.buffer]);
+      var meta = b.meta.slice(0, b.n * 4), at = b.at.slice(0, b.n), spare = rd.spare.pop() || null, move = [meta.buffer, at.buffer];
+      var data = b.data ? b.data.slice(0, b.used).buffer : null;
+      if (data) move.push(data);
+      if (spare) move.push(spare);
+      h.port.postMessage({ type: 'dbatch', id: id, gen: b.gen, n: b.n, meta: meta, at: at, data: data, spare: spare }, move);
     }
   }
-  function rdResult(m) {
-    var live = rd.chd && m.gen === rd.gen, meta = m.meta, ok = m.ok, out = m.out;
-    for (var i = 0; i < ok.length; i++) {
-      rd.busy--;
-      if (!live) continue;
-      var hunk = meta[i * 3];
-      var slot = ok[i] ? M._wasm_rd_slot(rd.chd, hunk) : 0;
-      if (slot) M.HEAPU8.set(out.subarray(i * rd.hb, (i + 1) * rd.hb), slot);
-      M._wasm_rd_done(rd.chd, hunk, slot ? 1 : 0);
+  // ok: per hunk, 2 = decompressed, with the right CRC
+  function rdResult(b, ok, out) {
+    rd.busy -= b.n;
+    if (!rd.chd || b.gen !== rd.gen) return;
+    for (var i = 0, whole = true; i < b.n; i++) {
+      var hunk = b.meta[i * 4], slot = ok[i] && !rd.hold ? M._wasm_rd_slot(rd.chd, hunk) : 0;
+      if (slot) M.HEAPU8.set(new Uint8Array(out, i * rd.hb, rd.hb), slot);
+      if (!ok[i] || hunk !== b.meta[0] + i) whole = false;
+      M._wasm_rd_done(rd.chd, hunk, rd.hold && ok[i] ? 2 : slot ? 1 : 0);
     }
+    if (!rd.hold) { rdSpare(out); return; }
+    if (whole) raw.set(b.meta[0], { n: b.n, data: out });
+    else for (i = 0; i < b.n; i++) if (ok[i]) raw.set(b.meta[i * 4], { n: 1, data: out.slice(i * rd.hb, (i + 1) * rd.hb) });
+    hashRaw();
   }
+  function rdSpare(buf) {
+    if (buf && buf.byteLength === rd.batch * rd.hb && rd.spare.length < 2 * helpers.length) rd.spare.push(buf);
+  }
+  function rdPending() { return rd.busy > 0 || (rd.hold && hasher.hashed < hasher.sent); }
   function rdWake() {
     if (rd.waiting) { var w = rd.waiting; rd.waiting = null; wake(w); }
   }
@@ -460,23 +475,88 @@ function setupParallel(M, ports, hashPort, noPlan) {
     if (!live.length || rd.chd) return false;
     // the LaserDisc codec (avhu) reads settings from the CHD's own metadata
     if (comps.indexOf(0x61766875) >= 0) return false;
-    rd.chd = chd; rd.gen++; rd.hb = hb;
-    rd.batch = Math.max(1, Math.min(64, Math.floor((512 * 1024) / hb)));
+    rd.chd = chd; rd.gen++; rd.hb = hb; rd.direct = false; rd.spare = [];
+    // up to 1 MiB, as for compression, but every helper gets some of chdman's two windows of 8 MiB
+    rd.batch = Math.max(1, Math.min(256, Math.floor((1 << 20) / hb), Math.floor((16 << 20) / hb / (3 * live.length))));
     live.forEach(function (h) { h.port.postMessage({ type: 'dinit', gen: rd.gen, hunkbytes: hb, unitbytes: ub, comps: comps }); });
     postMessage({ type: 'notice', level: 'debug', message: 'multi-core decompression: ' + live.length + ' helper threads, batch ' + rd.batch });
     return true;
   };
-  M.rdSubmit = function (chd, hunk, codec, ptr, len) {
-    if (chd !== rd.chd) return;
-    if (!liveHelpers().length) { M._wasm_rd_done(chd, hunk, 0); return; }
-    if (!rd.open) rd.open = { gen: rd.gen, n: 0, used: 0, meta: new Uint32Array(3 * rd.batch), data: new Uint8Array(rd.batch * rd.hb) };
+  // the CHD whose header this is, if it is one of the picked files (and only one)
+  M.rdDirect = function (chd, header, len) {
+    if (noPlan || chd !== rd.chd) return false;
+    var want = M.HEAPU8.slice(header, header + len), have = new Uint8Array(len), found = null, files;
+    try { files = M.FS.lookupPath('/in').node.contents; } catch (e) { return false; }
+    for (var name in files) {
+      var parts = files[name].store && storeParts(files[name].store);
+      if (!parts || parts.length !== 1 || !parts[0].blob || parts[0].len < len) continue;
+      if (files[name].store.read(have, 0, len) !== len || have.some(function (v, i) { return v !== want[i]; })) continue;
+      if (found) return false;
+      found = parts[0].blob;
+    }
+    if (!found) return false;
+    liveHelpers().forEach(function (h) { h.port.postMessage({ type: 'dsource', blob: found }); });
+    metrics.planned = rd.direct = true;
+    return true;
+  };
+  function rdAdd(hunk, codec, len, crc) {
+    if (!rd.open) rd.open = { gen: rd.gen, n: 0, used: 0, meta: new Uint32Array(4 * rd.batch), at: new Float64Array(rd.batch), data: rd.direct ? null : new Uint8Array(rd.batch * rd.hb) };
     var o = rd.open;
-    o.data.set(M.HEAPU8.subarray(ptr, ptr + len), o.used);
-    o.meta[o.n * 3] = hunk; o.meta[o.n * 3 + 1] = codec; o.meta[o.n * 3 + 2] = len;
-    o.used += len;
+    o.meta.set([hunk, codec, len, crc], o.n * 4);
     o.n++;
     rd.busy++;
+    return o;
+  }
+  M.rdSubmit = function (chd, hunk, codec, ptr, len, crc) {
+    if (chd !== rd.chd) return;
+    if (!liveHelpers().length) { M._wasm_rd_done(chd, hunk, 0); return; }
+    var o = rdAdd(hunk, codec, len, crc);
+    o.data.set(M.HEAPU8.subarray(ptr, ptr + len), o.used);
+    o.at[o.n - 1] = o.used;
+    o.used += len;
     if (o.n === rd.batch) rdDispatch();
+  };
+  // codec: 4 = stored as it is. offset: where in the CHD its len bytes are
+  M.rdSubmitAt = function (chd, hunk, codec, offset, len, crc) {
+    if (chd !== rd.chd) return;
+    if (!liveHelpers().length) { M._wasm_rd_done(chd, hunk, 0); return; }
+    var o = rdAdd(hunk, codec, len, crc);
+    o.at[o.n - 1] = offset;
+    if (o.n === rd.batch) rdDispatch();
+  };
+  M.rdHold = function (chd, count, logical, segs, segments, tracks, crc) {
+    if (noPlan || chd !== rd.chd || hasher) return false;
+    hunkbytes = rd.hb;
+    image = { count: count, logical: logical };
+    nextRaw = 0;
+    hasher = makeHasher(M, hashPort, function (end, sum, data) {
+      if (sum) rd.sum = sum;
+      rdSpare(data);
+      if (hashPort) { rdDispatch(); rdWake(); }
+    }, function (message) {
+      // chdman verifies again, by itself
+      postMessage({ type: 'notice', level: 'info', message: 'A helper thread stopped (' + message + '); checking again without it.' });
+      rd.lost = true; rd.hold = false;
+      rdDispatch();
+      rdWake();
+    });
+    hasher.begin(null, segments ? M.HEAPU32.slice(segs >>> 2, (segs >>> 2) + segments * 5) : null, tracks, crc);
+    rd.hold = true;
+    return true;
+  };
+  M.rdHoldAdd = function (hunk, ptr, len) {
+    if (!rd.hold) return;
+    raw.set(hunk, { n: 1, data: M.HEAPU8.slice(ptr, ptr + len).buffer });
+    hashRaw();
+  };
+  M.rdHoldResult = function (state, crcs, sizes) {
+    if (rd.lost) return -1;
+    if (!state || !rd.sum) return 0;
+    var view = new DataView(M.HEAPU8.buffer);
+    M.HEAPU8.set(rd.sum.state, state);
+    rd.sum.tracks.forEach(function (t, i) { view.setUint32(crcs + i * 4, t[0], true); view.setFloat64(sizes + i * 8, t[1], true); });
+    rd.hold = false;
+    return 1;
   };
   M.rdClose = function (chd) {
     if (chd !== rd.chd) return;
@@ -485,15 +565,15 @@ function setupParallel(M, ports, hashPort, noPlan) {
     rd.queue = [];
     rd.chd = 0;
     rd.gen++;
+    rd.hold = false;
   };
-  M.rdBusy = function () { return rd.busy > 0; };
+  M.rdBusy = function () { return rdPending(); };
   // chdman paused until hunks it is about to read are in: resolves when more results arrive
   M.rdWait = function () {
     return new Promise(function (resolve) {
       rdDispatch();
       rd.waiting = resolve;
-      if (!rd.busy) rdWake();
+      if (!rdPending()) rdWake();
     });
   };
 }
-
