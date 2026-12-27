@@ -12,7 +12,7 @@ Use this workflow whenever changes are confined to `app/`, `db/`, or `VERSION` (
 
 ## Step 1. Check constraints before editing
 
-Review `app/AGENTS.md` (single-file placeholders, ES5/`</script`/`</style` syntax rules, `worker.js` header comment, iOS 26 `mode-shell` header) and root `AGENTS.md` (zero-network CSP and commit discipline).
+Review `app/CLAUDE.md` (single-file placeholders, ES5/`</script`/`</style` syntax rules, `worker.js` header comment, iOS 26 `mode-shell` header) and root `CLAUDE.md` (zero-network CSP and commit discipline).
 
 ## Step 2. Iterate against the dev page
 
@@ -22,12 +22,12 @@ Run these commands from the repository root. `npm --prefix tests run dev-page` r
 
 1. Run `npm --prefix tests run preview` in a terminal you can stop with Ctrl-C. Use `PORT=4184` or another free port if 4174 is occupied. Leave 4173 for Playwright.
 2. Open the printed loopback URL in the Codex in-app browser when available. Confirm **Engine ready**. For synthetic checksum matches run `npm --prefix tests run fixtures` and open `/discpress.html?testdb=1`.
-3. After editing, run `npm --prefix tests run dev-page` and reload the tab. Check the affected interaction and console. Use `app/AGENTS.md` for `chdman-web-debug` flags. Prefer the Playwright fixture's `app.open({ debug: … })` for reproducible fault injection.
+3. After editing, run `npm --prefix tests run dev-page` and reload the tab. Check the affected interaction and console. Use `app/CLAUDE.md` for `chdman-web-debug` flags. Prefer the Playwright fixture's `app.open({ debug: … })` for reproducible fault injection.
 4. Stop only the server you started when finished. If interactive inspection is unavailable, run the corresponding Playwright specs and inspect local screenshots.
 
 ## Step 3. Test the edited sources
 
-Follow `tests/AGENTS.md` to select additional specs. The `app` fixture checks for unexpected requests and console errors. Use the dev commands below so targeted tests run against the latest app and database edits.
+Follow `tests/CLAUDE.md` to select additional specs. The `app` fixture checks for unexpected requests and console errors. Use the dev commands below so targeted tests run against the latest app and database edits.
 
 ```sh
 npm --prefix tests run smoke

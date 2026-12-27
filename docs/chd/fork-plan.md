@@ -18,7 +18,7 @@ This section describes the app as the research found it. Since then the engine h
 
 **Engine.** Up to 1.2.0, Discpress compiled MAME's chdman from a pinned MAME **master** commit, `76c7d19` (0.289 plus 1,167 commits, including output-changing ones); 1.2.1 pins the `mame0289` release tag instead (milestone 0). On top sits a 130-line patch that farms hunk compression out to helper Web Workers, with Asyncify yielding to JavaScript. The engine is driven through `callMain`, and progress is scraped from text (B §6).
 
-**Promise.** The app, CLAUDE.md (now `AGENTS.md`) and every release note say the CHDs are "byte for byte" what desktop chdman 0.289 makes. The research shows that promise is false in three ways:
+**Promise.** The app, `CLAUDE.md` and every release note say the CHDs are "byte for byte" what desktop chdman 0.289 makes. The research shows that promise is false in three ways:
 
 1. **LZMA level.** Upstream commit `c23567b509` (2026-08-04) moved the CHD LZMA level from 8 to 6. Every CHD with LZMA hunks therefore differs from the 0.289 release in its file bytes. The CHD SHA-1 is unchanged (B §5.5, C §11, measurements §5).
 2. **GD-ROM layout.** Two post-0.289 commits (#15808, #15870) changed how Dreamcast images are laid out:
@@ -163,7 +163,7 @@ This affects users today, so it ships as its own small release before any fork w
    - Set `props.level = 8` in `chdcodec.cpp`. This restores byte identity with the 0.289 release for data; lanes B and C verified it on four fixtures with the 26.02 SDK.
    - Or re-pin to the `mame0289` tag. Either way, pick **one** named reference and say so.
 3. **Honest claims.**
-   - Change the wording in the README, the help page, CLAUDE.md (now `AGENTS.md`) and the next release notes to "same CHD SHA-1 as chdman 0.289", not "byte for byte", until milestone 2.3 makes the stronger claim true.
+   - Change the wording in the README, the help page, `CLAUDE.md` and the next release notes to "same CHD SHA-1 as chdman 0.289", not "byte for byte", until milestone 2.3 makes the stronger claim true.
    - Change the test oracle to a build of the **official release tag** plus the Discpress build. Add a long CC0 music fixture that exposes the FLAC divergence.
 4. **Input guard rails in the app** (C §9, §12):
    - refuse inputs that parse to 0 tracks (chdman loops forever) or more than 99 tracks (it crashes);

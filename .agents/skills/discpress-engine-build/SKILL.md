@@ -12,7 +12,7 @@ Use this workflow whenever modifying `engine/`, `wasm/`, or `build.sh`.
 
 ## Step 1: Pre-change contract & placement checks
 
-Before editing, review `engine/AGENTS.md` (fork placement in `engine/mame/` vs. `wasm/`, permissive licensing, Tier R/C/X rules, `wasm/link.sh` `EXPORTED_FUNCTIONS`, and banned compiler flags `-flto`/`-ffast-math`) and check `docs/chd/fork-plan.md` §3 if the change can alter CHD output.
+Before editing, review `engine/CLAUDE.md` (fork placement in `engine/mame/` vs. `wasm/`, permissive licensing, Tier R/C/X rules, `wasm/link.sh` `EXPORTED_FUNCTIONS`, and banned compiler flags `-flto`/`-ffast-math`) and check `docs/chd/fork-plan.md` §3 if the change can alter CHD output.
 
 ## Step 2: Refresh diff & verify licenses
 
@@ -30,7 +30,7 @@ After editing files in `engine/mame/`:
    ./scripts/build-native.sh
    [ -x build/chdman-0.289 ] || ./scripts/build-upstream.sh
    ```
-2. Spot-check CLI output directly against `build/chdman-0.289` on synthetic fixtures in `tests/.cache/fixtures/` (see root `AGENTS.md` for macOS Apple `libm` notes on `music-cd`).
+2. Spot-check CLI output directly against `build/chdman-0.289` on synthetic fixtures in `tests/.cache/fixtures/` (see root `CLAUDE.md` for macOS Apple `libm` notes on `music-cd`).
 3. If `tests/node_modules` is installed, run the engine spec:
    ```sh
    REQUIRE_NATIVE=1 npm --prefix tests test -- ui/engine.spec.js --project=desktop
@@ -47,7 +47,7 @@ After editing files in `engine/mame/`:
        UBSAN_OPTIONS=print_stacktrace=1 \
        npx playwright test ui/engine.spec.js --project=desktop)
      ```
-   - On macOS `arm64` (see root `AGENTS.md` for Apple Clang LSan note):
+   - On macOS `arm64` (see root `CLAUDE.md` for Apple Clang LSan note):
      ```sh
      (cd tests && CHDMAN_ENGINE=../build/chdman-san CDPROBE_ENGINE=../build/cdprobe-san \
        ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1 \
@@ -56,7 +56,7 @@ After editing files in `engine/mame/`:
 
 ## Step 4: Reproducible WebAssembly rebuild (`dist/discpress.html`)
 
-Any edit inside the `scripts/engine-sources.py` hash boundary (see `engine/AGENTS.md`) requires rebuilding with pinned Emscripten `6.0.10` and committing `dist/discpress.html`:
+Any edit inside the `scripts/engine-sources.py` hash boundary (see `engine/CLAUDE.md`) requires rebuilding with pinned Emscripten `6.0.10` and committing `dist/discpress.html`:
 
 ```sh
 source ~/emsdk/emsdk_env.sh && ./build.sh

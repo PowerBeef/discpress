@@ -15,7 +15,7 @@ bad=0
 for entry in engine/*; do
   base="${entry#engine/}"
   case "$base" in
-    mame|libdeflate|libm|FILES|mame-0.289.diff|README.md|AGENTS.md) ;;
+    mame|libdeflate|libm|FILES|mame-0.289.diff|README.md|CLAUDE.md) ;;
     *) echo "unexpected entry in engine/: $entry" >&2; bad=1 ;;
   esac
 done

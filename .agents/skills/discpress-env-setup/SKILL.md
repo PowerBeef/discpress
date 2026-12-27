@@ -59,7 +59,7 @@ npm --prefix tests run verify
 ```
 
 If only the upstream sources are needed, run `./scripts/fetch-mame.sh` and
-`./scripts/engine-diff.sh --check`. See root `AGENTS.md` for macOS math, sanitizer and path caveats.
+`./scripts/engine-diff.sh --check`. See root `CLAUDE.md` for macOS math, sanitizer and path caveats.
 
 ### Engine edits only
 

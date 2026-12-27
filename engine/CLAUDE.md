@@ -1,16 +1,16 @@
-# Engine & WebAssembly Rules (`engine/AGENTS.md`)
+# Engine & WebAssembly Rules (`engine/CLAUDE.md`)
 
 Applies to `engine/` (`mame/`, `libdeflate/`, `libm/`, `FILES`, `mame-0.289.diff`), `wasm/` (`Makefile`, `sources.mk`, `link.sh`, `par_lib.js`, `wasm_helper.cpp`, `ecm.cpp`, `audio.cpp`, `7z_stream.c`, `lz4_block.c`, `stb_vorbis.c`, `minimp3.h`, `minimp3_ex.h`, `version.cpp`, `shim/`), and `build.sh`.
 
 ## Fork Layout & Licensing
 
 - **`engine/mame/`** holds MAME 0.289 (`mame0289`, commit `f34f02505e32c1993c6a782b6814232cbfc74e36`) `chdman` and the MAME source/header/3rdparty files it links (including LZMA SDK 23.01 7z decoder C files for browser `.7z` streaming, all listed in `engine/FILES` sorted in `LC_ALL=C`), at MAME's original paths.
-  - Edit forked MAME files in place, keep their paths, and run `./scripts/engine-diff.sh` to update `engine/mame-0.289.diff` (displayed in Help → About; verified in CI via `--check`; see root `AGENTS.md` for macOS GNU `diffutils`).
+  - Edit forked MAME files in place, keep their paths, and run `./scripts/engine-diff.sh` to update `engine/mame-0.289.diff` (displayed in Help → About; verified in CI via `--check`; see root `CLAUDE.md` for macOS GNU `diffutils`).
   - **All new code goes outside `engine/mame/`** (e.g., `wasm/`, `engine/libdeflate/`, `engine/libm/`). Browser-only C/C++ helpers live in `wasm/` (`audio.cpp`, `7z_stream.c`, `lz4_block.c`, `stb_vorbis.c`, `minimp3.h`, `minimp3_ex.h`).
   - Unmodified MAME 0.289 is fetched on demand into `third_party/mame` via `./scripts/fetch-mame.sh` for diffing and building the upstream oracle (`scripts/build-upstream.sh`).
 - **Permissive licensing only (`scripts/check-licenses.sh`):**
   - Every file under `engine/mame/src/` must declare `license:BSD-3-Clause` in its first 3 lines (exception: `engine/mame/src/lib/util/md5.h` is `license:Public Domain`).
-  - No GPL, LGPL, AGPL, or CC-BY-NC code or license text may exist anywhere in `engine/` or `wasm/` (third-party `wasm/` code must also stay permissive: `stb_vorbis.c` Unlicense, `minimp3*.h` CC0-1.0). Top-level entries in `engine/` are restricted to an allowlist (`mame`, `libdeflate`, `libm`, `FILES`, `mame-0.289.diff`, `README.md`, `AGENTS.md`).
+  - No GPL, LGPL, AGPL, or CC-BY-NC code or license text may exist anywhere in `engine/` or `wasm/` (third-party `wasm/` code must also stay permissive: `stb_vorbis.c` Unlicense, `minimp3*.h` CC0-1.0). Top-level entries in `engine/` are restricted to an allowlist (`mame`, `libdeflate`, `libm`, `FILES`, `mame-0.289.diff`, `README.md`, `CLAUDE.md`).
   - Bundled MAME 3rdparty libraries (`zlib`, `lzma`, `flac`, `zstd` under its BSD option) and external libraries (`engine/libdeflate`, `engine/libm`, both MIT) must retain their license files.
 
 ## Output Compatibility Contract (`docs/chd/fork-plan.md`)
@@ -50,5 +50,5 @@ Discpress achieves multi-core compression and decompression **without pthreads o
 - **Source hash boundary (`scripts/engine-sources.py`):**
   - Hashes `build.sh` plus every tracked or non-ignored file in `engine/` and `wasm/` **except** `*.md`, `engine/FILES`, and `engine/mame-0.289.diff`.
   - Any edit to `build.sh`, `engine/`, or `wasm/` (other than those exclusions) **requires running `./build.sh` with Emscripten `6.0.10` and committing the updated `dist/discpress.html`**.
-- **Paths with spaces & macOS caveats:** Relative Make paths keep spaces-in-paths working (see root `AGENTS.md`).
-- **Sanitizers (`scripts/build-sanitized.sh`):** Builds `build/chdman-san` and `build/cdprobe-san` with ASan + UBSan (`-fno-sanitize-recover=undefined`), passed to `ui/engine.spec.js` via `CHDMAN_ENGINE` and `CDPROBE_ENGINE`. Full ASan + LSan + UBSan parity with `tests/support/lsan.supp` runs in `.github/workflows/sanitizers.yml` (see root `AGENTS.md` for macOS Apple Silicon `ASAN_OPTIONS=detect_leaks=0`). Only leaks verified present in unmodified chdman 0.289 belong in `tests/support/lsan.supp`.
+- **Paths with spaces & macOS caveats:** Relative Make paths keep spaces-in-paths working (see root `CLAUDE.md`).
+- **Sanitizers (`scripts/build-sanitized.sh`):** Builds `build/chdman-san` and `build/cdprobe-san` with ASan + UBSan (`-fno-sanitize-recover=undefined`), passed to `ui/engine.spec.js` via `CHDMAN_ENGINE` and `CDPROBE_ENGINE`. Full ASan + LSan + UBSan parity with `tests/support/lsan.supp` runs in `.github/workflows/sanitizers.yml` (see root `CLAUDE.md` for macOS Apple Silicon `ASAN_OPTIONS=detect_leaks=0`). Only leaks verified present in unmodified chdman 0.289 belong in `tests/support/lsan.supp`.

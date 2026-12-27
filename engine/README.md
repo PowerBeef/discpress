@@ -2,7 +2,7 @@
 
 `engine/mame` holds **chdman from MAME 0.289** (tag `mame0289`, commit `f34f025`) and the parts of MAME it links (including LZMA SDK 23.01's 7z archive decoder and filter C files for browser `.7z` unpacking), 228 files listed in [`FILES`](FILES). It is a fork. Discpress builds it with [`wasm/Makefile`](../wasm/Makefile), for the browser (`build.sh`) and natively (`scripts/build-native.sh`), and nothing else from MAME is needed.
 
-The paths mirror MAME's, so every file can be compared with its original. **[`mame-0.289.diff`](mame-0.289.diff)** lists every change the fork makes across all 34 modified files under `engine/mame/`; Help → About links to it too. This file is the living technical catalog of those changes (as of Discpress 2.0.1); fork workflow, build/rebuild, and licensing rules live in [`AGENTS.md`](AGENTS.md).
+The paths mirror MAME's, so every file can be compared with its original. **[`mame-0.289.diff`](mame-0.289.diff)** lists every change the fork makes across all 34 modified files under `engine/mame/`; Help → About links to it too. This file is the living technical catalog of those changes (as of Discpress 2.0.1); fork workflow, build/rebuild, and licensing rules live in [`CLAUDE.md`](CLAUDE.md).
 
 ## Fork changes (`engine/mame-0.289.diff`)
 
@@ -64,4 +64,4 @@ The paths mirror MAME's, so every file can be compared with its original. **[`ma
 
 ## Rules & workflows
 
-For fork invariants (Tier-R byte identity, permissive licensing across `engine/` and `wasm/`, `mame-0.289.diff` maintenance, reproducible Emscripten `6.0.10` rebuilds, and updating MAME), see [`engine/AGENTS.md`](AGENTS.md) and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+For fork invariants (Tier-R byte identity, permissive licensing across `engine/` and `wasm/`, `mame-0.289.diff` maintenance, reproducible Emscripten `6.0.10` rebuilds, and updating MAME), see [`engine/CLAUDE.md`](CLAUDE.md) and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).

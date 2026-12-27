@@ -1,4 +1,4 @@
-# Discpress Development Rules (`AGENTS.md`)
+# Discpress Development Rules (`CLAUDE.md`)
 
 ## What this project is
 
@@ -8,11 +8,11 @@ Each release ships that one file twice, byte for byte: as the GitHub Release dow
 
 ## Architecture & Context Map
 
-- **Directory-scoped rules.** Read the relevant file before editing, including when starting from the repository root. For `wasm/` and `build.sh`, use the engine rules.
-  - `app/AGENTS.md`: single-file assembly placeholders & syntax rules, `ui.js` / `ident.js` / `quirks.js` / `worker.js` runtime architecture, iOS/WebKit workarounds, warm worker pool, OPFS checkpoints, and all 15 `chdman-web-debug` flags.
-  - `engine/AGENTS.md`: MAME 0.289 fork rules, permissive licensing, Tier R/C/X contract, C++20 coroutines & browser hooks, `engine/libm`, compiler flag bans, and Emscripten `6.0.10` reproducibility.
-  - `tests/AGENTS.md`: dev-page loop, test server routes, interactive preview vs. Playwright suite, native chdman oracles, synthetic fixtures, and CI workflows.
-- **On-demand project skills** (`.agents/skills/`):
+- **Directory-scoped rules.** Claude Code loads each of these when you open a file in its directory. Read the relevant one before planning an edit or running a build there. For `wasm/` and `build.sh`, use the engine rules.
+  - `app/CLAUDE.md`: single-file assembly placeholders & syntax rules, `ui.js` / `ident.js` / `quirks.js` / `worker.js` runtime architecture, iOS/WebKit workarounds, warm worker pool, OPFS checkpoints, and all 15 `chdman-web-debug` flags.
+  - `engine/CLAUDE.md`: MAME 0.289 fork rules, permissive licensing, Tier R/C/X contract, C++20 coroutines & browser hooks, `engine/libm`, compiler flag bans, and Emscripten `6.0.10` reproducibility.
+  - `tests/CLAUDE.md`: dev-page loop, test server routes, interactive preview vs. Playwright suite, native chdman oracles, synthetic fixtures, and CI workflows.
+- **On-demand project skills** (`.agents/skills/`). Claude Code doesn't discover this folder. Open the matching `.agents/skills/<name>/SKILL.md` before that kind of work:
   - `discpress-env-setup`: local macOS/Linux toolchain audit and bootstrap.
   - `discpress-app-dev`: editing `app/`, `db/`, or `VERSION`, previewing, testing, benchmarking, and assembling.
   - `discpress-engine-build`: modifying `engine/`, `wasm/`, or `build.sh`, diff/license/sanitizer checks, and reproducible `./build.sh`.
@@ -30,18 +30,18 @@ Each release ships that one file twice, byte for byte: as the GitHub Release dow
 3. **Byte-identical Universal output (Tier R).** The Automatic target may use the balanced Tier C preset on supported console and disc pairs. It must match both reference disc checksums and the native engine’s balanced bytes. For Universal and all Automatic fallbacks, the app's CHDs must match unmodified MAME 0.289 `chdman` (as built on Linux with MAME's bundled codecs and glibc `libm`) byte for byte, across all thread counts and SIMD/non-SIMD builds. Never pull engine code from MAME `master` (post-0.289 lowered LZMA level 8 → 6 and broke Dreamcast GD-ROM layout).
 4. **Reproducible committed artifact (`dist/discpress.html`).** Always regenerate and commit `dist/discpress.html` whenever `app/`, `db/`, `VERSION`, `engine/`, `wasm/`, or `build.sh` change:
    - After `app/`, `db/`, or `VERSION` changes only: `python3 scripts/assemble.py` (run `python3 scripts/extract-build.py --if-stale` first).
-   - After `engine/`, `wasm/`, or `build.sh` changes: **only `./build.sh` with pinned Emscripten `6.0.10`** (`d6c521a7f...`, see `engine/AGENTS.md`) updates `build/engine-sources.sha256` so `scripts/check-dist.sh` and CI pass.
+   - After `engine/`, `wasm/`, or `build.sh` changes: **only `./build.sh` with pinned Emscripten `6.0.10`** (`d6c521a7f...`, see `engine/CLAUDE.md`) updates `build/engine-sources.sha256` so `scripts/check-dist.sh` and CI pass.
    - **Watch the hash boundary:** `scripts/engine-sources.py` hashes `build.sh`, `engine/`, and `wasm/` (excluding `*.md`, `engine/FILES`, and `engine/mame-0.289.diff`). Do not edit `build.sh` or `wasm/*` casually without doing a full Emscripten `6.0.10` rebuild.
 5. **Permissive licensing only in `engine/` and `wasm/`.** Every file under `engine/mame/src` must be BSD-3-Clause (`md5.h` public domain); no GPL, LGPL, AGPL, or CC-BY-NC code or text may enter `engine/` or `wasm/`. Keep `engine/mame-0.289.diff` synced via `./scripts/engine-diff.sh` and verify with `./scripts/check-licenses.sh`.
 6. **No real game data.** All test fixtures in `tests/fixtures/` are synthetic (`make_fixtures.py`). Never commit copyrighted game dumps, BIOS files, or restricted databases (e.g., DuckStation CC BY-NC-ND or GPL game lists).
 7. **Atomic dual-build releases & explicit approval.** Never update the GitHub Release asset or GitHub Pages independently; only `.github/workflows/release.yml` publishes them together. **Merging to `main`, tagging, and triggering releases always require explicit user confirmation.**
 8. **Bisectable, self-contained commits with rationale.** Every commit must include a non-empty multi-line body explaining *why* and *what* changed (never subject-only commits), keep one logical feature, format, or bugfix per commit (no omnibus commits bundling unrelated format families), and leave `dist/discpress.html` freshly assembled so `./scripts/check-dist.sh` passes on *every* commit that touches `app/`, `db/`, `VERSION`, `engine/`, `wasm/`, or `build.sh`.
 
-## Working in Codex
+## Working in Claude Code
 
 Start with `git status -sb`. Keep existing work intact. Inspect source files and targeted diffs instead of reading generated HTML, base64 data or the entire MAME patch into context. Use `git diff --stat` and the artifact checks for generated files.
 
-Run these commands from the repository root. The first five correspond to the actions in `.codex/environments/environment.toml`. Worktree setup only assembles an ignored dev page from the committed wasm. The optional `.codex/hooks.json` startup check reports missing local files. Both work without installing packages or fetching anything.
+Run these commands from the repository root. The dev page is assembled from the committed wasm, is ignored by Git, and needs no packages or downloads.
 
 | Task | Command |
 |---|---|
@@ -57,10 +57,10 @@ Run these commands from the repository root. The first five correspond to the ac
 | Build native references | `./scripts/build-native.sh` and `./scripts/build-upstream.sh` (fetches MAME if missing) |
 | Rebuild wasm after engine changes | `source ~/emsdk/emsdk_env.sh && ./build.sh`, then `./scripts/check-dist.sh` |
 
-- **Browser.** Use the in-app browser for interactive checks. Keep Playwright on its own port (4173 by default) for conversions, offline assertions, screenshots and traces. See `tests/AGENTS.md` for test selection. Report the page and projects exercised, skips, and any missing references.
+- **Browser.** Use a browser tool for interactive checks when the session has one. Keep Playwright on its own port (4173 by default) for conversions, offline assertions, screenshots and traces. See `tests/CLAUDE.md` for test selection. Report the page and projects exercised, skips, and any missing references.
 - **Physical iOS and iPadOS.** Default to [XCUITest on the paired device](tests/ios/README.md). Bundle the exact `dist/discpress.html` in the temporary signed WKWebView host. Use synthetic inputs, compare against native chdman and verify removal of the host and runner. Use Safari separately for Safari-specific behavior. Keep the hardware run separate from Playwright emulation, standard verification and CI.
-- **GitHub.** Use the GitHub plugin for PRs, checks, job logs and artifacts. Match runs to the exact commit and trigger event. Keep release operations in `discpress-release`. No separate hosting service is needed.
-- **Fresh checkout.** Use `discpress-env-setup` for missing prerequisites. Keep build products, virtual environments and test caches local to each checkout. A dev page reuses existing wasm and cannot validate C++ changes until rebuilt.
+- **GitHub.** Use `gh` or the GitHub connector for PRs, checks, job logs and artifacts. Match runs to the exact commit and trigger event. Keep release operations in `discpress-release`. No separate hosting service is needed.
+- **Fresh checkout.** Run the environment check in the table first. No hook runs it in Claude Code. Use `discpress-env-setup` for missing prerequisites. Keep build products, virtual environments and test caches local to each checkout. A dev page reuses existing wasm and cannot validate C++ changes until rebuilt.
 
 ## Local macOS and Linux notes
 

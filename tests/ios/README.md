@@ -29,7 +29,7 @@ IOS_DEVICE="My iPhone" npm --prefix tests run test:ios
 
 ## What runs
 
-The runner checks `dist/discpress.html` against the sources with `scripts/check-dist.sh`. After app changes, [assemble the current page](../../AGENTS.md#working-in-codex) first. It generates private copies of synthetic fixtures, computes reference SHA-256 hashes with the native engine’s balanced preset, verifies the CHDs and checks both disc hashes against stock chdman, then builds a temporary Xcode project. The signed app loads the unchanged HTML locally in WKWebView. The runner checks the HTML hash in the build and on each device launch.
+The runner checks `dist/discpress.html` against the sources with `scripts/check-dist.sh`. After app changes, [assemble the current page](../../CLAUDE.md#working-in-claude-code) first. It generates private copies of synthetic fixtures, computes reference SHA-256 hashes with the native engine’s balanced preset, verifies the CHDs and checks both disc hashes against stock chdman, then builds a temporary Xcode project. The signed app loads the unchanged HTML locally in WKWebView. The runner checks the HTML hash in the build and on each device launch.
 
 | Case | What must pass |
 |---|---|

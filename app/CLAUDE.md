@@ -1,4 +1,4 @@
-# App Layer Rules (`app/AGENTS.md`)
+# App Layer Rules (`app/CLAUDE.md`)
 
 Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker.js`, `style.css`, `help.html`) and how they assemble into `dist/discpress.html`.
 
