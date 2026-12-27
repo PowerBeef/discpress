@@ -182,6 +182,10 @@ logic problems but not WebKit-specific rendering.
 
 `--seed` repeats the same runs, though not their timing. `--only kill,full` picks faults, `--keep-going` doesn't stop at the first failure and `--html` tests another page. 1,000 runs take about half an hour on two cores. It needs both native chdmans. CI does 60.
 
+## Fuzzing
+
+`./scripts/fuzz.sh` feeds the engine damaged and made-up files under AddressSanitizer: see [`fuzz/README.md`](fuzz/README.md).
+
 ## Benchmarks (`bench/bench.js`)
 
 The harness times real UI runs and compares outputs to native chdman. It uses a fresh persistent profile per run. Choose `--browser chromium` or `--browser webkit` and optionally `--phone` for touch emulation. Keep device measurements separate.
