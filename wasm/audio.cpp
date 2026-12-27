@@ -5,6 +5,7 @@
    - Ogg Vorbis via stb_vorbis.c (Public Domain / MIT)
    - MP3 via minimp3_ex.h (CC0-1.0 Public Domain, Xing/Info/VBRI/LAME gapless trim)
    Outputs 16-bit signed LE stereo 44,100 Hz PCM padded to 2,352-byte CD sectors.
+   A track that is damaged or cut short is an error (AUD_DAMAGED), never silence or a shorter track.
    License: BSD-3-Clause (Discpress). */
 #include <stdint.h>
 #include <stddef.h>
@@ -72,15 +73,18 @@ struct AudStream {
     bool isFloat = false;
     bool isBigEndian = false;
 
+    bool damaged = false;       // the file holds less audio, or other audio, than it says
+
     // FLAC decoder
     FLAC__StreamDecoder *flac = nullptr;
-    uint64_t flacCurFrame = 0;
+    bool flacFinished = false;  // read to the end and closed, which checks the MD5 of the whole track
     std::vector<int16_t> flacBuf; // interleaved stereo at origRate
     uint64_t flacBufStart = 0;
 
     // Ogg Vorbis
     stb_vorbis *ogg = nullptr;
     uint64_t oggCurFrame = 0;
+    bool oggChecked = false;
 
     // MP3
     mp3dec_ex_t mp3;
@@ -99,7 +103,23 @@ struct AudStream {
     }
 };
 
-static const int MAX_AUD = 32;
+static const int MAX_AUD = 100; // slot 0 is unused; a CD has at most 99 tracks
+
+// wasm_aud_open and wasm_aud_read return this for a track that is damaged or cut short (-1: not audio
+// this can decode)
+static const int AUD_DAMAGED = -2;
+
+// A WAV or AIFF may end this many bytes early: some tools count part of the header in the data's size.
+static const uint64_t PCM_SLACK_BYTES = 64;
+
+// Writers that can't seek back leave a placeholder this large for the data's size (0xFFFFFFFF, 0x7FFFFFFF,
+// SoX's 0x7FFFF000): the data then runs to the end of the file.
+static const uint64_t PCM_UNKNOWN_SIZE = 0x7FFFF000U;
+
+// An MP3 or Ogg Vorbis file's own length can be off by a few codec frames (an encoder that counts its Info
+// frame, a first frame that needs bits from one cut away). Up to 10 MP3 frames (0.26 s) missing at the end
+// stay silence, as before.
+static const uint64_t LOSSY_SLACK_FRAMES = 11520;
 static AudStream *g_aud[MAX_AUD] = {};
 
 /* ---- FLAC callbacks ---- */
@@ -167,7 +187,74 @@ static void flac_meta_cb(const FLAC__StreamDecoder *, const FLAC__StreamMetadata
         s->srcFrames = meta->data.stream_info.total_samples;
     }
 }
-static void flac_err_cb(const FLAC__StreamDecoder *, FLAC__StreamDecoderErrorStatus, void *) {}
+// Bad or missing frames: libFLAC goes on, with silence in their place. (It doesn't call this for what it
+// skips while it seeks.)
+static void flac_err_cb(const FLAC__StreamDecoder *, FLAC__StreamDecoderErrorStatus, void *cd) {
+    ((AudStream *)cd)->damaged = true;
+}
+
+// Opens the decoder at the start of the file, or opens it again after flac_check_md5 closed it.
+static bool flac_start(AudStream *s) {
+    s->flacBuf.clear();
+    s->flacBufStart = 0;
+    s->flacFinished = false;
+    if (fseeko(s->fp, 0, SEEK_SET) != 0) return false;
+    clearerr(s->fp);
+    FLAC__stream_decoder_set_md5_checking(s->flac, true);
+    if (FLAC__stream_decoder_init_stream(s->flac, flac_read_cb, flac_seek_cb, flac_tell_cb, flac_len_cb, flac_eof_cb, flac_write_cb, flac_meta_cb, flac_err_cb, s) != FLAC__STREAM_DECODER_INIT_STATUS_OK) return false;
+    bool ok = FLAC__stream_decoder_process_until_end_of_metadata(s->flac);
+    s->damaged = false;
+    return ok;
+}
+
+// Once the last sample is decoded: the MD5 the file has for the whole track. libFLAC compares it when the
+// decoder is closed, and skips it if the file has none or if the track wasn't read from start to end.
+static void flac_check_md5(AudStream *s) {
+    if (s->flacFinished || s->flacBufStart + s->flacBuf.size() / 2 != s->srcFrames) return;
+    s->flacFinished = true;
+    if (!FLAC__stream_decoder_finish(s->flac)) s->damaged = true;
+}
+
+/* ---- Ogg page check ---- */
+// stb_vorbis skips damaged pages and takes a cut file for a shorter one, so before the first read every
+// page must be whole and have its checksum.
+static bool ogg_pages_ok(AudStream *s) {
+    static uint32_t table[256];
+    if (!table[1]) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i << 24;
+            for (int k = 0; k < 8; k++) c = (c << 1) ^ ((c & 0x80000000U) ? 0x04C11DB7U : 0U);
+            table[i] = c;
+        }
+    }
+    std::vector<uint8_t> page(27 + 255 + 255 * 255);
+    uint64_t pos = 0;
+    bool ok = true;
+    off_t const back = ftello(s->fp);
+    while (ok && pos < s->fileSize) {
+        size_t const left = size_t(std::min<uint64_t>(page.size(), s->fileSize - pos));
+        if (fseeko(s->fp, (off_t)pos, SEEK_SET) != 0 || fread(page.data(), 1, left, s->fp) != left) { ok = false; break; }
+        if (memcmp(page.data(), "OggS", std::min<size_t>(4, left)) != 0) {
+            // a tag some program added after the last page is fine; a gap before another page isn't
+            static const uint8_t magic[4] = { 'O', 'g', 'g', 'S' };
+            ok = pos > 0 && left == s->fileSize - pos && std::search(page.begin(), page.begin() + left, magic, magic + 4) == page.begin() + left;
+            break;
+        }
+        if (left < 27 || left < 27U + page[26]) { ok = false; break; }
+        size_t len = 27U + page[26];
+        for (uint32_t i = 0; i < page[26]; i++) len += page[27 + i];
+        if (left < len) { ok = false; break; }
+        uint32_t const want = r32le(&page[22]);
+        memset(&page[22], 0, 4);
+        uint32_t crc = 0;
+        for (size_t i = 0; i < len; i++) crc = (crc << 8) ^ table[((crc >> 24) ^ page[i]) & 0xFF];
+        if (crc != want) ok = false;
+        pos += len;
+    }
+    clearerr(s->fp);
+    fseeko(s->fp, back, SEEK_SET);
+    return ok;
+}
 
 /* ---- MP3 callbacks ---- */
 static size_t mp3_read_cb(void *buf, size_t size, void *ud) {
@@ -219,9 +306,12 @@ static bool open_wav(AudStream *s) {
             } else return false;
             gotFmt = true;
         } else if (memcmp(ch, "data", 4) == 0) {
+            bool const sized = csz < PCM_UNKNOWN_SIZE || (rf64 && csz == 0xFFFFFFFFU && ds64Data);
             if (rf64 && csz == 0xFFFFFFFFU && ds64Data) csz = ds64Data;
+            uint64_t const avail = s->fileSize - body;
             s->dataOffset = body;
-            s->dataSize = (body + csz <= s->fileSize) ? csz : (s->fileSize - body);
+            s->dataSize = std::min(csz, avail);
+            if (sized && csz > avail && csz - avail > PCM_SLACK_BYTES) s->damaged = true;
             gotData = true;
             if (gotFmt) break;
         }
@@ -247,7 +337,7 @@ static bool open_aiff(AudStream *s) {
     bool aifc = (memcmp(h + 8, "AIFC", 4) == 0);
     if (!aifc && memcmp(h + 8, "AIFF", 4) != 0) return false;
 
-    bool gotComm = false, gotSsnd = false;
+    bool gotComm = false, gotSsnd = false, sized = true;
     s->isBigEndian = true;
     s->isFloat = false;
     uint64_t pos = 12;
@@ -277,7 +367,10 @@ static bool open_aiff(AudStream *s) {
             uint32_t ssndOff = r32be(sb);
             s->dataOffset = body + 8 + ssndOff;
             s->dataSize = (csz > 8 + ssndOff) ? (csz - 8 - ssndOff) : 0;
-            if (s->dataOffset + s->dataSize > s->fileSize) s->dataSize = s->fileSize > s->dataOffset ? s->fileSize - s->dataOffset : 0;
+            sized = csz < PCM_UNKNOWN_SIZE;
+            uint64_t const end = s->dataOffset + s->dataSize;
+            if (sized && end > s->fileSize && end - s->fileSize > PCM_SLACK_BYTES) s->damaged = true;
+            if (end > s->fileSize) s->dataSize = s->fileSize > s->dataOffset ? s->fileSize - s->dataOffset : 0;
             gotSsnd = true;
             if (gotComm) break;
         }
@@ -288,6 +381,7 @@ static bool open_aiff(AudStream *s) {
     s->blockAlign = s->origCh * (s->origBits / 8);
     if (!s->blockAlign) return false;
     uint64_t avail = s->dataSize / s->blockAlign;
+    if (sized && s->srcFrames * s->blockAlign > s->dataSize + PCM_SLACK_BYTES) s->damaged = true;
     if (!s->srcFrames || avail < s->srcFrames) s->srcFrames = avail;
     s->fmt = AUD_AIFF;
     return true;
@@ -349,6 +443,9 @@ static size_t read_src_pcm(AudStream *s, uint64_t framePos, int16_t *dst, size_t
     }
 
     if (s->fmt == AUD_FLAC) {
+        if (s->flacFinished && (framePos < s->flacBufStart || framePos + nFrames > s->flacBufStart + s->flacBuf.size() / 2)) {
+            if (!flac_start(s)) return 0;
+        }
         size_t done = 0;
         while (done < nFrames) {
             uint64_t want = framePos + done;
@@ -370,6 +467,7 @@ static size_t read_src_pcm(AudStream *s, uint64_t framePos, int16_t *dst, size_t
             } else {
                 s->flacBuf.clear();
                 if (!FLAC__stream_decoder_process_single(s->flac)) break;
+                if (s->damaged) break;
                 if (s->flacBuf.empty()) {
                     auto st = FLAC__stream_decoder_get_state(s->flac);
                     if (st == FLAC__STREAM_DECODER_END_OF_STREAM || st == FLAC__STREAM_DECODER_ABORTED) break;
@@ -380,6 +478,10 @@ static size_t read_src_pcm(AudStream *s, uint64_t framePos, int16_t *dst, size_t
     }
 
     if (s->fmt == AUD_OGG) {
+        if (!s->oggChecked) {
+            s->oggChecked = true;
+            if (!ogg_pages_ok(s)) { s->damaged = true; return 0; }
+        }
         if (framePos != s->oggCurFrame) {
             if (!stb_vorbis_seek(s->ogg, (unsigned int)framePos)) return 0;
             s->oggCurFrame = framePos;
@@ -421,6 +523,19 @@ static size_t read_src_pcm(AudStream *s, uint64_t framePos, int16_t *dst, size_t
     return 0;
 }
 
+// read_src_pcm for wasm_aud_read: what the source doesn't have is damage, except the end of an MP3 or Ogg
+// Vorbis file whose own length is a little off. False if the track is damaged.
+static bool read_src_checked(AudStream *s, uint64_t framePos, int16_t *dst, size_t nFrames) {
+    if (s->damaged) return false;
+    size_t const got = read_src_pcm(s, framePos, dst, nFrames);
+    if (got < nFrames) {
+        if (!s->isLossy || s->srcFrames - (framePos + got) > LOSSY_SLACK_FRAMES) s->damaged = true;
+        else memset(dst + got * 2, 0, (nFrames - got) * 4);
+    }
+    if (s->fmt == AUD_FLAC && !s->damaged && framePos + nFrames >= s->srcFrames) flac_check_md5(s);
+    return !s->damaged;
+}
+
 extern "C" {
 
 int wasm_aud_open(const char *path, uint32_t *outInfo) {
@@ -447,11 +562,9 @@ int wasm_aud_open(const char *path, uint32_t *outInfo) {
 
     if (memcmp(head, "fLaC", 4) == 0) {
         s->flac = FLAC__stream_decoder_new();
-        if (s->flac && FLAC__stream_decoder_init_stream(s->flac, flac_read_cb, flac_seek_cb, flac_tell_cb, flac_len_cb, flac_eof_cb, flac_write_cb, flac_meta_cb, flac_err_cb, s) == FLAC__STREAM_DECODER_INIT_STATUS_OK) {
-            if (FLAC__stream_decoder_process_until_end_of_metadata(s->flac) && s->origRate >= 8000 && s->origCh >= 1) {
-                s->fmt = AUD_FLAC;
-                ok = true;
-            }
+        if (s->flac && flac_start(s) && s->origRate >= 8000 && s->origCh >= 1) {
+            s->fmt = AUD_FLAC;
+            ok = true;
         }
     } else if ((memcmp(head, "RIFF", 4) == 0 || memcmp(head, "RF64", 4) == 0) && memcmp(head + 8, "WAVE", 4) == 0) {
         ok = open_wav(s);
@@ -473,6 +586,8 @@ int wasm_aud_open(const char *path, uint32_t *outInfo) {
                 ok = true;
             }
         }
+        // a file cut in its first pages has no length, or no headers: say it's damaged, not another format
+        if (!ok && !ogg_pages_ok(s)) ok = s->damaged = true;
     } else {
         // Try MP3 (ID3 tag or MPEG frame sync)
         s->mp3Io.read = mp3_read_cb;
@@ -491,9 +606,10 @@ int wasm_aud_open(const char *path, uint32_t *outInfo) {
         }
     }
 
-    if (!ok || s->srcFrames == 0) {
+    if (!ok || s->srcFrames == 0 || s->damaged) {
+        int const rc = (ok && s->damaged) ? AUD_DAMAGED : -1;
         delete s;
-        return -1;
+        return rc;
     }
 
     if (s->origRate == 44100) s->outFramesRaw = s->srcFrames;
@@ -524,8 +640,7 @@ int wasm_aud_read(int handle, uint32_t frameLo, uint32_t frameHi, uint8_t *dst, 
     uint32_t active = (outPos < s->outFramesRaw) ? uint32_t(std::min<uint64_t>(wantFrames, s->outFramesRaw - outPos)) : 0;
     if (active > 0) {
         if (s->origRate == 44100) {
-            size_t got = read_src_pcm(s, outPos, out16, active);
-            if (got < active) memset(out16 + got * 2, 0, (active - got) * 4);
+            if (!read_src_checked(s, outPos, out16, active)) return AUD_DAMAGED;
         } else {
             // Deterministic 4-tap Catmull-Rom resampling from origRate -> 44100 Hz
             double ratio = double(s->origRate) / 44100.0;
@@ -535,7 +650,7 @@ int wasm_aud_read(int handle, uint32_t frameLo, uint32_t frameHi, uint8_t *dst, 
             int64_t endIdx = std::min<int64_t>(int64_t(s->srcFrames), int64_t(ceil(lastPos)) + 3);
             size_t needSrc = endIdx > baseIdx ? size_t(endIdx - baseIdx) : 0;
             std::vector<int16_t> sb(needSrc * 2, 0);
-            if (needSrc > 0) read_src_pcm(s, uint64_t(baseIdx), sb.data(), needSrc);
+            if (needSrc > 0 && !read_src_checked(s, uint64_t(baseIdx), sb.data(), needSrc)) return AUD_DAMAGED;
             auto samp = [&](int64_t idx, int ch) -> double {
                 int64_t rel = idx - baseIdx;
                 if (rel < 0) rel = 0;

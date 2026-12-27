@@ -298,6 +298,10 @@ StrideSliceStore.prototype.free = function () { this.cache = null; };
 // (FLAC, extended WAV/RF64, AIFF/AIFC, Ogg Vorbis, MP3). Exact 2,352-byte sector boundary padding.
 var AUD_WIN = 112 * 2352; // 263,424 bytes = 65,856 stereo frames (~1.5 s)
 var audSeq = 0;
+var AUD_DAMAGED = -2; // wasm/audio.cpp's answer for a track that is damaged or cut short
+function audDamagedText(label) {
+  return '"' + label + '" is damaged or incomplete, so its audio can\u2019t be read in full. Get a good copy of the file, then try again.';
+}
 function ensureAudMount(M) {
   if (M._audRoot) return M._audRoot;
   var chdfs = makeFS(M.FS);
@@ -316,6 +320,7 @@ function AudioStore(base, label) {
   this.handle = 0;
   this.buf = 0;
   this.audKey = '';
+  this.reported = false;
   this.audInfo = null;
   this.windows = [];
 }
@@ -333,6 +338,7 @@ AudioStore.prototype.setModule = function (M) {
     M._free(pInfo);
     delete root.contents[this.audKey];
     this.audKey = '';
+    if (h === AUD_DAMAGED) throw new Error(audDamagedText(this.label));
     throw new Error('"' + this.label + '" could not be decoded as a supported audio track.');
   }
   var q = pInfo >>> 2, hu = M.HEAPU32;
@@ -366,6 +372,10 @@ AudioStore.prototype.window = function (w) {
   if (want <= 0 || !M || !this.handle) return new Uint8Array(0);
   var framePos = Math.floor(bytePos / 4);
   var got = M._wasm_aud_read(this.handle, framePos >>> 0, Math.floor(framePos / 4294967296) >>> 0, this.buf, want);
+  if (got === AUD_DAMAGED && !this.reported) {
+    this.reported = true;
+    postMessage({ type: 'notice', level: 'error', message: audDamagedText(this.label) });
+  }
   if (got < 0) throw { errno: ERR.EIO };
   var data = M.HEAPU8.slice(this.buf, this.buf + got);
   this.windows = [{ w: w, data: data }].concat(this.windows.slice(0, 1));

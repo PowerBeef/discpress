@@ -78,7 +78,7 @@ Custom Emscripten filesystem (`makeFS`) backends (12 stores):
 - `MemStore`: in-memory fallback when OPFS is unavailable.
 - `ZeroStore` & `ConcatStore`: virtual zero-filled sectors and spliced multi-source segments for reversible Tier-X repairs (`buildRepairedCueJob`).
 - `StrideSliceStore`: reads fixed-stride sectors from Alcohol `.mdf` / interleaved subchannel images.
-- `AudioStore`: windowed WASM audio decoding (`wasm/audio.cpp`) into 44.1 kHz 16-bit LE stereo PCM.
+- `AudioStore`: windowed WASM audio decoding (`wasm/audio.cpp`) into 44.1 kHz 16-bit LE stereo PCM. `AUD_DAMAGED` (-2) from `wasm_aud_open` or `wasm_aud_read` stops the job and names the file. Never pad or shorten a damaged track.
 - `CisoStore`: reads CSO v1/v2 or ZSO as an ISO (deflate via `wasm_inflate_raw`, LZ4 via WASM `wasm_lz4_block` with JS `lz4Block` fallback; also used by `reader` and `crc`).
 - `PbpStore`: reads a PS1 PBP disc as its raw image (16-sector blocks, deflated via `wasm_inflate_raw` or stored).
 - `EcmStore`: scans ECM chunk headers placing checkpoints every 1 MiB, rebuilds sync/headers/EDC/ECC windows via `wasm_ecm_decode` (`wasm/ecm.cpp`), verifies final EDC, emits `scan` progress messages to prevent reader timeouts; also serves `reader` and `crc`.
