@@ -156,7 +156,17 @@ None passes. Half of the time goes to the parser and a third to finding matches.
 | DVD (`payload.iso`, 4 KiB) | 4.05 s, 37,499,481 | 1.09 s, −0.17% | 2.01 s, −0.46% | 14.65 s, −2.32% |
 | CD data (`data_m2`, 18,816 bytes) | 7.20 s, 48,438,103 | 1.14 s, −0.08% | 2.54 s, −0.41% | 17.77 s, −2.00% |
 
-In the engine, `-np 4`, CPU and size against the same options without it:
+Since 2.5.0 the engine uses level 6. Whole CHDs in the page (2 helpers, 2 cores; the discs of the 2026-12-27 audit) against level 9:
+
+| Input | Preset | Level 9 | Level 6 | Size |
+|---|---|---|---|---|
+| DVD, 495 MB | Faster to create | 10.2 s | 7.0 s | +0.29% |
+| Data CD, 95 MB | Faster to create | 2.37 s | 1.25 s | +0.48% |
+| Music CD | Faster to create | 2.5 s | 2.6 s | the same |
+| DVD, 495 MB | Nearly as small, faster | — | — | +0.05% |
+| Data CD, 95 MB | Nearly as small, faster | — | — | +0.003% |
+
+At level 9, in the engine, `-np 4`, CPU and size against the same options without it:
 
 | Input | Options | Less CPU | Size |
 |---|---|---|---|

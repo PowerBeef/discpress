@@ -1001,7 +1001,7 @@ static const option_description s_options[] =
 	{ OPTION_UNIT_SIZE,             "us",   true, " <bytes>: size of each unit, in bytes" },
 	{ OPTION_COMPRESSION,           "c",    true, " <none|type1[,type2[,...]]>: which compression codecs to use (up to 4)" },
 	{ OPTION_CODEC_PLAN,            "cp",   false, ": try each hunk only with the codecs meant for its content (CD audio: cdfl, CD data: cdlz, other data: all but flac): up to twice as fast, the same checksums, slightly larger" },
-	{ OPTION_LIBDEFLATE,            "ld",   false, ": deflate (zlib, cdzl) with libdeflate: 2 to 3 times faster and a little smaller; the same checksums, and any reader decodes it" },
+	{ OPTION_LIBDEFLATE,            "ld",   false, ": deflate (zlib, cdzl) with libdeflate: about 3 times faster and about as small; the same checksums, and any reader decodes it" },
 	{ OPTION_ULTRA,                 "ul",   false, ": maximum-density encoder settings (LZMA fb=273/mc=1000, libdeflate 12, FLAC QLP precision search within subset)" },
 	{ OPTION_ZSTD_LEVEL,            "zl",   true,  " <1-22>: Zstandard compression level (default 22)" },
 	{ OPTION_IDENT,                 "id",   true, " <filename>: name of ident file to provide CHS information" },

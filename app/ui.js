@@ -6610,7 +6610,7 @@ var OPT = {
   sessions: ['ss', 'Write CHSE session metadata on multi-session CDs (for Jaguar CD in Virtual Jaguar)', 'bool'],
   stripmeta: ['sm', 'Drop non-standard metadata tags (such as CUES or CHSE) when copying', 'bool'],
   codecplan: ['cp', 'Try each hunk only with the codecs meant for it (audio: FLAC, CD data: LZMA, other data: all but FLAC); checksums unchanged (Discpress)', 'bool'],
-  libdeflate: ['ld', 'Deflate with libdeflate: 2–3× faster, a little smaller; checksums unchanged (Discpress)', 'bool'],
+  libdeflate: ['ld', 'Deflate with libdeflate: about 3× faster, about the same size; checksums unchanged (Discpress)', 'bool'],
   ultra: ['ul', 'Smallest file (LZMA level 9, exhaustive FLAC): 6–15× slower to save under 1%. Add -ld too; checksums unchanged (Discpress)', 'bool'],
   verbose: ['v', 'Verbose output', 'bool'], fix: ['f', 'Fix the SHA-1 if it is incorrect', 'bool'],
   inputstartbyte: ['isb', 'Input start byte', 'num'], inputstarthunk: ['ish', 'Input start hunk', 'num'], inputbytes: ['ib', 'Input length (bytes)', 'num'],

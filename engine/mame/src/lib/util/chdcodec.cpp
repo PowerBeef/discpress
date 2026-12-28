@@ -1200,10 +1200,11 @@ void chd_zlib_allocator::fast_free(voidpf opaque, voidpf address)
 chd_zlib_compressor::chd_zlib_compressor(chd_file &chd, uint32_t hunkbytes, bool lossy)
 	: chd_compressor(chd, hunkbytes, lossy)
 {
-	// Discpress: libdeflate at level 9 (or 12 with --ultra), if asked for; skip allocating an unused zlib stream
+	// Discpress: libdeflate at level 6 (or 12 with --ultra), if asked for; skip allocating an unused zlib stream
+	// (level 9 takes twice as long, for 0.3% smaller hunks)
 	if (chd.libdeflate())
 	{
-		m_libdeflate = libdeflate_alloc_compressor(chd.ultra() ? 12 : 9);
+		m_libdeflate = libdeflate_alloc_compressor(chd.ultra() ? 12 : 6);
 		if (!m_libdeflate)
 			throw std::bad_alloc();
 		return;
@@ -1965,7 +1966,7 @@ chd_cd_flac_compressor::chd_cd_flac_compressor(chd_file &chd, uint32_t hunkbytes
 	// Discpress: route cdfl subcode through libdeflate when --libdeflate is requested
 	if (chd.libdeflate())
 	{
-		m_libdeflate = libdeflate_alloc_compressor(chd.ultra() ? 12 : 9);
+		m_libdeflate = libdeflate_alloc_compressor(chd.ultra() ? 12 : 6);
 		if (!m_libdeflate)
 			throw std::bad_alloc();
 		return;
