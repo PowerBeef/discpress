@@ -1,84 +1,120 @@
-// Worker-side streaming .zip entry unpacker using OPFS createSyncAccessHandle() (unblocks iOS 16.4-25.x,
-// eliminates main-thread UI/GC stalls, and returns verified CRC-32 so ident/DAT skips a second hash pass)
+/* ---------------- .zip and .7z archives ---------------- */
+
+// Where an unpacked file goes: to a file in private storage (handle), or into memory. Its bytes pass through a
+// buffer in the engine's memory, for the engine's CRC-32: five times as fast as crcUpdate, which took a third
+// of the time. bufAt: WBUF bytes there; one file at a time may use them (flush first)
+function FileSink(M, bufAt, handle) {
+  this.M = M;
+  this.bufAt = bufAt;
+  this.handle = handle || null;
+  this.parts = [];
+  this.crc = this.size = this.held = 0;
+}
+// len bytes in the engine's memory, which can't grow meanwhile
+FileSink.prototype.store = function (at, len) {
+  var M = this.M;
+  this.crc = M._crc32(this.crc, at, len) >>> 0;
+  if (!this.handle) this.parts.push(M.HEAPU8.slice(at, at + len));
+  else if (this.handle.write(M.HEAPU8.subarray(at, at + len), { at: this.size }) !== len) throw new DOMException('storage full', 'QuotaExceededError');
+  this.size += len;
+};
+FileSink.prototype.flush = function () {
+  var n = this.held;
+  this.held = 0;
+  if (n) this.store(this.bufAt, n);
+};
+FileSink.prototype.put = function (bytes) {
+  for (var at = 0; at < bytes.length;) {
+    var n = Math.min(bytes.length - at, WBUF - this.held);
+    this.M.HEAPU8.set(at || n < bytes.length ? bytes.subarray(at, at + n) : bytes, this.bufAt + this.held);
+    this.held += n;
+    at += n;
+    if (this.held === WBUF) this.flush();
+  }
+};
+// the file is complete: its checksum. The handle is closed either way
+FileSink.prototype.finish = function () {
+  var h = this.handle;
+  try {
+    this.flush();
+    if (h) h.flush();
+  } finally { this.close(); }
+  return this.crc;
+};
+FileSink.prototype.close = function () {
+  var h = this.handle;
+  this.handle = null;
+  if (h) try { h.close(); } catch (e) { /* ignore */ }
+};
+function crcHex(crc) { return ('00000000' + crc.toString(16).toUpperCase()).slice(-8); }
+
+// chdman-unzip/<visit> in private storage, or null when this worker can't write there
+async function unpackDir(msg) {
+  if (!msg.useOpfs || !navigator.storage || !navigator.storage.getDirectory) return null;
+  var dir, handle = null;
+  try {
+    dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('chdman-unzip', { create: true })).getDirectoryHandle(msg.session, { create: true });
+    handle = await openSyncHandle(await dir.getFileHandle('.probe', { create: true }));
+    // (old browsers' handles are only partly synchronous)
+    var t = handle.truncate(0);
+    if (t && typeof t.then === 'function') { await t; await handle.close(); return null; }
+    handle.close();
+    await dir.removeEntry('.probe');
+    return dir;
+  } catch (e) {
+    if (handle) try { handle.close(); } catch (x) { /* ignore */ }
+    return null;
+  }
+}
+async function unpackFile(sess, id, name) {
+  var dir = await sess.getDirectoryHandle(id, { create: true });
+  var handle = await openSyncHandle(await dir.getFileHandle(name, { create: true }));
+  handle.truncate(0);
+  return handle;
+}
+
+// Unpacks one deflated file of a .zip with the browser's own inflate, and checks it. The page gets the
+// CRC-32, so the identification and a DAT check needn't read the file for it again
 async function runUnzip(msg) {
-  var stream = msg.zip.slice(msg.at, msg.at + msg.csize).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  var reader = stream.getReader(), crc = -1, done = 0, parts = [], handle = null, sess = null;
-  var base_ = msg.baseName, id = msg.id, lastProg = 0;
-  var wbuf = null, wlen = 0, wpos = 0;
-  function flushWbuf() {
-    if (!wlen || !handle) return;
-    var n = handle.write(wbuf.subarray(0, wlen), { at: wpos });
-    if (n !== wlen) throw new DOMException('storage full', 'QuotaExceededError');
-    wpos += wlen;
-    wlen = 0;
-  }
-  if (msg.useOpfs && navigator.storage && navigator.storage.getDirectory) {
-    try {
-      var root = await (await navigator.storage.getDirectory()).getDirectoryHandle('chdman-unzip', { create: true });
-      sess = await root.getDirectoryHandle(msg.session, { create: true });
-      var dir = await sess.getDirectoryHandle(id, { create: true });
-      var fh = await dir.getFileHandle(base_, { create: true });
-      handle = await openSyncHandle(fh);
-      var t = handle.truncate(0);
-      if (t && typeof t.then === 'function') {
-        try { await t; await handle.close(); } catch (x) { /* ignore */ }
-        handle = null;
-        throw new Error('async handles');
-      }
-      wbuf = new Uint8Array(WBUF);
-    } catch (e) {
-      if (handle) { try { handle.close(); } catch (x) { /* ignore */ } handle = null; }
-      if (sess) { try { await sess.removeEntry(id, { recursive: true }); } catch (x) { /* ignore */ } }
-    }
-  }
-  if (!handle && msg.usize > msg.memMax) {
-    postMessage({ type: 'unzip-done', reqId: msg.reqId, error: base_ + ' is too large (' + msg.sizeLabel + ') to unpack in this browser. Unzip it first, or use a browser with private storage (Discpress online).' });
-    return;
+  var name = msg.baseName, M = await jobEngine(msg), bufAt = wasmAlloc(M, WBUF), sess = null, sink = null, done = 0, lastProg = 0;
+  function reply(o) { postMessage(Object.assign({ type: 'unzip-done', reqId: msg.reqId, memBytes: M.HEAPU8.byteLength }, o)); }
+  async function drop() {
+    if (sink) sink.close();
+    if (sess) try { await sess.removeEntry(msg.id, { recursive: true }); } catch (e) { /* ignore */ }
   }
   try {
-    for (;;) {
-      var r = await reader.read();
-      if (r.done) break;
-      var val = r.value;
-      done += val.length;
-      if (done > msg.usize) { reader.cancel().catch(function () {}); throw new Error('it holds more than the zip says'); }
-      crc = crcUpdate(crc, val);
-      if (handle && msg.debugUnzipFull && done > val.length) throw new DOMException('test', 'QuotaExceededError');
-      if (handle) {
-        if (val.length >= WBUF) {
-          flushWbuf();
-          var wn = handle.write(val, { at: wpos });
-          if (wn !== val.length) throw new DOMException('storage full', 'QuotaExceededError');
-          wpos += val.length;
-        } else {
-          if (wlen + val.length > WBUF) flushWbuf();
-          wbuf.set(val, wlen);
-          wlen += val.length;
-        }
-      } else {
-        parts.push(val);
-      }
-      var now = Date.now();
-      if (now - lastProg > 80) { lastProg = now; postMessage({ type: 'unzip-progress', reqId: msg.reqId, done: done }); }
+    sess = await unpackDir(msg);
+    var handle = null;
+    if (sess) try { handle = await unpackFile(sess, msg.id, name); } catch (e) { await drop(); sess = null; }
+    if (!sess && msg.usize > msg.memMax) {
+      reply({ error: name + ' is too large (' + msg.sizeLabel + ') to unpack in this browser. Unzip it first, or use a browser with private storage (Discpress online).' });
+      return;
     }
-    if (handle) { flushWbuf(); handle.flush(); handle.close(); handle = null; }
-  } catch (e) {
-    if (handle) { try { handle.close(); } catch (x) { /* ignore */ } handle = null; }
-    if (sess) { try { await sess.removeEntry(id, { recursive: true }); } catch (x) { /* ignore */ } }
-    var emsg = done > msg.usize
-      ? base_ + ' is damaged in the zip: ' + e.message
-      : base_ + ' could not be unpacked (' + (e && e.name === 'QuotaExceededError' ? 'the browser\u2019s storage is full' : e && e.message || e) + ')';
-    postMessage({ type: 'unzip-done', reqId: msg.reqId, error: emsg });
-    return;
-  }
-  var gotCrc = (crc ^ -1) >>> 0;
-  if (gotCrc !== (msg.crc >>> 0) || done !== msg.usize) {
-    if (sess) { try { await sess.removeEntry(id, { recursive: true }); } catch (x) { /* ignore */ } }
-    postMessage({ type: 'unzip-done', reqId: msg.reqId, error: base_ + ' is damaged in the zip: its checksum doesn\u2019t match' });
-    return;
-  }
-  var hexCrc = ('00000000' + gotCrc.toString(16).toUpperCase()).slice(-8);
-  postMessage({ type: 'unzip-done', reqId: msg.reqId, usedOpfs: !!sess && !parts.length, id: id, crc: hexCrc, blob: parts.length ? new Blob(parts) : null });
+    sink = new FileSink(M, bufAt, handle);
+    var reader = msg.zip.slice(msg.at, msg.at + msg.csize).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+    try {
+      for (var r; !(r = await reader.read()).done;) {
+        done += r.value.length;
+        if (done > msg.usize) { reader.cancel().catch(function () {}); throw new Error('it holds more than the zip says'); }
+        if (sess && msg.debugUnzipFull && done > r.value.length) throw new DOMException('test', 'QuotaExceededError');
+        sink.put(r.value);
+        var now = Date.now();
+        if (now - lastProg > 80) { lastProg = now; postMessage({ type: 'unzip-progress', reqId: msg.reqId, done: done }); }
+      }
+      sink.finish();
+    } catch (e) {
+      await drop();
+      reply({ error: done > msg.usize ? name + ' is damaged in the zip: ' + e.message
+        : name + ' could not be unpacked (' + (e && e.name === 'QuotaExceededError' ? 'the browser\u2019s storage is full' : e && e.message || e) + ')' });
+      return;
+    }
+    if (sink.crc !== msg.crc >>> 0 || done !== msg.usize) {
+      await drop();
+      reply({ error: name + ' is damaged in the zip: its checksum doesn\u2019t match' });
+      return;
+    }
+    reply({ usedOpfs: !!sess, id: msg.id, crc: crcHex(sink.crc), blob: sess ? null : new Blob(sink.parts) });
+  } finally { M._free(bufAt); }
 }
 
 // Streaming .7z archive unpacker backed by LZMA SDK 23.01 (wasm/7z_stream.c).
@@ -148,20 +184,7 @@ async function runUn7z(msg) {
   }
   postMessage({ type: 'un7z-list', reqId: msg.reqId, count: files.length, totalBytes: totalBytes });
 
-  var sess = null, useOpfs = !!msg.useOpfs;
-  if (useOpfs && navigator.storage && navigator.storage.getDirectory) {
-    try {
-      var root = await (await navigator.storage.getDirectory()).getDirectoryHandle('chdman-unzip', { create: true });
-      sess = await root.getDirectoryHandle(msg.session, { create: true });
-      // test sync access handle availability once
-      var tfh = await sess.getFileHandle('.probe7z', { create: true });
-      var th = await openSyncHandle(tfh);
-      var tp = th.truncate(0);
-      if (tp && typeof tp.then === 'function') { try { await tp; await th.close(); } catch (x) {} throw new Error('async'); }
-      th.close();
-      try { await sess.removeEntry('.probe7z'); } catch (x) {}
-    } catch (e) { sess = null; }
-  }
+  var sess = await unpackDir(msg);
   if (!sess && totalBytes > (msg.memMax || (512 << 20))) {
     M._wasm_7z_close();
     postMessage({ type: 'un7z-done', reqId: msg.reqId, error: (msg.name || 'Archive') + ' is too large to unpack without private storage. Extract it externally first, or use Discpress online.' });
@@ -177,52 +200,25 @@ async function runUn7z(msg) {
         outEntries.push({ name: files[zi].name, baseName: files[zi].baseName, size: 0, usedOpfs: false, id: files[zi].id, crc: '00000000', blob: new Blob([]) });
       }
     }
+    var bufAt = wasmAlloc(M, WBUF);
     for (var fk = 0; fk < folderKeys.length; fk++) {
-      var fidx2 = folderKeys[fk], list = folderMap[fidx2];
-      var sinks = Object.create(null);
-      var writeErr = null;
+      var fidx2 = folderKeys[fk], list = folderMap[fidx2], sinks = Object.create(null), writeErr = null, open = null;
       for (var li = 0; li < list.length; li++) {
-        var f = list[li];
-        var sink = { rec: f, crc: -1, written: 0, parts: [], handle: null, wbuf: null, wlen: 0, wpos: 0 };
+        var handle = null;
         if (sess) {
-          var dir = await sess.getDirectoryHandle(f.id, { create: true });
-          createdIds.push(f.id);
-          var fh = await dir.getFileHandle(f.baseName, { create: true });
-          sink.handle = await openSyncHandle(fh);
-          sink.handle.truncate(0);
-          sink.wbuf = new Uint8Array(WBUF);
+          createdIds.push(list[li].id);
+          handle = await unpackFile(sess, list[li].id, list[li].baseName);
         }
-        sinks[f.idx] = sink;
+        sinks[list[li].idx] = new FileSink(M, bufAt, handle);
       }
-      var flushSink = function (sk) {
-        if (!sk.wlen || !sk.handle) return;
-        var wn = sk.handle.write(sk.wbuf.subarray(0, sk.wlen), { at: sk.wpos });
-        if (wn !== sk.wlen) throw new DOMException('storage full', 'QuotaExceededError');
-        sk.wpos += sk.wlen;
-        sk.wlen = 0;
-      };
       M.on7zWrite = function (fileIdx, ptr, len) {
         var sk = sinks[fileIdx];
         if (!sk) return 0; // unselected file inside solid folder
         try {
-          var view = M.HEAPU8.subarray(ptr, ptr + len);
-          sk.crc = crcUpdate(sk.crc, view);
-          sk.written += len;
+          // a folder's files come one after the other
+          if (open !== sk) { if (open) open.finish(); open = sk; }
+          sk.put(M.HEAPU8.subarray(ptr, ptr + len));
           doneTotal += len;
-          if (sk.handle) {
-            if (len >= WBUF) {
-              flushSink(sk);
-              var wn = sk.handle.write(view, { at: sk.wpos });
-              if (wn !== len) throw new DOMException('storage full', 'QuotaExceededError');
-              sk.wpos += len;
-            } else {
-              if (sk.wlen + len > WBUF) flushSink(sk);
-              sk.wbuf.set(view, sk.wlen);
-              sk.wlen += len;
-            }
-          } else {
-            sk.parts.push(view.slice());
-          }
           var now = Date.now();
           if (now - lastProg > 80) { lastProg = now; postMessage({ type: 'un7z-progress', reqId: msg.reqId, done: doneTotal, total: totalBytes }); }
           return 0;
@@ -233,25 +229,21 @@ async function runUn7z(msg) {
       };
       var rc = M._wasm_7z_extract_folder(fidx2, maxDic);
       M.on7zWrite = null;
-      for (var ci = 0; ci < list.length; ci++) {
-        var sk2 = sinks[list[ci].idx];
-        try { if (sk2.handle) { if (rc === 0 && !writeErr) { flushSink(sk2); sk2.handle.flush(); } sk2.handle.close(); sk2.handle = null; } } catch (e) { if (!writeErr) writeErr = e; }
-      }
+      try { if (open && rc === 0 && !writeErr) open.finish(); } catch (e) { writeErr = e; }
+      list.forEach(function (rec) { sinks[rec.idx].close(); });
       if (writeErr) throw writeErr;
       if (rc !== 0) {
         var rerr = rc === -2 ? 'is password-protected' : rc === -4 ? 'uses an unsupported 7z codec or exceeds memory limits' : 'is damaged or incomplete';
         throw new Error((msg.name || 'Archive') + ' ' + rerr);
       }
       for (var vi = 0; vi < list.length; vi++) {
-        var sk3 = sinks[list[vi].idx], rec3 = sk3.rec;
-        var gotCrc = (sk3.crc ^ -1) >>> 0;
-        if (sk3.written !== rec3.size || (rec3.hasCrc && gotCrc !== rec3.crc)) {
+        var rec3 = list[vi], sk3 = sinks[rec3.idx];
+        if (sk3.size !== rec3.size || (rec3.hasCrc && sk3.crc !== rec3.crc)) {
           throw new Error(rec3.baseName + ' is damaged in the 7z archive: checksum mismatch');
         }
-        var hex = ('00000000' + gotCrc.toString(16).toUpperCase()).slice(-8);
         outEntries.push({
           name: rec3.name, baseName: rec3.baseName, size: rec3.size,
-          usedOpfs: !!sess, id: rec3.id, crc: hex, blob: sess ? null : new Blob(sk3.parts)
+          usedOpfs: !!sess, id: rec3.id, crc: crcHex(sk3.crc), blob: sess ? null : new Blob(sk3.parts)
         });
       }
     }

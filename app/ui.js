@@ -687,54 +687,30 @@ var Engine = {
       self.releaseHelpers([{ w: hw, pooled: true, dead: false }], false);
     });
   },
-  unzip: function (opts, onProgress) {
-    var self = this;
+  // unpacks with a job worker, which goes back to the pool: type 'unzip' (one file of a .zip) or 'un7z' (a .7z).
+  // onProgress(bytes, of): of only for a .7z
+  unpack: async function (type, opts, onProgress) {
+    var self = this, w;
+    await self.ready();
+    try { w = self.borrowCoord(); }
+    catch (e) { throw new Error('Could not start a background worker (' + e.message + ').'); }
     return new Promise(function (resolve, reject) {
-      var w;
-      try { w = self.borrowCoord(); }
-      catch (e) { reject(new Error('Could not start a background worker (' + e.message + ').')); return; }
       var reqId = ++self.unzipSeq;
       w.onmessage = function (e) {
         var m = e.data;
-        if (!m || m.reqId !== reqId) return;
-        if (m.type === 'unzip-progress') { onProgress && onProgress(m.done); return; }
-        if (m.type === 'unzip-done') {
-          self.returnCoord(w, 0, false);
-          if (m.error) reject(new Error(m.error));
-          else resolve(m);
-        }
+        if (!m) return;
+        if (m.type === 'fatal') { Engine.stop(w); reject(new Error(m.message)); return; }
+        if (m.reqId !== reqId) return;
+        if (m.type === type + '-progress') { if (onProgress) onProgress(m.done, m.total); return; }
+        if (m.type !== type + '-done') return;
+        self.returnCoord(w, m.memBytes || 0, false);
+        if (m.error) reject(new Error(m.error)); else resolve(m);
       };
       w.onerror = function (e) {
         Engine.stop(w);
         reject(new Error(e.message || 'Unpacking failed.'));
       };
-      w.postMessage(Object.assign({ type: 'unzip', reqId: reqId }, opts));
-    });
-  },
-  un7z: function (opts, onProgress) {
-    var self = this;
-    return self.ready().then(function () {
-      return new Promise(function (resolve, reject) {
-        var w;
-        try { w = self.borrowCoord(); }
-        catch (e) { reject(new Error('Could not start a background worker (' + e.message + ').')); return; }
-        var reqId = ++self.unzipSeq;
-        w.onmessage = function (e) {
-          var m = e.data;
-          if (!m || m.reqId !== reqId) return;
-          if (m.type === 'un7z-progress') { onProgress && onProgress(m.done, m.total); return; }
-          if (m.type === 'un7z-done') {
-            self.returnCoord(w, 0, false);
-            if (m.error) reject(new Error(m.error));
-            else resolve(m);
-          }
-        };
-        w.onerror = function (e) {
-          Engine.stop(w);
-          reject(new Error(e.message || 'Unpacking 7z archive failed.'));
-        };
-        self.post(w, Object.assign({ type: 'un7z', reqId: reqId }, opts));
-      });
+      self.post(w, Object.assign({ type: type, reqId: reqId }, opts));
     });
   },
   // runs one chdman command (or sibling format writer); returns {promise, cancel}
@@ -2513,22 +2489,6 @@ async function zipDirectory(file) {
   }
   return out;
 }
-var crc32Table = null;
-function crc32Update(crc, b) {
-  if (!crc32Table) {
-    crc32Table = new Int32Array(2048);
-    for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; crc32Table[n] = c; }
-    for (n = 0; n < 256; n++) { c = crc32Table[n]; for (k = 1; k < 8; k++) { c = crc32Table[c & 255] ^ (c >>> 8); crc32Table[k * 256 + n] = c; } }
-  }
-  var T = crc32Table, i = 0, len = b.length;
-  for (; i + 8 <= len; i += 8) {
-    var a = (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) ^ crc;
-    crc = T[1792 + (a & 255)] ^ T[1536 + ((a >>> 8) & 255)] ^ T[1280 + ((a >>> 16) & 255)] ^ T[1024 + (a >>> 24)] ^
-      T[768 + b[i + 4]] ^ T[512 + b[i + 5]] ^ T[256 + b[i + 6]] ^ T[b[i + 7]];
-  }
-  for (; i < len; i++) crc = T[(crc ^ b[i]) & 255] ^ (crc >>> 8);
-  return crc;
-}
 var Unzip = {
   seq: 0,
   root: async function () { return (await navigator.storage.getDirectory()).getDirectoryHandle('chdman-unzip', { create: true }); },
@@ -2564,7 +2524,7 @@ var Unzip = {
   unpack: async function (zip, ent, at, onProgress) {
     var base_ = ent.name.replace(/^.*\//, ''), id = 'u' + (++this.seq);
     await Store.ready;
-    var res = await Engine.unzip({
+    var res = await Engine.unpack('unzip', {
       zip: zip, at: at, csize: ent.csize, usize: ent.usize, crc: ent.crc,
       baseName: base_, session: Store.session, id: id, useOpfs: Store.available,
       memMax: UNZIP_MEM_MAX, sizeLabel: fmtBytes(ent.usize), debugUnzipFull: !!DEBUG.unzipFull
@@ -2641,7 +2601,7 @@ async function un7zEntries(e) {
   await Store.ready;
   var idBase = Unzip.seq;
   try {
-    var res = await Engine.un7z({
+    var res = await Engine.unpack('un7z', {
       blob: e.file, name: base(e.path), session: Store.session,
       useOpfs: Store.available, memMax: UNZIP_MEM_MAX,
         maxDicBytes: Math.min(isIOS ? 128 : 256, device.budget / 4) * 1048576, idBase: idBase
