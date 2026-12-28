@@ -14,7 +14,7 @@ BlobStore.prototype.block = function (bi) {
     return b;
   }
   var start = bi * BLOCK;
-  b = new Uint8Array(getReader().readAsArrayBuffer(this.blob.slice(start, Math.min(this.sizeV, start + BLOCK))));
+  b = readNow(this.blob, start, Math.min(this.sizeV, start + BLOCK));
   this.cache.set(bi, b);
   if (this.cache.size > 6) this.cache.delete(this.cache.keys().next().value);
   return b;
@@ -31,9 +31,8 @@ BlobStore.prototype.read2 = function (dst, pos, len) {
   if (pos >= this.sizeV) return 0;
   len = Math.min(len, this.sizeV - pos);
   if (len >= BLOCK) {
-    var ab = getReader().readAsArrayBuffer(this.blob.slice(pos, pos + len));
-    dst.set(new Uint8Array(ab), 0);
-    return ab.byteLength;
+    dst.set(readNow(this.blob, pos, pos + len), 0);
+    return len;
   }
   var done = 0;
   while (done < len) {

@@ -425,7 +425,7 @@ async function crcHere(blob, start, end, onProgress) {
   var crc = -1, step = 4 << 20, T = CRC_TAB;
   end = end != null ? end : blob.size;
   for (var pos = start || 0; pos < end; pos += step) {
-    var b = new Uint8Array(await blob.slice(pos, Math.min(end, pos + step)).arrayBuffer());
+    var b = await readBytes(blob, pos, Math.min(end, pos + step));
     for (var i = 0, l = b.length; i < l; i++) crc = T[(crc ^ b[i]) & 255] ^ (crc >>> 8);
     onProgress && onProgress((pos - (start || 0)) / (end - (start || 0)));
     await sleep(0);

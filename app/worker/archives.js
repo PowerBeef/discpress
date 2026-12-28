@@ -92,7 +92,7 @@ async function runUn7z(msg) {
   if (!storeReadable(bs)) {
     var ms = new MemStore(), step = 4 << 20;
     for (var sp = 0; sp < msg.blob.size; sp += step) {
-      ms.write(new Uint8Array(await msg.blob.slice(sp, Math.min(msg.blob.size, sp + step)).arrayBuffer()), sp);
+      ms.write(await readSoon(msg.blob, sp, Math.min(msg.blob.size, sp + step)), sp);
     }
     ms.readonly = true;
     bs = ms;

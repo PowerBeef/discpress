@@ -375,9 +375,9 @@ async function runJob(msg) {
     try {
       var store = backing.create(w.name, true), step = 8 << 20;
       for (var pos = 0; pos < w.blob.size; pos += step) {
-        var part = w.blob.slice(pos, Math.min(w.blob.size, pos + step)), chunk;
-        try { chunk = new Uint8Array(getReader().readAsArrayBuffer(part)); }
-        catch (e) { chunk = new Uint8Array(await part.arrayBuffer()); }
+        var to = Math.min(w.blob.size, pos + step), chunk;
+        try { chunk = readNow(w.blob, pos, to); }
+        catch (e) { chunk = await readSoon(w.blob, pos, to); }
         store.write(chunk, pos);
       }
       outFiles.push({ name: w.name, store: store });

@@ -22,6 +22,16 @@ function getReader() {
   return syncReader;
 }
 
+// The bytes of a Blob from `from` to `to`: all of them, or an error. A file can shrink or go away after it was
+// picked. Most browsers then fail the read, but Firefox's Blob.arrayBuffer() gives fewer bytes, or none, and
+// what's missing would become zeros in the CHD.
+function allOf(buf, from, to) {
+  if (buf.byteLength !== to - from) throw new Error('the file is shorter than it was when it was added');
+  return new Uint8Array(buf);
+}
+function readNow(blob, from, to) { return allOf(getReader().readAsArrayBuffer(blob.slice(from, to)), from, to); }
+async function readSoon(blob, from, to) { return allOf(await blob.slice(from, to).arrayBuffer(), from, to); }
+
 function u8(view, offset, length) {
   return new Uint8Array(view.buffer, view.byteOffset + offset, length);
 }

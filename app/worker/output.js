@@ -187,8 +187,7 @@ async function stageInput(msg, index, stages) {
   try {
     if (msg.debugStage === 2) throw new Error('debug');
     for (; pos < size; pos += step) {
-      var ab = await blob.slice(pos, Math.min(size, pos + step)).arrayBuffer();
-      dst.write(new Uint8Array(ab), pos);
+      dst.write(await readSoon(blob, pos, Math.min(size, pos + step)), pos);
       prog();
     }
   } catch (e) {

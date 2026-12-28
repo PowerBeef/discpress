@@ -64,9 +64,7 @@ function decompressBatch(hs, m, workAt) {
     var buf = entries + n * 17, table = new Uint32Array(n * 4);
     if (m.data) M.HEAPU8.set(new Uint8Array(m.data), buf);
     spans.forEach(function (s) {
-      var bytes = new Uint8Array(getReader().readAsArrayBuffer(hs.chd.slice(s.at, s.end)));
-      if (bytes.length !== s.end - s.at) throw new Error('the file is shorter than it was');
-      M.HEAPU8.set(bytes, buf + s.pos);
+      M.HEAPU8.set(readNow(hs.chd, s.at, s.end), buf + s.pos);
     });
     for (i = 0; i < n; i++) {
       table[i * 4] = meta[i * 4 + 1];
@@ -128,9 +126,7 @@ function attachHelper(msg) {
   }
   var M = hs.M, port = hs.port;
   function readBlob(index, at, len) {
-    var bytes = new Uint8Array(getReader().readAsArrayBuffer(hs.plan.blobs[index].slice(at, at + len)));
-    if (bytes.length !== len) throw new Error('the file is shorter than it was');
-    return bytes;
+    return readNow(hs.plan.blobs[index], at, at + len);
   }
   // the source's hunks from m.first on, in m.data (which comes with the message when there is one to use again)
   function readHunks(m, n) {

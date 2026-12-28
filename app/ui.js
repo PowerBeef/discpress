@@ -350,6 +350,13 @@ function crc32Bytes(u8) {
   for (var i = 0; i < u8.length; i++) crc = CRC32_T[(crc ^ u8[i]) & 255] ^ (crc >>> 8);
   return (crc ^ 0xFFFFFFFF) >>> 0;
 }
+// The bytes of a file from `from` to `to` (or its end): all of them, or an error (readSoon in app/worker/core.js)
+async function readBytes(file, from, to) {
+  to = Math.min(to, file.size);
+  var bytes = new Uint8Array(await file.slice(from, to).arrayBuffer());
+  if (bytes.length !== to - from) throw new Error('the file is shorter than it was when it was added');
+  return bytes;
+}
 // Tells a source from another one of the same name and size, without reading all of it: a digest of its
 // first and last MiB, which is all of a cue sheet, and where images keep their headers and track lists. What
 // a checkpoint has converted is checked in full before it goes on, hunk by hunk (sourceCheck, app/worker/job.js).
@@ -357,7 +364,7 @@ var sourceHashes = new WeakMap();
 async function sourceFingerprint(file) {
   if (sourceHashes.has(file)) return sourceHashes.get(file);
   var edge = 1048576, ends = file.size <= 2 * edge ? file : new Blob([file.slice(0, edge), file.slice(file.size - edge)]);
-  var root = new Uint8Array(await crypto.subtle.digest('SHA-256', await ends.arrayBuffer()));
+  var root = new Uint8Array(await crypto.subtle.digest('SHA-256', await readBytes(ends, 0, ends.size)));
   var fp = 'v3:' + file.size + ':' + Array.from(root, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
   sourceHashes.set(file, fp);
   return fp;
@@ -765,7 +772,7 @@ var Engine = {
       try {
         for (var pos = m.from; pos < blob.size; pos += step) {
           if (finished) return;
-          var ab = await blob.slice(pos, Math.min(blob.size, pos + step)).arrayBuffer();
+          var ab = (await readBytes(blob, pos, pos + step)).buffer;
           if (finished) return;
           await new Promise(function (res) { ackWait = res; worker.postMessage({ type: 'stage-chunk', pos: pos, data: ab }, [ab]); });
         }
@@ -5612,7 +5619,7 @@ async function sbiFromMdf(m) {
   var qbuf = new Uint8Array(12), chunkSecs = 2048;
   for (var s0 = 0; s0 < m.count; s0 += chunkSecs) {
     var cnt = Math.min(chunkSecs, m.count - s0);
-    var b = new Uint8Array(await m.file.slice(m.offset + s0 * m.stride, m.offset + (s0 + cnt) * m.stride).arrayBuffer());
+    var b = await readBytes(m.file, m.offset + s0 * m.stride, m.offset + (s0 + cnt) * m.stride);
     for (var i = 0; i < cnt; i++) {
       var o = i * m.stride + m.dataSize;
       if (o + 96 > b.length) break;
@@ -5673,7 +5680,7 @@ async function sbiFromSub(file) {
     interleaved = interOk > planarOk || (interOk === 0 && planarOk === 0 && /\.subcode$/i.test(file.name || ''));
   }
   for (var pos = 0; pos < n * 96; pos += step) {
-    var b = new Uint8Array(await file.slice(pos, Math.min(n * 96, pos + step)).arrayBuffer());
+    var b = await readBytes(file, pos, Math.min(n * 96, pos + step));
     for (var o = 0; o + 96 <= b.length; o += 96) {
       var src, q;
       if (interleaved) {

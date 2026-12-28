@@ -85,18 +85,28 @@ test('a hash worker that fails costs a second try, not the CHD', async ({ app })
   same(fx, out);
 });
 
-test('a source that shrinks after it was added stops the conversion with its name', async ({ app, page }, testInfo) => {
-  const file = path.join(FIXTURES, `shrinks-${testInfo.workerIndex}.iso`);
-  fs.copyFileSync(path.join(FIXTURES, 'agent.iso'), file);
-  await app.open({ settings: { target: 'universal', threads: 3 } });
-  await app.add([path.basename(file)]);
-  const card = app.jobs().first();
-  await app.settled(card);
-  fs.truncateSync(file, 3 << 20);
-  await app.run(card, { expectState: 'error' });
-  await expect(card).toContainText(/shrinks-|could not be read|could not read/i);
-  fs.rmSync(file, { force: true });
-});
+// Firefox gives the page fewer bytes, or none, where other browsers fail the read. The missing part became zeros, in a
+// CHD said to be done.
+for (const [how, spoil] of [['shrinks', f => fs.truncateSync(f, 3 << 20)], ['is deleted', f => fs.rmSync(f)]]) {
+  for (const debug of [{}, { stage: 1 }, { stage: 2 }]) {
+    const copied = debug.stage ? `, copied first (${debug.stage})` : '';
+    test(`a source that ${how} after it was added stops the conversion with its name${copied}`, async ({ app, browserName }, testInfo) => {
+      // (WebKit logs each read that fails, and doesn't say more)
+      if (browserName === 'webkit') app.allowErrors(/^Failed to load resource|^Cannot load blob:|due to access control checks/);
+      const name = `gone-${how.replace(/\W/g, '')}-${debug.stage || 0}-${testInfo.project.name}`, file = path.join(FIXTURES, `${name}.iso`);
+      fs.copyFileSync(path.join(FIXTURES, 'agent.iso'), file);
+      await app.open({ settings: { target: 'universal', threads: 3 }, debug });
+      await app.add([path.basename(file)]);
+      const card = app.jobs().first();
+      await app.settled(card);
+      spoil(file);
+      await app.run(card, { expectState: 'error' });
+      await expect(card.locator('.note.err')).toContainText(name);
+      await expect(card.locator('.note.err')).toContainText(/could not be read|could not read/i);
+      fs.rmSync(file, { force: true });
+    });
+  }
+}
 
 /* ---------- reading a CHD: helpers read, decompress and check the hunks (chd_file::wasm_read_ahead) ---------- */
 
