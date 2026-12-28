@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       seconds:
-        description: Seconds each fuzzer runs (the five run at once)
+        description: Seconds each fuzzer runs (they all run at once)
         default: '1800'
 
 permissions:

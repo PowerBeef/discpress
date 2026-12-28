@@ -1,7 +1,7 @@
 // Writes the fuzzers' seed inputs (scripts/fuzz.sh runs it; tests/fuzz/README.md): small files of
 // every kind each fuzzer reads, made with the engine itself, so that fuzzing starts from valid ones.
 //
-//   seeds <folder>    writes <folder>/chd, desc, codec, ecm and deflate
+//   seeds <folder>    writes <folder>/chd, desc, codec, ecm, deflate and inflate
 
 #include "host.h"
 
@@ -9,6 +9,9 @@
 #include "chd.h"
 #include "chdcodec.h"
 #include "hashing.h"
+
+#include <libdeflate.h>
+#include <zlib.h>
 
 #include <algorithm>
 #include <cmath>
@@ -381,6 +384,39 @@ void deflate_seeds()
 	put("level-8", { 0x47, 0xc0, 0, 255, 5, 0 }, program(33000, 3, 9000, 12));
 }
 
+void inflate_seeds()
+{
+	auto const put = [](std::string const &name, bytes const &data, bytes const &stream) {
+		size_t const size = data.size() - 1;
+		seed("inflate", name, cat({ bytes{ uint8_t(size), uint8_t(size >> 8) }, stream }));
+	};
+	bytes const datas[] = { prose(4096), noise(600, 8), bytes(2048, 0), cat({ prose(300), noise(300, 9), bytes(400, 7), prose(900) }) };
+	char const *const names[] = { "prose", "noise", "zeros", "mixed" };
+	for (size_t i = 0; i < std::size(datas); i++)
+	{
+		bytes out(datas[i].size() * 2 + 1000);
+		for (int strategy : { Z_DEFAULT_STRATEGY, Z_HUFFMAN_ONLY, Z_FIXED })
+			for (int level : { 0, 1, 9 })
+			{
+				z_stream strm{};
+				if (deflateInit2(&strm, level, Z_DEFLATED, -MAX_WBITS, 8, strategy) != Z_OK)
+					std::abort();
+				strm.next_in = const_cast<Bytef *>(datas[i].data());
+				strm.avail_in = uInt(datas[i].size());
+				strm.next_out = out.data();
+				strm.avail_out = uInt(out.size());
+				if (deflate(&strm, Z_FINISH) != Z_STREAM_END)
+					std::abort();
+				put(std::string(names[i]) + "-" + std::to_string(strategy) + "-" + std::to_string(level), datas[i], bytes(out.data(), strm.next_out));
+				deflateEnd(&strm);
+			}
+		libdeflate_compressor *const fast = libdeflate_alloc_compressor(12);
+		size_t const length = libdeflate_deflate_compress(fast, datas[i].data(), datas[i].size(), out.data(), out.size());
+		put(std::string(names[i]) + "-libdeflate", datas[i], bytes(out.begin(), out.begin() + length));
+		libdeflate_free_compressor(fast);
+	}
+}
+
 } // anonymous namespace
 
 int main(int argc, char **argv)
@@ -391,7 +427,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	s_out = argv[1];
-	for (char const *d : { "", "/chd", "/desc", "/codec", "/ecm", "/deflate" })
+	for (char const *d : { "", "/chd", "/desc", "/codec", "/ecm", "/deflate", "/inflate" })
 		mkdir((s_out + d).c_str(), 0755);
 	s_tmp = fuzzhost::make_dir("seeds");
 	chd_seeds();
@@ -399,6 +435,7 @@ int main(int argc, char **argv)
 	codec_seeds();
 	ecm_seeds();
 	deflate_seeds();
+	inflate_seeds();
 	std::printf("%d seeds in %s\n", s_count, s_out.c_str());
 	return 0;
 }

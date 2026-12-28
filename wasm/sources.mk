@@ -16,7 +16,7 @@ FLAC_SRC := $(addprefix $(M)/3rdparty/flac/src/libFLAC/,bitmath.c bitreader.c bi
 LZMA_SRC := $(addprefix $(M)/3rdparty/lzma/C/,CpuArch.c LzFind.c LzmaDec.c LzmaEnc.c)
 LZMA_7Z_SRC := $(if $(UPSTREAM),,$(addprefix $(M)/3rdparty/lzma/C/,7zArcIn.c 7zBuf.c 7zCrc.c 7zCrcOpt.c 7zDec.c 7zStream.c Bcj2.c Bra.c Bra86.c BraIA64.c Delta.c Lzma2Dec.c Ppmd7.c Ppmd7Dec.c))
 WASM_EXTRA_C := lz4_block.c 7z_stream.c stb_vorbis.c
-# libdeflate's compressor, for --libdeflate (engine/libdeflate; not in upstream MAME)
-DEFLATE_SRC := $(if $(UPSTREAM),,$(addprefix $(M)/../libdeflate/lib/,deflate_compress.c utils.c))
+# libdeflate: its compressor for --libdeflate, its decompressor before zlib's (engine/libdeflate; not in upstream MAME)
+DEFLATE_SRC := $(if $(UPSTREAM),,$(addprefix $(M)/../libdeflate/lib/,deflate_compress.c deflate_decompress.c utils.c $(if $(filter native,$(T)),x86/cpu_features.c)))
 # upstream unicode.cpp still uses utf8proc (the engine dropped the functions that need it)
 UTF8_SRC := $(if $(UPSTREAM),$(M)/3rdparty/utf8proc/utf8proc.c)

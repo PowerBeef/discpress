@@ -11,7 +11,7 @@
 | Zstandard 1.5.5 | BSD 3-Clause | Meta Platforms, Inc. and affiliates; Tino Reichardt (2016) |
 | MD5 (`src/lib/util/md5.h`, libFLAC's `md5.c`) | Public domain | Colin Plumb |
 | [Arm optimized-routines](https://github.com/ARM-software/optimized-routines): `cosf` and `log` for libFLAC ([`engine/libm`](engine/libm/README.md)) | MIT (chosen from MIT OR Apache-2.0 WITH LLVM-exception) | Arm Limited (1999–2024) |
-| [libdeflate](https://github.com/ebiggers/libdeflate) v1.24: its compressor, for `--libdeflate`, `--ultra`, `cdfl` subcode, and CSO v1/v2 ([`engine/libdeflate`](engine/libdeflate/README.md)) | MIT | Eric Biggers (2016), Google LLC (2024) |
+| [libdeflate](https://github.com/ebiggers/libdeflate) v1.24: its raw deflate compressor, for `--libdeflate`, `--ultra`, `cdfl` subcode, and CSO v1/v2, and its decompressor, for deflated CHD hunks and CSO and PBP blocks ([`engine/libdeflate`](engine/libdeflate/README.md)) | MIT | Eric Biggers (2016), Google LLC (2024) |
 | [stb_vorbis](https://github.com/nothings/stb) v1.25: Ogg Vorbis audio track decoder (`wasm/stb_vorbis.c`) | Public domain (Unlicense, chosen from Unlicense OR MIT) | Sean Barrett |
 | [minimp3](https://github.com/lieff/minimp3): MP3 gapless audio track decoder (`wasm/minimp3.h`, `wasm/minimp3_ex.h`) | CC0-1.0 Public domain | lieff |
 | [Emscripten](https://emscripten.org) 6.0.10's runtime: the JavaScript glue, and the C and C++ libraries compiled into the WebAssembly (musl libc, LLVM's libc++, libc++abi and compiler-rt) | Emscripten: MIT (or University of Illinois/NCSA); musl: MIT; LLVM's libraries: Apache-2.0 WITH LLVM-exception | The Emscripten authors; Rich Felker and musl's contributors; the LLVM project's contributors |

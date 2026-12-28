@@ -758,7 +758,7 @@ All paths are under `$SP/exp/`.
    - about −0.2 to −0.6% on typical data and up to −5% on very compressible data;
    - costs about 1.7–2.5× CPU.
    - Beyond that, only larger hunks (row 11) move the needle, and that decision belongs with D1 and D2 because of reader caps and seek cost.
-5. **Libraries to add or change.** Add libdeflate (MIT; about 100 KB of wasm); nothing else. *(Done in 1.3.0: `engine/libdeflate`, its compressor only.)*
+5. **Libraries to add or change.** Add libdeflate (MIT; about 100 KB of wasm); nothing else. *(Done in 1.3.0: `engine/libdeflate`, its compressor only; its decompressor too since 2.5.0.)*
    - zlib stays, for decompression and identical mode.
    - zopfli, zlib-ng, Chromium zlib and xz buy nothing here.
    - zstd stays optional (compatibility).

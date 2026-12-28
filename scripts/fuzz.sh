@@ -4,13 +4,13 @@
 #
 #   scripts/fuzz.sh build                     the fuzzers (build/fuzz/<name>) and their seeds (build/fuzz/seeds/<name>)
 #   scripts/fuzz.sh run <name|all> [seconds]  fuzz (default 300 s each); new inputs go to build/fuzz/corpus/<name>,
-#                                             findings to build/fuzz/findings/; with "all", the five run at once
+#                                             findings to build/fuzz/findings/; with "all", all run at once
 #   scripts/fuzz.sh check <name|all>          every seed, past finding (tests/fuzz/regressions) and corpus input
 #                                             once: fails on any finding (CI)
 #   scripts/fuzz.sh repro <name> <file>       one input, with the engine's output
 #   scripts/fuzz.sh prune <name|all>          the corpus without the inputs that add no coverage
 #
-# The fuzzers are chd, desc, codec, ecm and deflate. The engine is built with __EMSCRIPTEN__ defined, so that its
+# The fuzzers are chd, desc, codec, ecm, deflate and inflate. The engine is built with __EMSCRIPTEN__ defined, so that its
 # browser-only code is in, with tests/fuzz/host.cpp doing what the page's JavaScript does for it.
 # Needs clang with its libFuzzer runtime (Debian and Ubuntu: clang and libclang-rt-<version>-dev) and make.
 set -euo pipefail
@@ -19,7 +19,7 @@ JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
 CC="${CC:-clang}"
 CXX="${CXX:-clang++}"
 OUT="${FUZZ_OUT:-$ROOT/build/fuzz}"
-FUZZERS=(chd desc codec ecm deflate)
+FUZZERS=(chd desc codec ecm deflate inflate)
 
 # (without clang's check of calls through a pointer to another function type, which gcc's UBSan, as in
 # scripts/build-sanitized.sh, doesn't have: the LZMA SDK calls its match finder's functions through

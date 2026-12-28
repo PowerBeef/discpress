@@ -116,6 +116,7 @@ private:
 	// internal state
 	z_stream                m_inflater;
 	chd_zlib_allocator      m_allocator;
+	libdeflate_decompressor *m_fast = nullptr; // Discpress: tried before zlib (without it, zlib does everything)
 };
 
 
@@ -1301,6 +1302,7 @@ chd_zlib_decompressor::chd_zlib_decompressor(chd_file &chd, uint32_t hunkbytes, 
 		throw std::bad_alloc();
 	else if (zerr != Z_OK)
 		throw std::error_condition(chd_file::error::CODEC_ERROR);
+	m_fast = libdeflate_alloc_decompressor();
 }
 
 
@@ -1310,6 +1312,7 @@ chd_zlib_decompressor::chd_zlib_decompressor(chd_file &chd, uint32_t hunkbytes, 
 
 chd_zlib_decompressor::~chd_zlib_decompressor()
 {
+	libdeflate_free_decompressor(m_fast);
 	inflateEnd(&m_inflater);
 }
 
@@ -1321,6 +1324,12 @@ chd_zlib_decompressor::~chd_zlib_decompressor()
 
 void chd_zlib_decompressor::decompress(const uint8_t *src, uint32_t complen, uint8_t *dest, uint32_t destlen)
 {
+	// Discpress: libdeflate first. It takes only what zlib takes too (engine/libdeflate/README.md); zlib decides
+	// about what it refuses, so that errors stay the same
+	size_t used = 0, written = 0;
+	if (m_fast && (libdeflate_deflate_decompress_ex(m_fast, src, complen, dest, destlen, &used, &written) == LIBDEFLATE_SUCCESS) && (written == destlen))
+		return;
+
 	// reset the decompressor
 	m_inflater.next_in = const_cast<Bytef *>(src);
 	m_inflater.avail_in = complen;

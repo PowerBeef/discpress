@@ -3,6 +3,10 @@
 #include "hashing.h"
 
 #include <zlib.h>
+#if __has_include(<libdeflate.h>)
+#include <libdeflate.h>
+#define LIBDEFLATE_FIRST // only the engine has it
+#endif
 
 extern "C" {
 #include "FLAC/ordinals.h"
@@ -238,6 +242,73 @@ void deflate_streams(unsigned count)
 	report("deflate, as streams", count, d);
 }
 
+// deflate streams, whole and damaged, unpacked as chd_zlib_decompressor does it: libdeflate first in the engine, and
+// zlib if that refuses. The same ones must come out, with the same bytes, and the others be refused
+void inflate_blocks(unsigned count)
+{
+	std::mt19937 rng(5);
+	digest d;
+	bytes data, stream, out;
+	z_stream strm{};
+	check(inflateInit2(&strm, -MAX_WBITS), Z_OK, "inflateInit2");
+#ifdef LIBDEFLATE_FIRST
+	libdeflate_decompressor *const fast = libdeflate_alloc_decompressor();
+	unsigned taken = 0;
+#endif
+	unsigned good = 0;
+	for (unsigned i = 0; i < count; i++)
+	{
+		if (i % 50 == 0)
+		{
+			static unsigned const sizes[] = { 768, 2048, 4096, 18816 };
+			static int const strategies[] = { Z_DEFAULT_STRATEGY, Z_DEFAULT_STRATEGY, Z_DEFAULT_STRATEGY, Z_HUFFMAN_ONLY, Z_FIXED };
+			fill(data, sizes[rng() % std::size(sizes)], rng);
+			z_stream from{};
+			int const level = rng() % 10;
+			check(deflateInit2(&from, level, Z_DEFLATED, -MAX_WBITS, 8, strategies[rng() % std::size(strategies)]), Z_OK, "deflateInit2");
+			stream.resize(data.size() * 2 + 1000);
+			from.next_in = data.data(); from.avail_in = uInt(data.size());
+			from.next_out = stream.data(); from.avail_out = uInt(stream.size());
+			check(deflate(&from, Z_FINISH), Z_STREAM_END, "deflate");
+			stream.resize(from.total_out);
+			deflateEnd(&from);
+		}
+		bytes damaged(stream);
+		unsigned const changes = (i % 50) ? rng() % 3 : 0, within = (rng() % 2) ? 40 : 1000000;
+		for (unsigned k = 0; k < changes; k++)
+			damaged[rng() % std::min<size_t>(damaged.size(), within)] ^= uint8_t(1 << (rng() % 8));
+		out.assign(data.size(), 0);
+		bool ok = false;
+#ifdef LIBDEFLATE_FIRST
+		size_t used = 0, written = 0;
+		ok = libdeflate_deflate_decompress_ex(fast, damaged.data(), damaged.size(), out.data(), out.size(), &used, &written) == LIBDEFLATE_SUCCESS && written == out.size();
+		taken += ok;
+#endif
+		if (!ok)
+		{
+			check(inflateReset(&strm), Z_OK, "inflateReset");
+			strm.next_in = damaged.data(); strm.avail_in = uInt(damaged.size());
+			strm.next_out = out.data(); strm.avail_out = uInt(out.size());
+			ok = inflate(&strm, Z_FINISH) == Z_STREAM_END && strm.total_out == out.size();
+		}
+		d.add(&ok, 1);
+		if (ok)
+			d.add(out.data(), out.size());
+		good += ok;
+	}
+#ifdef LIBDEFLATE_FIRST
+	if (taken < good / 2)
+	{
+		std::printf("libdeflate only took %u of %u streams\n", taken, good);
+		std::exit(4);
+	}
+	libdeflate_free_decompressor(fast);
+#endif
+	inflateEnd(&strm);
+	d.add(&good, sizeof(good));
+	report("inflate", count, d);
+}
+
 // a signal of up to 16 bits (17 for the difference of two channels): waves, noise, both, silence, extremes
 void signal(std::vector<FLAC__int32> &samples, size_t size, unsigned bits, std::mt19937 &rng)
 {
@@ -320,6 +391,7 @@ int main(int argc, char **argv)
 	sha1(8 * scale);
 	deflate_hunks(3000 * scale);
 	deflate_streams(1500 * scale);
+	inflate_blocks(100000 * scale);
 	flac(20000 * scale);
 	return std::fflush(stdout) != 0;
 }

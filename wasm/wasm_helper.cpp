@@ -432,17 +432,26 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wasm_helper_sha1_batch(uint32_t count, uint
 
 // ---------------------------------------------------------------------------
 // Raw deflate, for CSO images (compressed ISOs) that the job worker presents to
-// chdman as the ISO itself: returns the bytes written to dst, or -1.
+// chdman as the ISO itself: returns the bytes written to dst, or -1. libdeflate
+// does it if it can; zlib decides about what it refuses (chdcodec.cpp's
+// chd_zlib_decompressor does the same).
 // ---------------------------------------------------------------------------
+#include <libdeflate.h>
 #include <zlib.h>
 
 namespace {
 z_stream i_stream;
 bool i_ready = false;
+libdeflate_decompressor *i_fast = nullptr;
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int wasm_inflate_raw(const uint8_t *src, uint32_t srclen, uint8_t *dst, uint32_t dstlen)
 {
+	if (!i_fast)
+		i_fast = libdeflate_alloc_decompressor();
+	size_t used = 0, written = 0;
+	if (i_fast && (libdeflate_deflate_decompress_ex(i_fast, src, srclen, dst, dstlen, &used, &written) == LIBDEFLATE_SUCCESS))
+		return int(written);
 	if (!i_ready)
 	{
 		std::memset(&i_stream, 0, sizeof(i_stream));

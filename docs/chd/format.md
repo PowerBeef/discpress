@@ -1064,7 +1064,7 @@ These are the must-not-violate rules, as they apply to every decoder tested:
    too slow for large images.
    - Gains of 1.3–3.8% on deflate streams, applying to cdzl-won hunks, every subcode stream, and the non-CD zlib
      slot. Fully compatible [T7/T8/T30].
-   - libdeflate is also far faster at *decoding* for our own verify path.
+   - libdeflate is also far faster at *decoding* for our own verify path. *(Done in 2.5.0.)*
    - *(In part, 1.3.0: libdeflate at level 9 for the deflate codec, opt-in (`--libdeflate`), for speed. Level 12 is
      open: fork-plan.md, milestone 2.7.)*
 3. **FLAC encoder upgrade.**

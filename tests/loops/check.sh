@@ -16,15 +16,22 @@ echo '{"type":"commonjs"}' > "$out/package.json" # tests/package.json makes .js 
 
 # build <name> <tree> <C++ compiler> <C compiler> [flags]
 build() {
-  local name=$1 m=$2/mame cxx=$3 cc=$4 obj="$out/o-$1" src
+  local name=$1 tree=$2 m=$2/mame cxx=$3 cc=$4 obj="$out/o-$1" src
   shift 4
   mkdir -p "$obj"
   local flac="$m/3rdparty/flac"
   local inc="-I$m/src/osd -I$m/src/lib/util -I$m/3rdparty -I$m/3rdparty/zlib -I$flac/include -I$flac/src/libFLAC/include -Iengine/libm"
-  for src in adler32 crc32 deflate trees zutil; do
+  for src in adler32 crc32 deflate inffast inflate inftrees trees zutil; do
     # shellcheck disable=SC2086
     "$cc" $FLAGS "$@" $inc -std=gnu11 -c "$m/3rdparty/zlib/$src.c" -o "$obj/z_$src.o" &
   done
+  if [ "$tree" = engine ]; then
+    inc="$inc -Iengine/libdeflate"
+    for src in deflate_decompress utils x86/cpu_features; do
+      # shellcheck disable=SC2086
+      "$cc" $FLAGS "$@" -std=gnu11 -c "engine/libdeflate/lib/$src.c" -o "$obj/ld_$(basename "$src").o" &
+    done
+  fi
   for src in bitmath format lpc; do
     # shellcheck disable=SC2086
     "$cc" $FLAGS $FLAC_FLAGS "$@" $inc -std=gnu11 -c "$flac/src/libFLAC/$src.c" -o "$obj/flac_$src.o" &
