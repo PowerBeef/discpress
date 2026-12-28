@@ -2012,6 +2012,13 @@ static std::string cue_track_type(const cdrom_file::track_info &info)
 	return std::string();
 }
 
+// Discpress: a cue sheet's line for the first track of each session, as MAME 0.290 and Redump write it
+void output_session(toc_writer &file, const cdrom_file::toc &toc, int tracknum)
+{
+	if (toc.numsessions > 1 && (tracknum == 0 || toc.tracks[tracknum].session != toc.tracks[tracknum - 1].session))
+		file.printf("REM SESSION %02d\n", toc.tracks[tracknum].session + 1);
+}
+
 void output_track_metadata(int mode, toc_writer &file, int tracknum, const cdrom_file::track_info &info, const std::string &filename, uint32_t frameoffs, uint64_t outputoffs)
 {
 	if (mode == MODE_GDI)
@@ -2442,6 +2449,7 @@ static chdman_task do_verify(parameters_map &params)
 							else if (toc.tracks[t].physframeofs == 45000)
 								toc_out.printf("REM HIGH-DENSITY AREA\n");
 						}
+						output_session(toc_out, toc, t);
 						output_track_metadata(MODE_CUEBIN, toc_out, t, toc.tracks[t], track_filenames[t], 0, 0);
 					}
 				}
@@ -4103,6 +4111,8 @@ static chdman_task do_extract_cd(parameters_map &params)
 
 			// output the metadata about the track to the TOC file (Discpress: unless the kept cue sheet was written)
 			const cdrom_file::track_info &trackinfo = toc.tracks[tracknum];
+			if (mode == MODE_CUEBIN && kept_cue.empty())
+				output_session(toc_out, toc, tracknum);
 			if (kept_cue.empty())
 				output_track_metadata(mode, toc_out, tracknum, trackinfo, std::string(core_filename_extract_base(trackbin_name)), discoffs, outputoffs);
 

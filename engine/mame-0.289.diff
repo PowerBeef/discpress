@@ -1666,10 +1666,46 @@
  		{
  			// convert to physical and proceed
  			uint32_t physlba = cdtoc.tracks[track].physframeofs + (loglba - cdtoc.tracks[track].logframeofs);
-@@ -119,6 +127,58 @@
+@@ -119,6 +127,94 @@
  }
  
  
++// Discpress: which tracks each session of a CD holds, from its CHSE entries: SESSION:n TRACK:m, as MAME 0.290 writes
++// them (m is the session's first track), or SESSION:n alone, just before that track's entry, as Discpress up to 2.4.1
++// did. Entries that don't make sense count as none: nothing but a cue sheet's REM SESSION lines depends on them.
++static constexpr chd_metadata_tag SESSION_METADATA_TAG = CHD_MAKE_TAG('C','H','S','E');
++static void read_sessions(chd_file &chd, cdrom_file::toc &toc)
++{
++	int first[cdrom_file::MAX_TRACKS + 1], sessions = 0, tracks = 0;
++	std::vector<uint8_t> entry;
++	chd_metadata_tag tag;
++	uint8_t flags;
++	for (uint32_t index = 0; index < 1000 && !chd.read_metadata(CHDMETATAG_WILDCARD, index, entry, tag, flags); index++)
++	{
++		if (tag == CDROM_TRACK_METADATA_TAG || tag == CDROM_TRACK_METADATA2_TAG)
++			tracks++;
++		if (tag != SESSION_METADATA_TAG)
++			continue;
++		int session = 0, track = 0;
++		int const fields = sscanf(std::string(entry.begin(), entry.end()).c_str(), "SESSION:%d TRACK:%d", &session, &track);
++		if (fields == 1)
++			track = tracks + 1;
++		if (fields < 1 || sessions >= int(toc.numtrks) || session != sessions + 1 || track > int(toc.numtrks) || (sessions ? track <= first[sessions - 1] : track != 1))
++			return;
++		first[sessions++] = track;
++	}
++	if (sessions < 2)
++		return;
++	for (int i = 0, session = 0; i < int(toc.numtrks); i++)
++	{
++		if (session + 1 < sessions && i + 1 == first[session + 1])
++			session++;
++		toc.tracks[i].session = session;
++	}
++	toc.numsessions = sessions;
++	toc.flags |= cdrom_file::CD_FLAG_MULTISESSION;
++}
++
 +// Discpress: MAME 0.290's chdman no longer pads the gaps of a .gdi with zeros, as 0.264 to 0.289 do: it keeps each as
 +// a number (PREGAP, of a type without a V) that no frame of the CHD stands for. It also counts each gap on top of
 +// those before it, and leaves track 2's in the padding up to track 3 as well, so its own reader puts track 3 of such
@@ -1725,7 +1761,7 @@
  /***************************************************************************
      BASE FUNCTIONALITY
  ***************************************************************************/
-@@ -148,6 +208,13 @@
+@@ -148,6 +244,13 @@
  
  	for (int i = 0; i < cdtoc.numtrks; i++)
  	{
@@ -1739,16 +1775,17 @@
  		osd_file::ptr file;
  		std::uint64_t length;
  		std::error_condition const filerr = osd_file::open(cdtrack_info.track[i].fname, OPEN_FLAG_READ, file, length);
-@@ -260,6 +327,8 @@
+@@ -260,6 +363,9 @@
  	if (err)
  		throw nullptr;
  
++	read_sessions(*chd, cdtoc); // Discpress
 +	count_gdrom_gaps(cdtoc); // Discpress
 +
  	LOG(("CD has %d tracks\n", cdtoc.numtrks));
  
  	/* calculate the starting frame for each track, keeping in mind that CHDMAN
-@@ -297,7 +366,7 @@
+@@ -297,7 +403,7 @@
  		logofs += track.postgap;
  
  		physofs += track.frames;
@@ -1757,7 +1794,7 @@
  		chdofs  += track.extraframes;
  		logofs  += track.frames;
  
-@@ -385,11 +454,27 @@
+@@ -385,11 +491,27 @@
  			memset(dest, 0, length);
  			return result;
  		}
@@ -1785,7 +1822,7 @@
  		if (!phys && cdtoc.tracks[tracknum].pgdatasize != 0)
  		{
  			// chdman (phys=true) relies on chdframeofs to point to index 0 instead of index 1 for extractcd.
-@@ -603,6 +688,10 @@
+@@ -603,6 +725,10 @@
  {
  	const uint32_t track = get_track(frame);
  	const uint32_t track_start = get_track_start(track);
@@ -1796,7 +1833,7 @@
  	const uint32_t index_offset = frame - track_start;
  	int index = 0;
  
-@@ -921,15 +1010,15 @@
+@@ -921,15 +1047,15 @@
  		std::fill(std::begin(pgtype), std::end(pgtype), 0);
  		std::fill(std::begin(pgsub), std::end(pgsub), 0);
  
@@ -1815,7 +1852,7 @@
  				return chd_file::error::INVALID_DATA;
  		}
  		else
-@@ -944,13 +1033,15 @@
+@@ -944,13 +1070,15 @@
  			if (err)
  				break;
  
@@ -1833,7 +1870,7 @@
  			return chd_file::error::INVALID_DATA;
  
  		track = &toc.tracks[tracknum - 1];
-@@ -967,11 +1058,13 @@
+@@ -967,11 +1095,13 @@
  		track->subsize = 0;
  		convert_subtype_string_to_track_info(subtype, track);
  
@@ -1850,7 +1887,7 @@
  
  		// set the pregap info
  		track->pregap = pregap;
-@@ -995,7 +1088,13 @@
+@@ -995,7 +1125,13 @@
  
  	/* if we got any tracks this way, we're done */
  	if (toc.numtrks > 0)
@@ -1864,7 +1901,7 @@
  
  	osd_printf_info("toc.numtrks = %u?!\n", toc.numtrks);
  
-@@ -1005,21 +1104,26 @@
+@@ -1005,21 +1141,26 @@
  	if (err)
  		return err;
  
@@ -1899,7 +1936,7 @@
  		toc.tracks[i].pregap = 0;
  		toc.tracks[i].postgap = 0;
  		toc.tracks[i].pgtype = 0;
-@@ -1032,6 +1136,8 @@
+@@ -1032,6 +1173,8 @@
  	if (toc.numtrks > MAX_TRACKS)
  	{
  		toc.numtrks = swapendian_int32(toc.numtrks);
@@ -1908,7 +1945,7 @@
  		for (int i = 0; i < MAX_TRACKS; i++)
  		{
  			toc.tracks[i].trktype = swapendian_int32(toc.tracks[i].trktype);
-@@ -1044,6 +1150,11 @@
+@@ -1044,6 +1187,11 @@
  		}
  	}
  
@@ -1920,7 +1957,7 @@
  	return std::error_condition();
  }
  
-@@ -1063,9 +1174,11 @@
+@@ -1063,9 +1211,11 @@
   * @return  A std::error_condition.
   */
  
@@ -1933,23 +1970,23 @@
  
  	/* write the metadata */
  	for (int i = 0; i < toc.numtrks; i++)
-@@ -1082,6 +1195,15 @@
+@@ -1082,6 +1232,15 @@
  		}
  		else
  		{
 +			// Discpress: opt-in CHSE session metadata (--sessions, e.g. Jaguar CD for Virtual Jaguar)
-+			// with sequential metaindex per session (MAME PR #15931)
++			// one entry per session, which names its first track, just before that track's (as MAME 0.290 does)
 +			if (write_sessions && toc.numsessions > 1 && int(toc.tracks[i].session) != last_session)
 +			{
 +				last_session = int(toc.tracks[i].session);
-+				err = chd->write_metadata(CHD_MAKE_TAG('C','H','S','E'), session_idx++, util::string_format("SESSION:%d", last_session + 1));
++				err = chd->write_metadata(SESSION_METADATA_TAG, session_idx++, util::string_format("SESSION:%d TRACK:%d", last_session + 1, i + 1));
 +				if (err)
 +					return err;
 +			}
  			char submode[32];
  
  			if (toc.tracks[i].pgdatasize > 0)
-@@ -1153,204 +1275,158 @@
+@@ -1153,204 +1312,158 @@
  	0x50, 0xa4, 0xa5, 0x51, 0xa7, 0x53, 0x52, 0xa6, 0xa3, 0x57, 0x56, 0xa2, 0x54, 0xa0, 0xa1, 0x55
  };
  
@@ -1971,10 +2008,10 @@
 +//  over GF(2^8), the parity pair is p0 = (a * 2 + b) / 3 and p1 = p0 + b (ecclow multiplies
 +//  by 2, ecchigh divides by 3).
 +//-------------------------------------------------
-+
-+namespace {
  
 -const uint16_t cdrom_file::poffsets[cdrom_file::ECC_P_NUM_BYTES][cdrom_file::ECC_P_COMP] =
++namespace {
++
 +constexpr int ECC_REGION_BYTES = 2236; // the header, the 2,060 bytes after it, and P
 +
 +inline uint64_t ecc_load64(const uint8_t *p)
@@ -2175,12 +2212,12 @@
  
  /**
 - * @fn  void ecc_compute_bytes(const uint8_t *sector, const uint16_t *row, int rowlen, uint8_t &val1, uint8_t &val2)
-- *
++ * @fn  void ecc_parity(const uint8_t *region, bool q, uint8_t *parity)
+  *
 - * @brief   -------------------------------------------------
 - *            ecc_compute_bytes - calculate an ECC value (P or Q)
 - *          -------------------------------------------------.
-+ * @fn  void ecc_parity(const uint8_t *region, bool q, uint8_t *parity)
-  *
+- *
 - * @param   sector          The sector.
 - * @param   row             The row.
 - * @param   rowlen          The rowlen.
@@ -2288,7 +2325,7 @@
  }
  
  /**
-@@ -1367,24 +1443,17 @@
+@@ -1367,24 +1480,17 @@
  
  bool cdrom_file::ecc_verify(const uint8_t *sector)
  {
@@ -2321,7 +2358,7 @@
  }
  
  /**
-@@ -1400,13 +1469,15 @@
+@@ -1400,13 +1506,15 @@
  
  void cdrom_file::ecc_generate(uint8_t *sector)
  {
@@ -2344,7 +2381,7 @@
  }
  
  /**
-@@ -1578,22 +1649,25 @@
+@@ -1578,22 +1686,25 @@
  
  int cdrom_file::msf_to_frames(const char *token)
  {
@@ -2384,7 +2421,7 @@
  }
  
  /*-------------------------------------------------
-@@ -1604,25 +1678,26 @@
+@@ -1604,25 +1715,26 @@
  -------------------------------------------------*/
  
  /**
@@ -2418,7 +2455,7 @@
  
  	std::string fname = std::string(filename);
  	std::error_condition const filerr = osd_file::open(fname, OPEN_FLAG_READ, file, fsize);
-@@ -1632,12 +1707,22 @@
+@@ -1632,12 +1744,22 @@
  		return 0;
  	}
  
@@ -2445,7 +2482,7 @@
  		return 0;
  	}
  	if (memcmp(&buf[0], "RIFF", 4) != 0)
-@@ -1647,21 +1732,18 @@
+@@ -1647,21 +1769,18 @@
  	}
  
  	/* get the total size */
@@ -2472,7 +2509,7 @@
  		return 0;
  	}
  	if (memcmp(&buf[0], "WAVE", 4) != 0)
-@@ -1673,26 +1755,41 @@
+@@ -1673,26 +1792,41 @@
  	/* seek until we find a format tag */
  	while (true)
  	{
@@ -2521,7 +2558,7 @@
  	temp16 = little_endianize_int16(temp16);
  	if (temp16 != 1)
  	{
-@@ -1701,8 +1798,11 @@
+@@ -1701,8 +1835,11 @@
  	}
  
  	/* number of channels -- only stereo is supported */
@@ -2535,7 +2572,7 @@
  	temp16 = little_endianize_int16(temp16);
  	if (temp16 != 2)
  	{
-@@ -1711,8 +1811,11 @@
+@@ -1711,8 +1848,11 @@
  	}
  
  	/* sample rate */
@@ -2549,7 +2586,7 @@
  	rate = little_endianize_int32(rate);
  	if (rate != 44100)
  	{
-@@ -1721,12 +1824,18 @@
+@@ -1721,12 +1861,18 @@
  	}
  
  	/* bytes/second and block alignment are ignored */
@@ -2572,7 +2609,7 @@
  	bits = little_endianize_int16(bits);
  	if (bits != 16)
  	{
-@@ -1735,22 +1844,34 @@
+@@ -1735,22 +1881,34 @@
  	}
  
  	/* seek past any extra data */
@@ -2613,7 +2650,7 @@
  		{
  			osd_printf_error("ERROR: could not find data tag (%s)\n", fname);
  			return 0;
-@@ -1764,7 +1885,12 @@
+@@ -1764,7 +1922,12 @@
  		return 0;
  	}
  
@@ -2627,7 +2664,7 @@
  
  	return length;
  }
-@@ -1855,6 +1981,7 @@
+@@ -1855,6 +2018,7 @@
  	{
  		return std::error_condition(errno, std::generic_category());
  	}
@@ -2635,7 +2672,7 @@
  
  	path = get_file_path(path);
  
-@@ -1864,14 +1991,14 @@
+@@ -1864,14 +2028,14 @@
  
  	outtoc.numsessions = 1;
  
@@ -2656,7 +2693,7 @@
  		return chd_file::error::UNSUPPORTED_FORMAT;
  	}
  
-@@ -1880,7 +2007,6 @@
+@@ -1880,7 +2044,6 @@
  	if ((buffer[7] != 0) || (buffer[6] != 0) || (buffer[5] != 0) || (buffer[4] != 0))
  	{
  		osd_printf_error("ERROR: File size is > 4GB, this version of CHDMAN cannot handle it.");
@@ -2664,7 +2701,7 @@
  		return chd_file::error::UNSUPPORTED_FORMAT;
  	}
  
-@@ -1888,8 +2014,12 @@
+@@ -1888,8 +2051,12 @@
  
  	while (!done)
  	{
@@ -2679,7 +2716,7 @@
  
  		chunk_size = get_u32be(&buffer[4]);
  
-@@ -1898,34 +2028,57 @@
+@@ -1898,34 +2065,57 @@
  		// we want the DAOX chunk, which has the TOC information
  		if (!memcmp(buffer, "DAOX", 4))
  		{
@@ -2754,7 +2791,7 @@
  				outinfo.track[track-1].idx[0] = outinfo.track[track-1].idx[1] = 0;
  
  				switch (mode)
-@@ -1937,12 +2090,10 @@
+@@ -1937,12 +2127,10 @@
  
  					case 0x0300:    // Mode 2 Form 1
  						osd_printf_error("ERROR: Mode 2 Form 1 tracks not supported\n");
@@ -2767,7 +2804,7 @@
  						return chd_file::error::UNSUPPORTED_FORMAT;
  
  					case 0x0600:    // 2352 byte mode 2 raw
-@@ -1957,40 +2108,48 @@
+@@ -1957,40 +2145,48 @@
  
  					case 0x0f00:    // raw data with sub-channel
  						osd_printf_error("ERROR: Raw data tracks with sub-channel not supported\n");
@@ -2826,7 +2863,7 @@
  			}
  		}
  
-@@ -2000,12 +2159,17 @@
+@@ -2000,12 +2196,17 @@
  		}
  		else
  		{
@@ -2847,7 +2884,7 @@
  	return std::error_condition();
  }
  
-@@ -2042,6 +2206,20 @@
+@@ -2042,6 +2243,20 @@
  	outinfo.reset();
  
  	uint64_t size = get_file_size(tocfname);
@@ -2868,7 +2905,7 @@
  	fclose(infile);
  
  
-@@ -2052,7 +2230,15 @@
+@@ -2052,7 +2267,15 @@
  	outinfo.track[0].offset = 0;
  	outinfo.track[0].idx[0] = outinfo.track[0].idx[1] = 0;
  
@@ -2885,7 +2922,7 @@
  	{
  		outtoc.tracks[0].trktype = CD_TRACK_MODE1;
  		outtoc.tracks[0].frames = size / 2048;
-@@ -2126,6 +2312,7 @@
+@@ -2126,6 +2349,7 @@
  	{
  		return std::error_condition(errno, std::generic_category());
  	}
@@ -2893,7 +2930,7 @@
  
  	path = get_file_path(path);
  
-@@ -2149,13 +2336,13 @@
+@@ -2149,13 +2373,13 @@
  
  	const int numtracks = atoi(token);
  
@@ -2909,7 +2946,7 @@
  	{
  		osd_printf_error("GDI header specifies no tracks\n");
  		return chd_file::error::INVALID_DATA;
-@@ -2178,7 +2365,7 @@
+@@ -2178,7 +2402,7 @@
  		paramcnt++;
  		const int trknum = atoi(token) - 1;
  
@@ -2918,7 +2955,7 @@
  		{
  			osd_printf_error("Track %d is out of expected range of 1 to %d\n", trknum + 1, numtracks);
  			return chd_file::error::INVALID_DATA;
-@@ -2200,7 +2387,13 @@
+@@ -2200,7 +2424,13 @@
  		TOKENIZE
  		if (token[0])
  			paramcnt++;
@@ -2933,7 +2970,7 @@
  
  		TOKENIZE
  		if (token[0])
-@@ -2222,7 +2415,7 @@
+@@ -2222,7 +2452,7 @@
  			outtoc.tracks[trknum].trktype = CD_TRACK_MODE1;
  			outtoc.tracks[trknum].datasize = 2048;
  		}
@@ -2942,7 +2979,7 @@
  		{
  			outtoc.tracks[trknum].trktype = CD_TRACK_AUDIO;
  			outtoc.tracks[trknum].datasize = 2352;
-@@ -2252,15 +2445,19 @@
+@@ -2252,15 +2482,19 @@
  		outinfo.track[trknum].fname.assign(path).append(token);
  
  		const uint64_t sz = get_file_size(outinfo.track[trknum].fname);
@@ -2969,7 +3006,7 @@
  
  		TOKENIZE
  		// offset parameter, not used
-@@ -2298,6 +2495,19 @@
+@@ -2298,6 +2532,19 @@
  		return chd_file::error::INVALID_DATA;
  	}
  
@@ -2989,7 +3026,7 @@
  	if (EXTRA_VERBOSE)
  		for (int i = 0; i < numtracks; i++)
  		{
-@@ -2305,7 +2515,7 @@
+@@ -2305,7 +2552,7 @@
  		}
  
  	/* close the input TOC */
@@ -2998,7 +3035,7 @@
  
  	/* store the number of tracks found */
  	outtoc.numtrks = numtracks;
-@@ -2345,12 +2555,26 @@
+@@ -2345,12 +2592,26 @@
  	enum gdi_area current_area = SINGLE_DENSITY;
  	bool is_multibin = false;
  	int leadin = -1;
@@ -3025,7 +3062,7 @@
  
  	path = get_file_path(path);
  
-@@ -2371,6 +2595,13 @@
+@@ -2371,6 +2632,13 @@
  	char linebuffer[512];
  	memset(linebuffer, 0, sizeof(linebuffer));
  
@@ -3039,7 +3076,7 @@
  	while (!feof(infile))
  	{
  		/* get the next line */
-@@ -2413,6 +2644,11 @@
+@@ -2413,6 +2681,11 @@
  				/* get pregap time */
  				TOKENIZE
  				session_pregap = msf_to_frames(token);
@@ -3051,7 +3088,7 @@
  			}
  			else if (!strncmp(linebuffer+i, "LEAD-OUT", 8))
  			{
-@@ -2427,6 +2663,8 @@
+@@ -2427,6 +2700,8 @@
  				/* get lead-out time */
  				TOKENIZE
  				int leadout_offset = msf_to_frames(token);
@@ -3060,7 +3097,7 @@
  				outinfo.track[trknum].leadout = leadout_offset;
  			}
  			else if (!strncmp(linebuffer+i, "LEAD-IN", 7))
-@@ -2472,27 +2710,32 @@
+@@ -2472,27 +2747,32 @@
  			/* get the file type */
  			TOKENIZE
  
@@ -3097,7 +3134,7 @@
  				osd_printf_error("ERROR: Unhandled track type %s\n", token);
  				return chd_file::error::UNSUPPORTED_FORMAT;
  			}
-@@ -2501,7 +2744,18 @@
+@@ -2501,7 +2781,18 @@
  		{
  			/* get the track number */
  			TOKENIZE
@@ -3117,7 +3154,7 @@
  
  			/* next token on the line is the track type */
  			TOKENIZE
-@@ -2541,6 +2795,10 @@
+@@ -2541,6 +2832,10 @@
  				outinfo.track[trknum].offset = wavoffs;
  				wavoffs = wavlen = 0;
  			}
@@ -3128,7 +3165,7 @@
  
  			outinfo.track[trknum].fname.assign(lastfname); /* default filename to the last one */
  
-@@ -2559,7 +2817,6 @@
+@@ -2559,7 +2854,6 @@
  			convert_type_string_to_track_info(token, &outtoc.tracks[trknum]);
  			if (outtoc.tracks[trknum].datasize == 0)
  			{
@@ -3136,7 +3173,7 @@
  				osd_printf_error("ERROR: Unknown track type [%s].  Contact MAMEDEV.\n", token);
  				return chd_file::error::UNSUPPORTED_FORMAT;
  			}
-@@ -2586,6 +2843,52 @@
+@@ -2586,6 +2880,52 @@
  				osd_printf_error("ERROR: encountered invalid index %d\n", idx);
  				return chd_file::error::INVALID_DATA;
  			}
@@ -3189,7 +3226,7 @@
  
  			outinfo.track[trknum].idx[idx] = frames;
  
-@@ -2610,6 +2913,18 @@
+@@ -2610,6 +2950,18 @@
  			/* get index */
  			TOKENIZE
  			frames = msf_to_frames(token);
@@ -3208,7 +3245,7 @@
  
  			outtoc.tracks[trknum].pregap = frames;
  		}
-@@ -2620,11 +2935,20 @@
+@@ -2620,11 +2972,20 @@
  			/* get index */
  			TOKENIZE
  			frames = msf_to_frames(token);
@@ -3229,7 +3266,7 @@
  			outtoc.tracks[trknum].control_flags = 0;
  
  			/* keep looping over remaining tokens in FLAGS line until there's no more to read */
-@@ -2648,11 +2972,16 @@
+@@ -2648,11 +3009,16 @@
  	}
  
  	/* close the input CUE */
@@ -3247,7 +3284,7 @@
  
  	/* now go over the files again and set the lengths */
  	for (trknum = 0; trknum < outtoc.numtrks; trknum++)
-@@ -2667,18 +2996,59 @@
+@@ -2667,18 +3033,59 @@
  		}
  
  		/* this is true for cue/bin and cue/iso, and we need it for cue/wav since .WAV is little-endian */
@@ -3309,7 +3346,7 @@
  			tlen = get_file_size(outinfo.track[trknum].fname);
  			if (tlen == 0)
  			{
-@@ -2686,8 +3056,14 @@
+@@ -2686,8 +3093,14 @@
  				return std::errc::no_such_file_or_directory;
  			}
  
@@ -3326,7 +3363,7 @@
  		}
  		else if (trknum+1 < outtoc.numtrks && outinfo.track[trknum].fname.compare(outinfo.track[trknum+1].fname) == 0)
  		{
-@@ -2700,10 +3076,27 @@
+@@ -2700,10 +3113,27 @@
  				return chd_file::error::INVALID_DATA;
  			}
  
@@ -3357,7 +3394,7 @@
  			}
  		}
  		else if (outtoc.tracks[trknum].frames == 0)
-@@ -2777,6 +3170,87 @@
+@@ -2777,6 +3207,87 @@
  		}
  	}
  
@@ -3445,7 +3482,7 @@
  	if (is_gdrom)
  	{
  		/*
-@@ -2787,6 +3261,18 @@
+@@ -2787,6 +3298,18 @@
  			uint32_t this_pregap = outtoc.tracks[trknum].pregap;
  			uint32_t this_offset = this_pregap * (outtoc.tracks[trknum].datasize + outtoc.tracks[trknum].subsize);
  
@@ -3464,7 +3501,7 @@
  			outtoc.tracks[trknum-1].frames += this_pregap;
  			outtoc.tracks[trknum-1].splitframes += this_pregap;
  
-@@ -2806,9 +3292,14 @@
+@@ -2806,9 +3329,14 @@
  			if (outtoc.tracks[trknum].multicuearea == HIGH_DENSITY && outtoc.tracks[trknum-1].multicuearea == SINGLE_DENSITY)
  			{
  				outtoc.tracks[trknum].physframeofs = 45000;
@@ -3482,7 +3519,7 @@
  			}
  			else
  			{
-@@ -2965,6 +3456,67 @@
+@@ -2965,6 +3493,67 @@
  	char linebuffer[512];
  	memset(linebuffer, 0, sizeof(linebuffer));
  
@@ -3550,7 +3587,7 @@
  	while (!feof(infile))
  	{
  		/* get the next line */
-@@ -2989,6 +3541,8 @@
+@@ -2989,6 +3578,8 @@
  		*/
  		if (!strcmp(token, "NO"))
  		{
@@ -3559,7 +3596,7 @@
  			TOKENIZE
  			if (!strcmp(token, "COPY"))
  				outtoc.tracks[trknum].control_flags &= ~CD_FLAG_CONTROL_DIGITAL_COPY_PERMITTED;
-@@ -2997,100 +3551,211 @@
+@@ -2997,100 +3588,211 @@
  		}
  		else if (!strcmp(token, "COPY"))
  		{
@@ -3815,7 +3852,7 @@
  
  			/* next token on the line is the track type */
  			TOKENIZE
-@@ -3117,22 +3782,128 @@
+@@ -3117,22 +3819,128 @@
  		}
  		else if (!strcmp(token, "START"))
  		{
@@ -9014,7 +9051,7 @@
  	if (params.find(OPTION_OUTPUT_FORCE) == params.end())
  	{
  		util::core_file::ptr file;
-@@ -1498,35 +1850,169 @@
+@@ -1498,35 +1850,176 @@
  //  compress_common - standard compression loop
  //-------------------------------------------------
  
@@ -9184,11 +9221,18 @@
 +	return std::string();
 +}
 +
++// Discpress: a cue sheet's line for the first track of each session, as MAME 0.290 and Redump write it
++void output_session(toc_writer &file, const cdrom_file::toc &toc, int tracknum)
++{
++	if (toc.numsessions > 1 && (tracknum == 0 || toc.tracks[tracknum].session != toc.tracks[tracknum - 1].session))
++		file.printf("REM SESSION %02d\n", toc.tracks[tracknum].session + 1);
++}
++
 +void output_track_metadata(int mode, toc_writer &file, int tracknum, const cdrom_file::track_info &info, const std::string &filename, uint32_t frameoffs, uint64_t outputoffs)
  {
  	if (mode == MODE_GDI)
  	{
-@@ -1542,26 +2028,7 @@
+@@ -1542,26 +2035,7 @@
  			file.printf("FILE \"%s\" BINARY\n", filename);
  
  		// determine submode
@@ -9216,7 +9260,7 @@
  
  		// output TRACK entry
  		file.printf("  TRACK %02d %s\n", tracknum + 1, tempstr);
-@@ -1610,7 +2077,9 @@
+@@ -1610,7 +2084,9 @@
  		}
  
  		// output pregap
@@ -9227,7 +9271,7 @@
  			file.printf("ZERO %s %s\n", modesubmode, msf_string_from_frames(info.pregap));
  
  		if (outputoffs == 0)
-@@ -1681,8 +2150,10 @@
+@@ -1681,8 +2157,10 @@
  		chd_metadata_tag metatag;
  		uint8_t metaflags;
  		std::error_condition err = input_chd.read_metadata(CHDMETATAG_WILDCARD, index, buffer, metatag, metaflags);
@@ -9239,7 +9283,7 @@
  
  		// determine our index
  		uint32_t metaindex = ~0;
-@@ -1777,13 +2248,101 @@
+@@ -1777,13 +2255,101 @@
  }
  
  
@@ -9342,7 +9386,7 @@
  	// parse out input files
  	chd_file input_parent_chd;
  	chd_file input_chd;
-@@ -1809,28 +2368,227 @@
+@@ -1809,28 +2375,228 @@
  	if (raw_sha1 == util::sha1_t::null)
  		report_error(0, "No verification to be done; CHD has no checksum");
  
@@ -9422,6 +9466,7 @@
 +							else if (toc.tracks[t].physframeofs == 45000)
 +								toc_out.printf("REM HIGH-DENSITY AREA\n");
 +						}
++						output_session(toc_out, toc, t);
 +						output_track_metadata(MODE_CUEBIN, toc_out, t, toc.tracks[t], track_filenames[t], 0, 0);
 +					}
 +				}
@@ -9575,7 +9620,7 @@
  	if (raw_sha1 != computed_sha1)
  	{
  		util::stream_format(std::cerr, "Error: Raw SHA1 in header = %s\n", raw_sha1.as_string());
-@@ -1844,6 +2602,8 @@
+@@ -1844,6 +2610,8 @@
  				report_error(1, "Error updating SHA1: %s", err.message());
  			util::stream_format(std::cout, "SHA1 updated to correct value in input CHD\n");
  		}
@@ -9584,15 +9629,15 @@
  	}
  	else
  	{
-@@ -1868,9 +2628,45 @@
+@@ -1868,9 +2636,45 @@
  						report_error(1, "Error updating SHA1: %s", err.message());
  					util::stream_format(std::cout, "SHA1 updated to correct value in input CHD\n");
  				}
 +				else
 +					mismatch = true;
-+			}
-+		}
-+	}
+ 			}
+ 		}
+ 	}
 +	if (mismatch)
 +		report_error(1, "Verification failed");
 +	if (redump_cd)
@@ -9619,10 +9664,10 @@
 +				}
 +				crc = uint32_t(crc32_combine(crc, sum, z_off_t(length)));
 +				bytes += length;
- 			}
++			}
 +			util::stream_format(std::cout, "Redump: %u %08x %s\n", bytes, crc, track_filenames[t]);
- 		}
- 	}
++		}
++	}
 +	else if (redump_dvd)
 +	{
 +		util::stream_format(std::cout, "Redump: %u %08x check.iso\n", input_chd.logical_bytes(), trk_sums[0]);
@@ -9630,7 +9675,7 @@
  }
  
  
-@@ -1879,7 +2675,7 @@
+@@ -1879,7 +2683,7 @@
  //  image from a raw file
  //-------------------------------------------------
  
@@ -9639,7 +9684,7 @@
  {
  	// process input file
  	auto [input_file, input_file_str] = open_input_file(params);
-@@ -1894,6 +2690,8 @@
+@@ -1894,6 +2698,8 @@
  	if (unit_size_str != params.end())
  	{
  		unit_size = parse_number(unit_size_str->second->c_str());
@@ -9648,7 +9693,7 @@
  		if (output_parent.opened() && (output_parent.unit_bytes() != unit_size))
  			report_error(1, "Specified unit size %u bytes does not match output parent CHD unit size %u bytes", unit_size, output_parent.unit_bytes());
  	}
-@@ -1936,14 +2734,16 @@
+@@ -1936,14 +2742,16 @@
  	{
  		// create the new CHD
  		auto chd = std::make_unique<chd_rawfile_compressor>(*input_file, input_start, input_end);
@@ -9666,7 +9711,7 @@
  	}
  	catch (...)
  	{
-@@ -1959,7 +2759,7 @@
+@@ -1959,7 +2767,7 @@
  //  disk image from a raw file
  //-------------------------------------------------
  
@@ -9675,7 +9720,7 @@
  {
  	// process input file
  	auto [input_file, input_file_str] = open_input_file(params);
-@@ -2008,6 +2808,8 @@
+@@ -2008,6 +2816,8 @@
  		if (template_str != params.end())
  			report_error(1, "Sector size cannot be specified separately when a template is specified");
  		sector_size = parse_number(sectorsize_str->second->c_str());
@@ -9684,7 +9729,7 @@
  	}
  	if (output_parent.opened() && (output_parent.unit_bytes() != sector_size))
  		report_error(1, "Sector size %u bytes does not match output parent CHD sector size %u bytes", sector_size, output_parent.unit_bytes());
-@@ -2125,10 +2927,15 @@
+@@ -2125,10 +2935,15 @@
  		// create the new hard drive
  		std::unique_ptr<chd_file_compressor> chd;
  		if (input_file)
@@ -9701,7 +9746,7 @@
  
  		// add the standard hard disk metadata
  		std::string metadata = string_format(HARD_DISK_METADATA_FORMAT, cylinders, heads, sectors, sector_size);
-@@ -2147,7 +2954,7 @@
+@@ -2147,7 +2962,7 @@
  
  		// compress it generically
  		if (input_file)
@@ -9710,7 +9755,7 @@
  	}
  	catch (...)
  	{
-@@ -2163,7 +2970,7 @@
+@@ -2163,7 +2978,7 @@
  //  image from a raw file
  //-------------------------------------------------
  
@@ -9719,7 +9764,7 @@
  {
  	// process input file
  	cdrom_file::track_input_info track_info;
-@@ -2174,12 +2981,51 @@
+@@ -2174,12 +2989,51 @@
  		std::error_condition err = cdrom_file::parse_toc(*input_file_str->second, toc, track_info);
  		if (err)
  			report_error(1, "Error parsing input file (%s: %s)\n", *input_file_str->second, err.message());
@@ -9739,8 +9784,8 @@
 +			report_error(1, "Unable to read the cue sheet (%s): %s", *input_file_str->second, err.message());
 +		if (cue_sheet.size() > 1024 * 1024)
 +			report_error(1, "The cue sheet (%s) is too large to keep", *input_file_str->second);
-+	}
-+
+ 	}
+ 
 +	// Discpress: --trailer, unlinked DPRC0001 EOF provenance payload (invisible to emulators, reversed by extractcd --redump)
 +	std::vector<uint8_t> trailer_payload;
 +	if (auto const tr_it = params.find(OPTION_TRAILER); tr_it != params.end())
@@ -9750,9 +9795,9 @@
 +			report_error(1, "Unable to read trailer file (%s): %s", *tr_it->second, err.message());
 +		if (trailer_payload.size() < 10 || trailer_payload.size() > 1024 * 1024 || memcmp(trailer_payload.data(), "DPR1", 4) != 0)
 +			report_error(1, "Invalid DPRC trailer payload (%s)", *tr_it->second);
- 	}
++	}
 +	bool const write_sessions = params.find(OPTION_SESSIONS) != params.end();
- 
++
  	// process output CHD
  	chd_file output_parent;
  	const auto output_chd_str = parse_output_chd_parameters(params, output_parent);
@@ -9771,7 +9816,7 @@
  	// process hunk size
  	const uint32_t hunk_size = parse_hunk_size(params, output_parent, cdrom_file::FRAME_SIZE, cdrom_file::FRAMES_PER_HUNK * cdrom_file::FRAME_SIZE);
  	if (output_parent.opened() && (output_parent.unit_bytes() != cdrom_file::FRAME_SIZE))
-@@ -2203,6 +3049,9 @@
+@@ -2203,6 +3057,9 @@
  		origtotalsectors += trackinfo.frames;
  		totalsectors += trackinfo.frames + trackinfo.extraframes;
  	}
@@ -9781,7 +9826,7 @@
  
  	// print some info
  	util::stream_format(std::cout, "Output CHD:   %s\n", *output_chd_str);
-@@ -2220,14 +3069,43 @@
+@@ -2220,14 +3077,43 @@
  		// create the new CD
  		auto chd = std::make_unique<chd_cd_compressor>(toc, track_info);
  		create_output_chd(*chd, *output_chd_str, uint64_t(totalsectors) * cdrom_file::FRAME_SIZE, hunk_size, cdrom_file::FRAME_SIZE, compression, output_parent);
@@ -9827,7 +9872,7 @@
  	}
  	catch (...)
  	{
-@@ -2243,7 +3121,7 @@
+@@ -2243,7 +3129,7 @@
  //  image from a raw file
  //-------------------------------------------------
  
@@ -9836,7 +9881,7 @@
  {
  	// process input file
  	auto [input_file, input_file_str] = open_input_file(params);
-@@ -2287,7 +3165,9 @@
+@@ -2287,7 +3173,9 @@
  	{
  		// create the new DVD
  		auto chd = std::make_unique<chd_rawfile_compressor>(*input_file, input_start, input_end);
@@ -9846,7 +9891,7 @@
  
  		// add the standard DVD type tag
  		const std::error_condition err = chd->write_metadata(DVD_METADATA_TAG, 0, "");
-@@ -2295,7 +3175,7 @@
+@@ -2295,7 +3183,7 @@
  			report_error(1, "Error adding DVD metadata: %s", err.message());
  
  		// compress it generically
@@ -9855,7 +9900,7 @@
  	}
  	catch (...)
  	{
-@@ -2311,7 +3191,7 @@
+@@ -2311,7 +3199,7 @@
  //  input AVI file and metadata
  //-------------------------------------------------
  
@@ -9864,7 +9909,7 @@
  {
  	// process input file
  	avi_file::ptr input_file;
-@@ -2399,7 +3279,7 @@
+@@ -2399,7 +3287,7 @@
  			report_error(1, "Error adding AV metadata: %s\n", err.message());
  
  		// create the compressor and then run it generically
@@ -9873,7 +9918,7 @@
  
  		// write the final LD metadata
  		if (info.height == 524/2 || info.height == 624/2)
-@@ -2456,7 +3336,7 @@
+@@ -2456,7 +3344,7 @@
  //  another CHD
  //-------------------------------------------------
  
@@ -9882,7 +9927,7 @@
  {
  	// parse out input files
  	chd_file input_parent_chd;
-@@ -2504,6 +3384,7 @@
+@@ -2504,6 +3392,7 @@
  		std::unique_ptr<cdrom_file> cdrom; // want this to be unwound after chd
  		auto chd = std::make_unique<chd_chdfile_compressor>(input_chd, input_start, input_end);
  		create_output_chd(*chd, *output_chd_str, input_end - input_start, hunk_size, input_chd.unit_bytes(), compression, output_parent);
@@ -9890,7 +9935,7 @@
  
  		// clone all the metadata, upgrading where appropriate
  		std::error_condition err;
-@@ -2513,6 +3394,7 @@
+@@ -2513,6 +3402,7 @@
  		uint32_t index = 0;
  		bool redo_cd = false;
  		bool cdda_swap = false;
@@ -9898,7 +9943,7 @@
  		for (err = input_chd.read_metadata(CHDMETATAG_WILDCARD, index++, metadata, metatag, metaflags); !err; err = input_chd.read_metadata(CHDMETATAG_WILDCARD, index++, metadata, metatag, metaflags))
  		{
  			// if this is an old CD-CHD tag, note that we want to re-do it
-@@ -2527,6 +3409,11 @@
+@@ -2527,6 +3417,11 @@
  				cdda_swap = redo_cd = true;
  				continue;
  			}
@@ -9910,7 +9955,7 @@
  
  			// otherwise, clone it
  			err = chd->write_metadata(metatag, CHDMETAINDEX_APPEND, metadata, metaflags);
-@@ -2547,7 +3434,7 @@
+@@ -2547,7 +3442,7 @@
  		}
  
  		// compress it generically
@@ -9919,7 +9964,7 @@
  	}
  	catch (...)
  	{
-@@ -2563,7 +3450,7 @@
+@@ -2563,7 +3458,7 @@
  //  CHD image
  //-------------------------------------------------
  
@@ -9928,7 +9973,7 @@
  {
  	// parse out input files
  	chd_file input_parent_chd;
-@@ -2596,14 +3483,15 @@
+@@ -2596,14 +3491,15 @@
  		if (filerr)
  			report_error(1, "Unable to open file (%s): %s", *output_file_str->second, filerr.message());
  
@@ -9946,7 +9991,7 @@
  			std::error_condition err = input_chd.read_bytes(offset, &buffer[0], bytes_to_read);
  			if (err)
  				report_error(1, "Error reading CHD file (%s): %s", *params.find(OPTION_INPUT)->second, err.message());
-@@ -2639,15 +3527,230 @@
+@@ -2639,15 +3535,230 @@
  //  CHD image
  //-------------------------------------------------
  
@@ -10180,7 +10225,7 @@
  	const cdrom_file::toc &toc = cdrom->get_toc();
  
  	// verify output file doesn't exist
-@@ -2671,8 +3774,19 @@
+@@ -2671,8 +3782,19 @@
  	if (chop != std::string::npos)
  		default_name.erase(chop, default_name.size());
  
@@ -10201,7 +10246,7 @@
  	if (!is_splitbin && cdrom->is_gdrom() && mode == MODE_CUEBIN)
  	{
  		// GD-ROM cue/bin is in Redump format which should always be split by tracks
-@@ -2730,6 +3844,7 @@
+@@ -2730,6 +3852,7 @@
  		std::error_condition filerr = util::core_file::open(*output_file_str->second, OPEN_FLAG_WRITE | OPEN_FLAG_CREATE | OPEN_FLAG_NO_BOM, output_toc_file);
  		if (filerr)
  			report_error(1, "Unable to open file (%s): %s", *output_file_str->second, filerr.message());
@@ -10209,7 +10254,7 @@
  
  		uint64_t total_bytes = 0;
  		for (int tracknum = 0; tracknum < toc.numtrks; tracknum++)
-@@ -2807,10 +3922,100 @@
+@@ -2807,10 +3930,100 @@
  			track_filenames.push_back(filename_formatted);
  		}
  
@@ -10311,7 +10356,7 @@
  		}
  		else if (mode == MODE_NORMAL)
  		{
-@@ -2842,77 +4047,11 @@
+@@ -2842,77 +4055,11 @@
  			}
  
  			if (mode2)
@@ -10392,7 +10437,7 @@
  		}
  
  		// iterate over tracks and copy all data
-@@ -2920,6 +4059,18 @@
+@@ -2920,6 +4067,18 @@
  		uint64_t outputoffs = 0;
  		uint32_t discoffs = 0;
  		std::vector<uint8_t> buffer;
@@ -10411,7 +10456,7 @@
  
  		for (int tracknum = 0; tracknum < toc.numtrks; tracknum++)
  		{
-@@ -2942,17 +4093,18 @@
+@@ -2942,17 +4101,20 @@
  				output_bin_filenames.push_back(trackbin_name);
  			}
  
@@ -10430,12 +10475,14 @@
 +			// output the metadata about the track to the TOC file (Discpress: unless the kept cue sheet was written)
  			const cdrom_file::track_info &trackinfo = toc.tracks[tracknum];
 -			output_track_metadata(mode, *output_toc_file, tracknum, trackinfo, std::string(core_filename_extract_base(trackbin_name)), discoffs, outputoffs);
++			if (mode == MODE_CUEBIN && kept_cue.empty())
++				output_session(toc_out, toc, tracknum);
 +			if (kept_cue.empty())
 +				output_track_metadata(mode, toc_out, tracknum, trackinfo, std::string(core_filename_extract_base(trackbin_name)), discoffs, outputoffs);
  
  			// If this is bin/cue output and the CHD contains subdata, warn the user and don't include
  			// the subdata size in the buffer calculation.
-@@ -2964,67 +4116,106 @@
+@@ -2964,67 +4126,106 @@
  				output_frame_size = trackinfo.datasize;
  			}
  
@@ -10471,7 +10518,8 @@
  				int trk, frameofs;
 -				if (tracknum > 0 && frame < trackinfo.splitframes)
 +				if (frame < dpr_pull_prev[tracknum] && toc.tracks[tracknum - 1].datasize != trackinfo.datasize)
-+				{
+ 				{
+-					// pull data from previous track, the reverse of how splitframes is used when making the GD-ROM CHDs
 +					// a pregap of another sector size than the track before it: only an empty one is absorbed, as zeros
 +					if (bufferoffs + trackinfo.datasize > buffer.size())
 +						flush_buffer(frame);
@@ -10481,8 +10529,7 @@
 +					continue;
 +				}
 +				if (tracknum > 0 && frame < eff_split)
- 				{
--					// pull data from previous track, the reverse of how splitframes is used when making the GD-ROM CHDs
++				{
 +					// pull data from previous track (GD-ROM splitframes or DPRC0001 pregap un-absorption)
  					trk = tracknum - 1;
 -					frameofs = toc.tracks[trk].frames - trackinfo.splitframes + frame;
@@ -10499,8 +10546,10 @@
  					trk = tracknum;
 -					frameofs = frame - trackinfo.splitframes;
 +					frameofs = skip_head + (frame - eff_split);
-+				}
-+
+ 				}
+ 
+-				// read the data
+-				cdrom->read_data(cdrom->get_track_start_phys(trk) + frameofs, &buffer[bufferoffs], toc.tracks[trk].trktype, true);
 +				// Discpress: flush before reading if the next frame would not fit (prevents overflow if sector sizes differ)
 +				uint32_t const frame_bytes = toc.tracks[trk].datasize + ((toc.tracks[trk].subtype != cdrom_file::CD_SUB_NONE && mode == MODE_NORMAL) ? toc.tracks[trk].subsize : 0);
 +				if (bufferoffs > 0 && bufferoffs + frame_bytes > buffer.size())
@@ -10513,10 +10562,8 @@
 +					co_await read_ahead(input_chd, chdoffs, TEMP_BUFFER_SIZE);
 +					ahead_start = chdoffs;
 +					ahead_end = chdoffs + TEMP_BUFFER_SIZE;
- 				}
- 
--				// read the data
--				cdrom->read_data(cdrom->get_track_start_phys(trk) + frameofs, &buffer[bufferoffs], toc.tracks[trk].trktype, true);
++				}
++
 +				// read the data (Discpress: a read error is an error; 0.289 wrote whatever the buffer held and exited 0)
 +				if (!cdrom->read_data(cdrom->get_track_start_phys(trk) + frameofs, &buffer[bufferoffs], toc.tracks[trk].trktype, true))
 +					report_cd_read_error(input_chd, *params.find(OPTION_INPUT)->second, chdoffs);
@@ -10568,7 +10615,7 @@
  		output_bin_file.reset();
  		output_toc_file.reset();
  		util::stream_format(std::cout, "Extraction complete                                    \n");
-@@ -3387,7 +4578,8 @@
+@@ -3387,7 +4588,8 @@
  	{
  		// delete the output file
  		output_file.reset();
@@ -10578,7 +10625,7 @@
  		throw;
  	}
  }
-@@ -3425,14 +4617,42 @@
+@@ -3425,14 +4627,42 @@
  //  main - entry point
  //-------------------------------------------------
  
@@ -10605,10 +10652,10 @@
 +	function(params);
 +	co_return;
 +}
-+
-+} // anonymous namespace
  
 -	// print the header
++} // anonymous namespace
++
 +
 +// parses the command line and prepares the command: returns CHDMAN_PAUSED when it is ready to
 +// run (chdman_continue), otherwise the exit code
@@ -10625,7 +10672,7 @@
  
  	// handle help specially
  	if (args.size() < 2)
-@@ -3459,7 +4679,7 @@
+@@ -3459,7 +4689,7 @@
  				return print_help(args[0], desc);
  
  			// otherwise, verify the parameters
@@ -10634,7 +10681,7 @@
  			while (argnum < args.size())
  			{
  				// should be an option name
-@@ -3519,30 +4739,102 @@
+@@ -3519,30 +4749,102 @@
  					return print_help(args[0], desc, "Required parameters missing");
  			}
  

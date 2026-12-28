@@ -68,7 +68,7 @@ These rules come from the emulator survey (D1 §8, D2 §15, G §1). A Discpress 
 | Pregaps | INDEX 00 frames present in the file are **stored** and flagged `PGTYPE:V…`. `PREGAP` commands become virtual. Seven readers assume "stored", two read `V` inverted, and BizHawk rejects `V` with `PREGAP:0` | D2 §15.4 |
 | Postgap | Only when the cue has one: three readers wrongly add it to the storage offset | D2 §15.4 |
 | Subcode | `SUBTYPE:NONE` by default unless the source really carries subcode. Every Beetle core refuses a disc with any subcode track, and so does Flycast ≤ 2.7. Since 2.0.0, CD+G cue tracks (`AUDIO RW_RAW`) and opt-in CloneCD `.sub` `RW_RAW` ingest are supported as Tier X with per-emulator warnings | D2 §15.3, D1 §5.1 |
-| Sessions | Never written by default: chdman 0.289 never writes `CHSE`, and Kronos, Yabause and jgenesis refuse any disc that carries it. Since 2.0.0, `createcd --sessions` writes `CHSE` opt-in for Jaguar CD (where Virtual Jaguar requires it; milestone 7, step 2) and never for Saturn, Sega CD or PC Engine CD. Redump has multi-session discs only for Jaguar CD (38/38), Dreamcast MIL-CD (89) and PC (161) | D2 §15.3, C §3.5 |
+| Sessions | Never written by default: chdman 0.289 never writes `CHSE`, and Kronos, Yabause and jgenesis refuse any disc that carries it. Since 2.0.0, `createcd --sessions` writes `CHSE` opt-in for Jaguar CD (where Virtual Jaguar requires it; milestone 7, step 2) and never for Saturn, Sega CD or PC Engine CD. The entries are MAME 0.290's (`SESSION:n TRACK:m`, one per session, just before its first track's), older ones without `TRACK` are read too, and `extractcd` writes the `REM SESSION` lines back. Redump has multi-session discs only for Jaguar CD (38/38), Dreamcast MIL-CD (89) and PC (161) | D2 §15.3, C §3.5 |
 | Parent CHDs | Never by default. Only DuckStation, Beetle PSX, PCSX2, LRPS2 and MAME load them | D1 §8.6, D2 §15.5 |
 
 **GD-ROM (Dreamcast, NAOMI)**
@@ -431,7 +431,7 @@ These bugs are worth reporting to MAME with minimal repros; lane C and D1 files 
 - the `.gdi` regression from #15870 and the GD cue mounting regression;
 - the `dvdrom_file` 2048-byte requirement versus chdman's 4096 default;
 - `verify` exit codes;
-- the `CHSE` order fragility;
+- the `CHSE` order fragility (settled in MAME 0.290 by naming the session's first track; the engine writes and reads that form);
 - the 0-track loop and the 100-track crash;
 - MOTOROLA double-swap.
 

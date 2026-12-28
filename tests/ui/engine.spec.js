@@ -1190,6 +1190,55 @@ test('every GD-ROM extract reads back as the same disc, and a TOC is refused', (
   expect(r.err).toMatch(/track 2 asks for \d+ bytes of \[.*x\.bin\] from byte \d+, but only \d+ are there/);
 });
 
+// --sessions keeps a cue sheet's REM SESSION lines in CHSE entries, but extractcd wrote none of them back, and the
+// entries were not MAME 0.290's, which name each session's first track.
+test('--sessions writes the session tags of MAME 0.290, and extractcd the REM SESSION lines', () => {
+  const file = i => `s${i}.bin`;
+  const sheet = [1, 2, 3, 4].map(i => (i === 1 ? 'REM SESSION 01\n' : i === 3 ? 'REM SESSION 02\n' : '') +
+    `FILE "${file(i)}" BINARY\n  TRACK 0${i} AUDIO\n    INDEX 01 00:00:00\n`).join('');
+  for (let i = 1; i <= 4; i++) write(file(i), noise(60 + i, 2352 * (20 + i)));
+  const cue = write('sessions.cue', sheet), chd = tmp('sessions.chd'), plain = tmp('plain.chd');
+  expect(run(ENGINE, ['createcd', '-i', cue, '-o', chd, '-f', '--sessions']).code).toBe(0);
+  expect(run(ENGINE, ['createcd', '-i', cue, '-o', plain, '-f']).code).toBe(0);
+  const list = chd => [...run(ENGINE, ['info', '-v', '-i', chd]).out.toString().matchAll(/^ +((?:SESSION|TRACK):\d+(?: TRACK:\d+)?)/gm)].map(m => m[1]);
+  expect(list(chd)).toEqual(['SESSION:1 TRACK:1', 'TRACK:1', 'TRACK:2', 'SESSION:2 TRACK:3', 'TRACK:3', 'TRACK:4']);
+  expect(list(plain)).toEqual(['TRACK:1', 'TRACK:2', 'TRACK:3', 'TRACK:4']); // 0.289's, without the option
+  expect(sha1of(plain)).toBe(sha1of(makeChd('createcd', cue)));
+
+  // where each REM SESSION line of an extracted sheet is: before which track
+  const sessions = (chd, args, out = 'x.cue') => {
+    const dir = tmp('sessions-x');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir);
+    expect(run(ENGINE, ['extractcd', '-i', chd, '-o', path.join(dir, out), ...args]).code).toBe(0);
+    const found = {};
+    let session = '';
+    for (const line of fs.readFileSync(path.join(dir, out), 'utf8').split(/\r?\n/)) {
+      if (/^REM SESSION/.test(line)) session = line;
+      const t = /TRACK (\d+)/.exec(line);
+      if (t && session) { found[t[1]] = session; session = ''; }
+    }
+    return found;
+  };
+  const both = { '01': 'REM SESSION 01', '03': 'REM SESSION 02' };
+  for (const args of [[], ['-sb', '-ob', tmp('sessions-x/x%t.bin')], ['--redump']]) {
+    expect(sessions(chd, args), args.join(' ')).toEqual(both);
+    expect(sessions(plain, args), args.join(' ')).toEqual({});
+  }
+  // the tags of Discpress up to 2.4.1 don't name the track: their place in the list does
+  const tags = (name, from, to) => {
+    const data = fs.readFileSync(chd), at = data.lastIndexOf(from);
+    expect(at).toBeGreaterThan(0);
+    data.write(to, at, 'latin1');
+    return write(name, data);
+  };
+  const older = tags('older.chd', 'SESSION:2 TRACK:3', 'SESSION:2\0');
+  fs.copyFileSync(older, chd);
+  expect(sessions(tags('older.chd', 'SESSION:1 TRACK:1', 'SESSION:1\0'), [])).toEqual(both);
+  // damaged ones: no lines, and the tracks all the same
+  expect(sessions(tags('bad.chd', 'SESSION:1 TRACK:1', 'SESSION:1 TRACK:9'), [])).toEqual({});
+});
+
 // MAME 0.290's chdman keeps a GD-ROM's gaps another way: from a GDI only as numbers, and wrongly added up, so its own
 // reader puts track 3 past LBA 45000; from a cue sheet at the start of the track they are before. The engine reads all
 // of these as the disc in 0.289's layout: every file it gives, and so the CHD that a repair makes, is the same.

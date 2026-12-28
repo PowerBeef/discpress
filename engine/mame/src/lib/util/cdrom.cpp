@@ -127,6 +127,42 @@ uint32_t cdrom_file::logical_to_chd_lba(uint32_t loglba, uint32_t &tracknum) con
 }
 
 
+// Discpress: which tracks each session of a CD holds, from its CHSE entries: SESSION:n TRACK:m, as MAME 0.290 writes
+// them (m is the session's first track), or SESSION:n alone, just before that track's entry, as Discpress up to 2.4.1
+// did. Entries that don't make sense count as none: nothing but a cue sheet's REM SESSION lines depends on them.
+static constexpr chd_metadata_tag SESSION_METADATA_TAG = CHD_MAKE_TAG('C','H','S','E');
+static void read_sessions(chd_file &chd, cdrom_file::toc &toc)
+{
+	int first[cdrom_file::MAX_TRACKS + 1], sessions = 0, tracks = 0;
+	std::vector<uint8_t> entry;
+	chd_metadata_tag tag;
+	uint8_t flags;
+	for (uint32_t index = 0; index < 1000 && !chd.read_metadata(CHDMETATAG_WILDCARD, index, entry, tag, flags); index++)
+	{
+		if (tag == CDROM_TRACK_METADATA_TAG || tag == CDROM_TRACK_METADATA2_TAG)
+			tracks++;
+		if (tag != SESSION_METADATA_TAG)
+			continue;
+		int session = 0, track = 0;
+		int const fields = sscanf(std::string(entry.begin(), entry.end()).c_str(), "SESSION:%d TRACK:%d", &session, &track);
+		if (fields == 1)
+			track = tracks + 1;
+		if (fields < 1 || sessions >= int(toc.numtrks) || session != sessions + 1 || track > int(toc.numtrks) || (sessions ? track <= first[sessions - 1] : track != 1))
+			return;
+		first[sessions++] = track;
+	}
+	if (sessions < 2)
+		return;
+	for (int i = 0, session = 0; i < int(toc.numtrks); i++)
+	{
+		if (session + 1 < sessions && i + 1 == first[session + 1])
+			session++;
+		toc.tracks[i].session = session;
+	}
+	toc.numsessions = sessions;
+	toc.flags |= cdrom_file::CD_FLAG_MULTISESSION;
+}
+
 // Discpress: MAME 0.290's chdman no longer pads the gaps of a .gdi with zeros, as 0.264 to 0.289 do: it keeps each as
 // a number (PREGAP, of a type without a V) that no frame of the CHD stands for. It also counts each gap on top of
 // those before it, and leaves track 2's in the padding up to track 3 as well, so its own reader puts track 3 of such
@@ -327,6 +363,7 @@ cdrom_file::cdrom_file(chd_file *_chd)
 	if (err)
 		throw nullptr;
 
+	read_sessions(*chd, cdtoc); // Discpress
 	count_gdrom_gaps(cdtoc); // Discpress
 
 	LOG(("CD has %d tracks\n", cdtoc.numtrks));
@@ -1196,11 +1233,11 @@ std::error_condition cdrom_file::write_metadata(chd_file *chd, const toc &toc, b
 		else
 		{
 			// Discpress: opt-in CHSE session metadata (--sessions, e.g. Jaguar CD for Virtual Jaguar)
-			// with sequential metaindex per session (MAME PR #15931)
+			// one entry per session, which names its first track, just before that track's (as MAME 0.290 does)
 			if (write_sessions && toc.numsessions > 1 && int(toc.tracks[i].session) != last_session)
 			{
 				last_session = int(toc.tracks[i].session);
-				err = chd->write_metadata(CHD_MAKE_TAG('C','H','S','E'), session_idx++, util::string_format("SESSION:%d", last_session + 1));
+				err = chd->write_metadata(SESSION_METADATA_TAG, session_idx++, util::string_format("SESSION:%d TRACK:%d", last_session + 1, i + 1));
 				if (err)
 					return err;
 			}

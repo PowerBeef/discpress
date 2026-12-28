@@ -254,6 +254,28 @@ for (const [what, fill] of [['empty', 0], ['with data in it', 0x5a]]) {
   });
 }
 
+test('a Jaguar CD made with session tags gives its REM SESSION lines back', async ({ app }) => {
+  await app.open({ settings: { rename: false, threads: 1 } });
+  await app.add(fixture('jagcd').add);
+  const card = app.job('jaguar');
+  await app.settled(card);
+  await card.locator('.repair-bar[data-repair="sessions"] button').click();
+  await expect(card.locator('code.cmd')).toContainText('--sessions');
+  await app.run(card);
+  const [chd] = await app.downloads(card);
+  const rel = 'gen/p5-jaguar/jaguar.chd';
+  fs.mkdirSync(path.join(FIXTURES, 'gen', 'p5-jaguar'), { recursive: true });
+  fs.copyFileSync(chd.path, path.join(FIXTURES, rel));
+  await app.open({ settings: { rename: false, threads: 1 } });
+  await app.add([rel]);
+  const made = app.job('jaguar');
+  await app.settled(made);
+  await app.run(made);
+  const outs = await app.downloads(made);
+  const lines = text => text.trim().split(/\r?\n/);
+  expect(lines(fs.readFileSync(outs.find(o => /\.cue$/.test(o.name)).path, 'utf8'))).toEqual(lines(fs.readFileSync(path.join(FIXTURES, 'jaguar.cue'), 'utf8')));
+});
+
 test('CHD Health Auditor detects issues, filters cards, and repairs via copy --stripmeta and -hs 2048', async ({ app, page }) => {
   const localChdman = path.join(ROOT, 'build', 'chdman-native');
   test.skip(!nativeChdman() || !fs.existsSync(localChdman), 'needs build/chdman-native to craft test CHDs');
