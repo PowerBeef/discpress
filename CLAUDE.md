@@ -9,7 +9,7 @@ Each release ships that one file twice, byte for byte: as the GitHub Release dow
 ## Architecture & Context Map
 
 - **Directory-scoped rules.** Claude Code loads each of these when you open a file in its directory. Read the relevant one before planning an edit or running a build there. For `wasm/` and `build.sh`, use the engine rules.
-  - `app/CLAUDE.md`: single-file assembly placeholders & syntax rules, `ui.js` / `ident.js` / `quirks.js` / `worker/` runtime architecture, iOS/WebKit workarounds, warm worker pool, OPFS checkpoints, and all 21 `chdman-web-debug` flags.
+  - `app/CLAUDE.md`: single-file assembly placeholders & syntax rules, `ui.js` / `ident.js` / `quirks.js` / `worker/` runtime architecture, iOS/WebKit workarounds, warm worker pool, OPFS checkpoints, and all `chdman-web-debug` flags.
   - `engine/CLAUDE.md`: MAME 0.289 fork rules, permissive licensing, Tier R/C/X contract, C++20 coroutines & browser hooks, `engine/libm`, compiler flag bans, and Emscripten `6.0.10` reproducibility.
   - `tests/CLAUDE.md`: dev-page loop, test server routes, interactive preview vs. Playwright suite, native chdman oracles, synthetic fixtures, and CI workflows.
 - **On-demand project skills** (`.claude/skills/`):

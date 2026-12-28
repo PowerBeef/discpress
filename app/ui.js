@@ -7691,8 +7691,7 @@ function updateChips() {
     var advice = !auto ? 'Your choice overrides automatic thread selection.' :
       Tuning.cap === 1 ? 'Auto uses one thread to limit memory use.' : Tuning.result
       ? 'Measured on this device: ' + plural(Tuning.result.threads, 'thread') + ' (about ' + Tuning.result.rate.toFixed(1) + ' MB/s of test data).'
-      : isMobile ? 'Discpress measures this device before its first compression.'
-      : 'Up to 128 MiB, start immediately with ' + plural(nt, 'thread') + '. Larger batches measure this device once. You can measure now.';
+      : 'Conversions start with ' + plural(nt, 'thread') + '. The first one' + (isMobile ? '' : ' of more than 128 MiB') + ' finds the best number while it runs, and later ones use that. You can also measure now.';
     if (pressureLimit(nt) < nt) advice += ' This device has been busy for a while. CHD compression is limited to ' + plural(pressureLimit(nt), 'thread') + ' for now.';
     ti.textContent = advice;
     rr.hidden = !auto || Tuning.cap === 1;

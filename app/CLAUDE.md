@@ -137,7 +137,7 @@ Runs on the main thread; reads boot headers via ISO 9660 from raw images or from
 
 ## Debug Flags (`localStorage['chdman-web-debug']`)
 
-*(Sole reference for all 23 debug flags.)* JSON object supporting:
+*(Sole reference for all debug flags.)* JSON object supporting:
 - `"stage": 1` (async-copy inputs into storage + main-thread CRC) or `2` (fail worker reads to force page chunk streaming, iOS web-view path)
 - `"identDelay"`, `"crcDelay"`, `"crcSlow"` (ms delays)
 - `"sinkMax"`, `"memMax"`, `"shareMax"`, `"savePickerMin"` (override byte thresholds)

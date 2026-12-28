@@ -2,7 +2,7 @@ include sources.mk
 T ?= wasm
 SIMD ?= -msimd128
 # EXTRA: additional compiler flags for experiments (e.g. EXTRA=-fno-inline). Not -flto, which breaks C++
-# exceptions here, nor flags that change results, such as -ffast-math (AGENTS.md)
+# exceptions here, nor flags that change results, such as -ffast-math (engine/CLAUDE.md)
 EXTRA ?=
 ifeq ($(T),wasm)
 CC := emcc

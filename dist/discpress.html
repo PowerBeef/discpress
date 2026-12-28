@@ -5278,7 +5278,7 @@ var device = detectDevice();
 var isMobile = device.mobile, isIOS = device.ios, isTouchOS = isIOS || device.android;
 // Safari's engine, also in every browser on iPhones and iPads
 var isWebKit = isIOS || (/Safari\//.test(navigator.userAgent) && !/Chrome|Chromium|Edg\/|Firefox|OPR\//.test(navigator.userAgent));
-var APP_VERSION = '2.4.1', ENGINE_SHA = '44ce9d7388fc';
+var APP_VERSION = '2.4.1', ENGINE_SHA = '24766b7e09fb';
 var cores = device.processors || 4;
 var lowBattery = false, cpuCritical = false, restingHelpers = 0, restTimer = 0;
 // an iPhone/iPad app's web view (not Safari, not a home-screen web app): usually no downloads (docs/ios)
@@ -15321,8 +15321,7 @@ function updateChips() {
     var advice = !auto ? 'Your choice overrides automatic thread selection.' :
       Tuning.cap === 1 ? 'Auto uses one thread to limit memory use.' : Tuning.result
       ? 'Measured on this device: ' + plural(Tuning.result.threads, 'thread') + ' (about ' + Tuning.result.rate.toFixed(1) + ' MB/s of test data).'
-      : isMobile ? 'Discpress measures this device before its first compression.'
-      : 'Up to 128 MiB, start immediately with ' + plural(nt, 'thread') + '. Larger batches measure this device once. You can measure now.';
+      : 'Conversions start with ' + plural(nt, 'thread') + '. The first one' + (isMobile ? '' : ' of more than 128 MiB') + ' finds the best number while it runs, and later ones use that. You can also measure now.';
     if (pressureLimit(nt) < nt) advice += ' This device has been busy for a while. CHD compression is limited to ' + plural(pressureLimit(nt), 'thread') + ' for now.';
     ti.textContent = advice;
     rr.hidden = !auto || Tuning.cap === 1;
@@ -15345,4 +15344,4 @@ else init();
 </script>
 </body>
 </html>
-<!-- engine sources sha256 44ce9d7388fc7acd1f36059fdfaa84de6da6dd759b857751cc56d40d7ce73e97 -->
+<!-- engine sources sha256 24766b7e09fbba3dddf1b992673a2893072c062fe99ad0f09903e307e5878d10 -->
