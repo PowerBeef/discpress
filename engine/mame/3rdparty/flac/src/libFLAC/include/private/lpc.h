@@ -93,6 +93,9 @@ void FLAC__lpc_compute_autocorrelation_intrin_neon_lag_10(const FLAC__real data[
 void FLAC__lpc_compute_autocorrelation_intrin_neon_lag_14(const FLAC__real data[], uint32_t data_len, uint32_t lag, double autoc[]);
 #endif
 #endif /* FLAC__NO_ASM */
+#ifdef __wasm_simd128__ /* Discpress */
+void FLAC__lpc_compute_autocorrelation_intrin_wasm(const FLAC__real data[], uint32_t data_len, uint32_t lag, double autoc[]);
+#endif
 
 /*
  *	FLAC__lpc_compute_lp_coefficients()
@@ -154,6 +157,9 @@ int FLAC__lpc_quantize_coefficients(const FLAC__real lp_coeff[], uint32_t order,
  */
 void FLAC__lpc_compute_residual_from_qlp_coefficients(const FLAC__int32 *data, uint32_t data_len, const FLAC__int32 qlp_coeff[], uint32_t order, int lp_quantization, FLAC__int32 residual[]);
 void FLAC__lpc_compute_residual_from_qlp_coefficients_wide(const FLAC__int32 *data, uint32_t data_len, const FLAC__int32 qlp_coeff[], uint32_t order, int lp_quantization, FLAC__int32 residual[]);
+#ifdef __wasm_simd128__ /* Discpress: for data and coefficients of up to 16 bits */
+void FLAC__lpc_compute_residual_from_qlp_coefficients_16_intrin_wasm(const FLAC__int32 *data, uint32_t data_len, const FLAC__int32 qlp_coeff[], uint32_t order, int lp_quantization, FLAC__int32 residual[]);
+#endif
 FLAC__bool FLAC__lpc_compute_residual_from_qlp_coefficients_limit_residual(const FLAC__int32 *data, uint32_t data_len, const FLAC__int32 qlp_coeff[], uint32_t order, int lp_quantization, FLAC__int32 residual[]);
 FLAC__bool FLAC__lpc_compute_residual_from_qlp_coefficients_limit_residual_33bit(const FLAC__int64 *data, uint32_t data_len, const FLAC__int32 qlp_coeff[], uint32_t order, int lp_quantization, FLAC__int32 residual[]);
 #ifndef FLAC__NO_ASM

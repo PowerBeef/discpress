@@ -10,6 +10,8 @@ mkdir -p tests/.cache
 out=$(mktemp -d tests/.cache/loops.XXXXXXXX)
 trap 'rm -rf "$out"' EXIT
 FLAGS="-O2 -DNDEBUG -DLSB_FIRST"
+# (wasm/Makefile's FLACDEF, as far as these files need it)
+FLAC_FLAGS="-ffp-contract=off -DHAVE_CONFIG_H -DFLAC__NO_ASM -DENABLE_64_BIT_WORDS=1 -DHAVE_LROUND=1 -DHAVE_INTTYPES_H -DHAVE_STDBOOL_H -DHAVE_STDINT_H"
 echo '{"type":"commonjs"}' > "$out/package.json" # tests/package.json makes .js files modules, em++ writes scripts
 
 # build <name> <tree> <C++ compiler> <C compiler> [flags]
@@ -17,11 +19,18 @@ build() {
   local name=$1 m=$2/mame cxx=$3 cc=$4 obj="$out/o-$1" src
   shift 4
   mkdir -p "$obj"
-  local inc="-I$m/src/osd -I$m/src/lib/util -I$m/3rdparty -I$m/3rdparty/zlib"
+  local flac="$m/3rdparty/flac"
+  local inc="-I$m/src/osd -I$m/src/lib/util -I$m/3rdparty -I$m/3rdparty/zlib -I$flac/include -I$flac/src/libFLAC/include -Iengine/libm"
   for src in adler32 crc32 deflate trees zutil; do
     # shellcheck disable=SC2086
     "$cc" $FLAGS "$@" $inc -std=gnu11 -c "$m/3rdparty/zlib/$src.c" -o "$obj/z_$src.o" &
   done
+  for src in bitmath format lpc; do
+    # shellcheck disable=SC2086
+    "$cc" $FLAGS $FLAC_FLAGS "$@" $inc -std=gnu11 -c "$flac/src/libFLAC/$src.c" -o "$obj/flac_$src.o" &
+  done
+  # shellcheck disable=SC2086
+  "$cc" $FLAGS -ffp-contract=off "$@" $inc -std=gnu11 -c engine/libm/flac_libm.c -o "$obj/libm.o" &
   for src in hashing strformat; do
     # shellcheck disable=SC2086
     "$cxx" $FLAGS "$@" $inc -std=c++20 -c "$m/src/lib/util/$src.cpp" -o "$obj/$src.o" &

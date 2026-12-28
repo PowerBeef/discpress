@@ -212,7 +212,7 @@ A failure names the seed and the disc's number; the same seed makes the same dis
 
 ## Rewritten loops
 
-`tests/loops/check.sh` runs the inner loops the engine has in a faster form (SHA-1, zlib's match search) beside MAME 0.289's on the same inputs, and fails if one result differs. It compiles the engine's for the machine it runs on and, if `em++` is on the PATH, for WebAssembly with and without SIMD, because some of the fast forms only exist there and the native test suites never run them. `tests/loops/check.sh 10` takes ten times the inputs. The Rebuild workflow runs it.
+`tests/loops/check.sh` runs the inner loops the engine has in a faster form (SHA-1, zlib's match search, libFLAC's predictor) beside MAME 0.289's on the same inputs, and fails if one result differs. It compiles the engine's for the machine it runs on and, if `em++` is on the PATH, for WebAssembly with and without SIMD, because some of the fast forms only exist there and the native test suites never run them. `tests/loops/check.sh 10` takes ten times the inputs. The Rebuild workflow runs it.
 
 ## Benchmarks (`bench/bench.js`)
 

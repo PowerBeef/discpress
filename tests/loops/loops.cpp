@@ -4,6 +4,11 @@
 
 #include <zlib.h>
 
+extern "C" {
+#include "FLAC/ordinals.h"
+#include "private/lpc.h"
+}
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -233,6 +238,80 @@ void deflate_streams(unsigned count)
 	report("deflate, as streams", count, d);
 }
 
+// a signal of up to 16 bits (17 for the difference of two channels): waves, noise, both, silence, extremes
+void signal(std::vector<FLAC__int32> &samples, size_t size, unsigned bits, std::mt19937 &rng)
+{
+	samples.resize(size);
+	int const most = (1 << (bits - 1)) - 1;
+	unsigned const kind = rng() % 6;
+	int const step1 = 1 + rng() % 300, step2 = 1 + rng() % 3000, noise = 1 + (most >> (rng() % 15));
+	int a = rng() % 4096, b = rng() % 4096;
+	// (triangle waves: sin() isn't the same everywhere)
+	auto const wave = [](int at) { at &= 4095; return at < 2048 ? at - 1024 : 3071 - at; };
+	for (size_t i = 0; i < size; i++)
+	{
+		a += step1;
+		b += step2;
+		int64_t v = 0;
+		if (kind == 0 || kind == 2)
+			v = (int64_t(wave(a)) * most / 1100 * 3 + int64_t(wave(b)) * most / 1100) / 4;
+		if (kind == 1 || kind == 2)
+			v += int(rng() % (2 * unsigned(noise))) - noise;
+		else if (kind == 3)
+			v = (i / 200 % 3) ? 0 : 1;
+		else if (kind == 4)
+			v = (rng() & 1024) ? most : -most - 1;
+		else if (kind == 5)
+			v = int32_t(uint32_t(rng())) >> (32 - bits);
+		samples[i] = FLAC__int32(std::clamp<int64_t>(v, -int64_t(most) - 1, most));
+	}
+}
+
+// libFLAC's predictor: the sums its coefficients come from, to the last bit, and what remains of the signal after it
+void flac(unsigned count)
+{
+	std::mt19937 rng(4);
+	digest sums, residuals;
+	std::vector<FLAC__int32> samples, residual;
+	std::vector<FLAC__real> windowed;
+	for (unsigned i = 0; i < count; i++)
+	{
+		static unsigned const sizes[] = { 588, 1176, 2352, 2352, 2352, 4096, 1024, 2048 };
+		size_t const size = (rng() % 2) ? sizes[rng() % std::size(sizes)] : 33 + rng() % 5000;
+		unsigned const bits = (rng() % 4) ? 16 : 17;
+		signal(samples, size, bits, rng);
+		windowed.resize(size);
+		for (size_t k = 0; k < size; k++)
+			windowed[k] = FLAC__real(samples[k]) * (FLAC__real(std::min(k, size - 1 - k)) / FLAC__real(size));
+		uint32_t const lag = (rng() % 2) ? 13 : 1 + rng() % 17;
+		double autoc[FLAC__MAX_LPC_ORDER + 1] = { 0 };
+#ifdef __wasm_simd128__
+		FLAC__lpc_compute_autocorrelation_intrin_wasm(windowed.data(), uint32_t(size), lag, autoc);
+#else
+		FLAC__lpc_compute_autocorrelation(windowed.data(), uint32_t(size), lag, autoc);
+#endif
+		sums.add(autoc, lag * sizeof(double));
+
+		// (coefficients whose sums fit 32 bits, as the encoder makes sure of)
+		unsigned const highest = (rng() % 8) ? 12 : 32;
+		uint32_t const order = 1 + rng() % highest, precision = 32 - bits - (order > 1 ? 32 - __builtin_clz(order) : 0);
+		FLAC__int32 coefficients[FLAC__MAX_LPC_ORDER] = { 0 };
+		for (uint32_t k = 0; k < order; k++)
+			coefficients[k] = (rng() % 8) ? int32_t(uint32_t(rng())) >> (32 - precision) : -(1 << (precision - 1));
+		int const shift = rng() % 16;
+		residual.assign(size - order, 0);
+#ifdef __wasm_simd128__
+		auto const function = bits <= 16 ? FLAC__lpc_compute_residual_from_qlp_coefficients_16_intrin_wasm : FLAC__lpc_compute_residual_from_qlp_coefficients;
+#else
+		auto const function = FLAC__lpc_compute_residual_from_qlp_coefficients;
+#endif
+		function(samples.data() + order, uint32_t(size - order), coefficients, order, shift, residual.data());
+		residuals.add(residual.data(), residual.size() * sizeof(FLAC__int32));
+	}
+	report("FLAC predictor sums", count, sums);
+	report("FLAC residuals", count, residuals);
+}
+
 } // anonymous namespace
 
 int main(int argc, char **argv)
@@ -241,5 +320,6 @@ int main(int argc, char **argv)
 	sha1(8 * scale);
 	deflate_hunks(3000 * scale);
 	deflate_streams(1500 * scale);
+	flac(20000 * scale);
 	return std::fflush(stdout) != 0;
 }

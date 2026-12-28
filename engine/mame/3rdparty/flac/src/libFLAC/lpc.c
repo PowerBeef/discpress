@@ -36,6 +36,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "FLAC/assert.h"
 #include "FLAC/format.h"
@@ -176,6 +177,57 @@ void FLAC__lpc_compute_autocorrelation(const FLAC__real data[], uint32_t data_le
 	}
 
 }
+
+#ifdef __wasm_simd128__
+/* Discpress: the longest blocks the two functions below take on themselves; CHD's codecs write blocks of at most
+ * 2,352 samples. (Their buffers are static because every WebAssembly instance has a single thread.) */
+#define WASM_MAX_BLOCK 4096
+
+/* Discpress: two lags to a vector, over the signal reversed and made double once. Each lag's products are added in
+ * the order FLAC__lpc_compute_autocorrelation() adds them, so that the sums are the same to the last bit. */
+void FLAC__lpc_compute_autocorrelation_intrin_wasm(const FLAC__real data[], uint32_t data_len, uint32_t lag, double autoc[])
+{
+	static double reversed[WASM_MAX_BLOCK + 14]; /* data[i] is reversed[data_len-1-i]; then zeros, for data[-14] to data[-1] */
+	double sums[14];
+	v128_t s0, s1, s2, s3, s4, s5, s6;
+	uint32_t i;
+
+	if(data_len < FLAC__MAX_LPC_ORDER || data_len > WASM_MAX_BLOCK || lag > 14) {
+		FLAC__lpc_compute_autocorrelation(data, data_len, lag, autoc);
+		return;
+	}
+	for(i = 0; i + 4 <= data_len; i += 4) {
+		v128_t x = wasm_v128_load(&data[data_len - 4 - i]);
+		x = wasm_i32x4_shuffle(x, x, 3, 2, 1, 0);
+		wasm_v128_store(&reversed[i], wasm_f64x2_promote_low_f32x4(x));
+		wasm_v128_store(&reversed[i + 2], wasm_f64x2_promote_low_f32x4(wasm_i64x2_shuffle(x, x, 1, 0)));
+	}
+	for(; i < data_len; i++)
+		reversed[i] = data[data_len - 1 - i];
+	memset(&reversed[data_len], 0, 14 * sizeof(double));
+
+	s0 = s1 = s2 = s3 = s4 = s5 = s6 = wasm_f64x2_splat(0.0);
+	for(i = data_len; i-- > 0; ) {
+		const double *p = &reversed[i];
+		v128_t const d = wasm_v128_load64_splat(p);
+		s0 = wasm_f64x2_add(s0, wasm_f64x2_mul(d, wasm_v128_load(p)));
+		s1 = wasm_f64x2_add(s1, wasm_f64x2_mul(d, wasm_v128_load(p + 2)));
+		s2 = wasm_f64x2_add(s2, wasm_f64x2_mul(d, wasm_v128_load(p + 4)));
+		s3 = wasm_f64x2_add(s3, wasm_f64x2_mul(d, wasm_v128_load(p + 6)));
+		s4 = wasm_f64x2_add(s4, wasm_f64x2_mul(d, wasm_v128_load(p + 8)));
+		s5 = wasm_f64x2_add(s5, wasm_f64x2_mul(d, wasm_v128_load(p + 10)));
+		s6 = wasm_f64x2_add(s6, wasm_f64x2_mul(d, wasm_v128_load(p + 12)));
+	}
+	wasm_v128_store(&sums[0], s0);
+	wasm_v128_store(&sums[2], s1);
+	wasm_v128_store(&sums[4], s2);
+	wasm_v128_store(&sums[6], s3);
+	wasm_v128_store(&sums[8], s4);
+	wasm_v128_store(&sums[10], s5);
+	wasm_v128_store(&sums[12], s6);
+	memcpy(autoc, sums, lag * sizeof(double));
+}
+#endif
 
 void FLAC__lpc_compute_lp_coefficients(const double autoc[], uint32_t *max_order, FLAC__real lp_coeff[][FLAC__MAX_LPC_ORDER], double error[])
 {
@@ -320,6 +372,58 @@ int FLAC__lpc_quantize_coefficients(const FLAC__real lp_coeff[], uint32_t order,
 #if defined(_MSC_VER)
 // silence MSVC warnings about __restrict modifier
 #pragma warning ( disable : 4028 )
+#endif
+
+#ifdef __wasm_simd128__
+/* Discpress: for a signal and coefficients of up to 16 bits. Every sample is paired with the one before it, so that
+ * one multiplication of pairs adds two coefficients' products for four samples. */
+#define WASM_RESIDUAL(PAIRS) \
+	for(; i + 4 <= (int)data_len; i += 4) { \
+		v128_t sum = wasm_i32x4_dot_i16x8(taps[0], wasm_v128_load(&pair[i - 1])); \
+		for(k = 1; k < PAIRS; k++) \
+			sum = wasm_i32x4_add(sum, wasm_i32x4_dot_i16x8(taps[k], wasm_v128_load(&pair[i - 1 - 2 * k]))); \
+		wasm_v128_store(&residual[i], wasm_i32x4_sub(wasm_v128_load(&data[i]), wasm_i32x4_shr(sum, (uint32_t)lp_quantization))); \
+	}
+
+void FLAC__lpc_compute_residual_from_qlp_coefficients_16_intrin_wasm(const FLAC__int32 * flac_restrict data, uint32_t data_len, const FLAC__int32 * flac_restrict qlp_coeff, uint32_t order, int lp_quantization, FLAC__int32 * flac_restrict residual)
+{
+	static FLAC__int32 pairs[12 + WASM_MAX_BLOCK];
+	FLAC__int32 * const pair = pairs + 12; /* pair[i] is data[i] in the low half and data[i-1] in the high half */
+	int const first = -(int)order; /* the first sample there is */
+	v128_t taps[6];
+	int i, k;
+
+	if(order > 12 || data_len > WASM_MAX_BLOCK || lp_quantization < 0 || lp_quantization > 31) {
+		FLAC__lpc_compute_residual_from_qlp_coefficients(data, data_len, qlp_coeff, order, lp_quantization, residual);
+		return;
+	}
+	/* (an odd order's last pair has a coefficient of 0 for the sample before the first) */
+	pair[first] = (FLAC__int32)(FLAC__uint16)data[first];
+	for(i = first + 1; i + 4 <= (int)data_len; i += 4)
+		wasm_v128_store(&pair[i], wasm_i16x8_shuffle(wasm_v128_load(&data[i]), wasm_v128_load(&data[i - 1]), 0, 8, 2, 10, 4, 12, 6, 14));
+	for(; i < (int)data_len; i++)
+		pair[i] = (FLAC__int32)((FLAC__uint16)data[i] | ((FLAC__uint32)data[i - 1] << 16));
+	for(k = 0; 2 * k < (int)order; k++) {
+		FLAC__uint32 const second = 2 * k + 1 < (int)order ? (FLAC__uint32)qlp_coeff[2 * k + 1] : 0;
+		taps[k] = wasm_i32x4_splat((FLAC__int32)((FLAC__uint16)qlp_coeff[2 * k] | (second << 16)));
+	}
+
+	i = 0;
+	switch((order + 1) / 2) { /* (each its own loop, which the compiler unrolls) */
+		case 1: WASM_RESIDUAL(1) break;
+		case 2: WASM_RESIDUAL(2) break;
+		case 3: WASM_RESIDUAL(3) break;
+		case 4: WASM_RESIDUAL(4) break;
+		case 5: WASM_RESIDUAL(5) break;
+		case 6: WASM_RESIDUAL(6) break;
+	}
+	for(; i < (int)data_len; i++) {
+		FLAC__int32 sum = 0;
+		for(k = (int)order - 1; k >= 0; k--)
+			sum += qlp_coeff[k] * data[i - k - 1];
+		residual[i] = data[i] - (sum >> lp_quantization);
+	}
+}
 #endif
 
 void FLAC__lpc_compute_residual_from_qlp_coefficients(const FLAC__int32 * flac_restrict data, uint32_t data_len, const FLAC__int32 * flac_restrict qlp_coeff, uint32_t order, int lp_quantization, FLAC__int32 * flac_restrict residual)
