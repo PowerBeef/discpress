@@ -1692,6 +1692,9 @@ function refWord(kind, line) {
   if (kind === 'cue' ? k === 'FILE' : kind === 'toc' && /^(FILE|DATAFILE|AUDIOFILE)$/.test(k)) return w[1];
   return null;
 }
+// The name a file goes by in the engine: without double quotes, which a descriptor has no way to write (chdman, and
+// chdWords as it does, reads "Game "Gold".bin" as Game Gold.bin)
+function engineName(n) { return n.replace(/"/g, ''); }
 function refKey(r) { return r.replace(/\\/g, '/').toLowerCase(); }
 // the files a descriptor names, each once (Game.bin and game.bin are one file, as on Windows); all:
 // every reference as written
@@ -1715,7 +1718,7 @@ function parseRefs(kind, text, all) {
 // map: a reference (lower case, / for \\) -> the file's name; only references that differ are rewritten
 function rewriteRefs(kind, text, map) {
   var lines = text.replace(/^﻿/, '').split(/\r?\n/);
-  var to_ = function (r) { var n = map[refKey(r)]; return n && n !== r ? n : null; };
+  var to_ = function (r) { var n = engineName(map[refKey(r)] || ''); return n && n !== r ? n : null; };
   return lines.map(function (ln, idx) {
     if (kind === 'cue' || kind === 'toc') {
       var w = refWord(kind, ln), to = w && to_(w.text);
@@ -1760,7 +1763,7 @@ function ccdToCue(text, img) {
   if (+disc.SESSIONS > 1) return fail('This CloneCD image has ' + (+disc.SESSIONS) + ' sessions; only single-session images can be converted.');
   if (+disc.DATATRACKSSCRAMBLED) return fail('This CloneCD image has scrambled data tracks.');
   var msf = function (f) { var p = function (n) { return (n < 10 ? '0' : '') + n; }; return p(Math.floor(f / 4500)) + ':' + p(Math.floor(f / 75) % 60) + ':' + p(f % 75); };
-  var types = ['AUDIO', 'MODE1/2352', 'MODE2/2352'], lines = ['FILE "' + img + '" BINARY'], n = 0, last = -1;
+  var types = ['AUDIO', 'MODE1/2352', 'MODE2/2352'], lines = ['FILE "' + engineName(img) + '" BINARY'], n = 0, last = -1;
   for (var t = 1; t <= 99; t++) {
     var tr = sec['TRACK ' + t];
     if (!tr) continue;
@@ -1817,6 +1820,9 @@ function fixDescriptor(kind, text) {
         // split it into words, so its copy gets the name in double quotes
         var uq = /^(\s+)([^"]+?)(\s+)(BINARY|MOTOROLA|WAVE|MP3|AIFF|FLAC|OGG|OPUS|WV|APE)(\s*)$/i.exec(rest);
         if (uq && /[\s']/.test(uq[2]) && !/^'[^']*'$/.test(uq[2])) rest = uq[1] + '"' + uq[2] + '"' + uq[3] + uq[4] + uq[5];
+        // quotes inside the quotes (FILE "Game "Gold Edition".bin" BINARY) split the name too
+        var iq = /^(\s+")(.*)("\s+\S+\s*)$/.exec(rest);
+        if (iq) rest = iq[1] + engineName(iq[2]) + iq[3];
         rest = rest.replace(/^(\s+(?:"[^"]*"|'[^']*'|\S+)\s+)(\S+)/, function (a, pre, type) { return pre + type.toUpperCase(); });
       }
       else if (k === 'TRACK') {
@@ -1907,7 +1913,7 @@ async function sniffPbp(file) {
     } catch (e2) { /* no title then */ }
     discs.forEach(function (dd) {
       dd.cue = function (bin) {
-        var out = 'FILE "' + bin + '" BINARY\n';
+        var out = 'FILE "' + engineName(bin) + '" BINARY\n';
         dd.list.forEach(function (t) {
           out += '  TRACK ' + ('0' + t.no).slice(-2) + (t.audio ? ' AUDIO' : ' MODE2/2352') + '\n';
           if (t.no > 1 && t.pregap < t.start) out += '    INDEX 00 ' + cueMsf(t.pregap - dd.base) + '\n';
@@ -2418,8 +2424,9 @@ function descriptorDirs(entries) {
   return dirs;
 }
 // a file name to compare with another: in lower case, and composed (NFC): macOS gives decomposed names
-// (an é as e and an accent), which a cue sheet written elsewhere doesn't
-function nameKey(s) { s = String(s || ''); return (s.normalize ? s.normalize('NFC') : s).toLowerCase(); }
+// (an é as e and an accent), which a cue sheet written elsewhere doesn't; and without the double quotes that a
+// descriptor can't write (engineName)
+function nameKey(s) { s = engineName(String(s || '')); return (s.normalize ? s.normalize('NFC') : s).toLowerCase(); }
 function refMatches(e, ref) {
   var n = nameKey(base(e.path)), want = nameKey(base(ref));
   return n === want || n === want + '.ecm';
@@ -3265,7 +3272,7 @@ async function cdiJob(e) {
       lines.push('REM SESSION ' + (tr.session < 10 ? '0' : '') + tr.session);
       lastSess = tr.session;
     }
-    var tn = ('0' + (idx + 1)).slice(-2), vname = t + ' (Track ' + tn + ').bin';
+    var tn = ('0' + (idx + 1)).slice(-2), vname = engineName(t) + ' (Track ' + tn + ').bin';
     lines.push('FILE "' + vname + '" BINARY');
     lines.push('  TRACK ' + tn + ' ' + tr.mode);
     if (idx > 0 && tr.pregap > 0) lines.push('    PREGAP ' + cueMsf(tr.pregap));
@@ -3384,7 +3391,7 @@ function finalizeDescriptorJob(job) {
 function rewriteAudioDescriptor(kind, text, job) {
   var audioNames = Object.create(null);
   job.files.forEach(function (f) {
-    if (f.audio) audioNames[f.name.toLowerCase()] = f;
+    if (f.audio) audioNames[engineName(f.name).toLowerCase()] = f;
   });
   if (!Object.keys(audioNames).length) return text;
   return text.split(/\r?\n/).map(function (ln) {
@@ -3400,7 +3407,7 @@ function rewriteAudioDescriptor(kind, text, job) {
       var nm = /\.wav$/i.test(af.name) ? (af.name + '.pcm') : af.name;
       var rest = ln.slice(w.end);
       if (!/^\s+SWAP\b/i.test(rest)) rest = ' SWAP' + rest;
-      return ln.slice(0, w.start) + '"' + nm + '"' + rest;
+      return ln.slice(0, w.start) + '"' + engineName(nm) + '"' + rest;
     }
     return ln;
   }).join('\n');
@@ -3665,13 +3672,15 @@ function buildJob(job) {
       inputs.push({ name: inName, blob: job.files[0].file, ciso: true });
     } else if (job.autoCue && disc === 'cd') {
       inName = stem(job.files[0].name) + '.cue';
-      var cue = 'FILE "' + job.files[0].name + '" BINARY\n  TRACK 01 ' + job.autoCue + '\n    INDEX 01 00:00:00\n';
+      var cue = 'FILE "' + engineName(job.files[0].name) + '" BINARY\n  TRACK 01 ' + job.autoCue + '\n    INDEX 01 00:00:00\n';
       inputs.push({ name: inName, blob: new Blob([cue], { type: 'text/plain' }) });
       inputs.push({ name: job.files[0].name, blob: job.files[0].file, ecm: job.files[0].ecm });
     } else {
       inName = job.files[0].name;
       inputs.push({ name: inName, blob: job.files[0].file });
     }
+    inName = engineName(inName);
+    inputs.forEach(function (x) { x.name = engineName(x.name); });
     args = [cmd, '-i', '/in/' + inName, '-o', '/out/' + ob + '.chd'];
     display = [cmd, '-i', inName, '-o', ob + '.chd'];
     var preset = presetFor(disc), c = preset[2];

@@ -423,7 +423,7 @@ function cuePieces(job) {
   job.files.forEach(function (f, idx) {
     var rname = '__raw_' + idx;
     var sz = (f.ecm || f.audio || f.stride) && f.imageSize ? f.imageSize : f.file.size;
-    fileByName[f.name.toLowerCase()] = { ref: rname, size: sz, f: f };
+    fileByName[engineName(f.name).toLowerCase()] = { ref: rname, size: sz, f: f };
     if (f.stride) {
       var sref = strideSources.get(f.file);
       if (!sref) {

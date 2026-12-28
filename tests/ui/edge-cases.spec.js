@@ -709,6 +709,32 @@ test('a cue sheet may name its file in single quotes, as chdman reads it', async
   }
 });
 
+// macOS and Linux allow double quotes in file names. chdman has no way to read them in a cue sheet, so the sheets that
+// the page writes, and its corrected copies, name such a file without them. (Windows has no such names.)
+for (const [what, files, ref] of [
+  ['a lone .bin', { 'Game "Gold Edition" (USA).bin': 'twine.bin' }, 'twine.cue'],
+  ['a CloneCD image', { 'Game "Gold Edition" (USA).ccd': 'mgs ccd.ccd', 'Game "Gold Edition" (USA).img': 'mgs ccd.img' }, 'mgs ccd-ref.cue'],
+  ['a PBP file', { 'Game "Gold Edition" (USA).pbp': 'mgs.pbp' }, 'mgs ccd-ref.cue'],
+  ['a cue sheet', { 'Game "Gold Edition" (USA).cue': 'twine.cue', 'Game "Gold Edition" (USA).bin': 'twine.bin' }, 'twine.cue'],
+]) {
+  test(`a file name with double quotes in it: ${what}`, async ({ app }) => {
+    test.skip(process.platform === 'win32', 'not a file name on Windows');
+    const added = Object.entries(files).map(([name, from]) => {
+      let data = fs.readFileSync(path.join(FIXTURES, from));
+      if (from.endsWith('.cue')) data = data.toString().replace(from.replace('.cue', '.bin'), name.replace('.cue', '.bin'));
+      return edgeWrite(`quotes ${what}/${name}`, data);
+    });
+    await app.open({ settings: { target: 'universal', rename: false } });
+    await app.add(added);
+    await expect(app.jobs()).toHaveCount(1);
+    const card = app.jobs().first();
+    await app.settled(card);
+    await app.run(card);
+    const [out] = await app.downloads(card);
+    if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createcd', ref)));
+  });
+}
+
 test('a cancelled conversion leaves nothing in private storage', async ({ app, page, browserName }) => {
   test.skip(browserName === 'webkit', 'Playwright\'s WebKit has no navigator.storage');
 
