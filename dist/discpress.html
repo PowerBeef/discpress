@@ -12104,6 +12104,30 @@ function outputRow(job, out) {
   return el('div', { class: 'out' }, el('div', { class: 'nm' }, out.name, el('small', null, fmtBytes(out.size) + note)), btns);
 }
 
+// A card redraws when its game is identified, or its job goes on. Then a button pressed at that moment is gone, or
+// has moved, when the mouse is let go, and the browser drops the click. So give it to the button that took its place:
+// the same one, in the same card. (A touch needs no help, as its click goes to what is there at the end.)
+function keepClicks() {
+  var press = null;
+  function alike(b) {
+    var text = b.textContent + (b.getAttribute('aria-label') || '');
+    return $$('button', press.card).filter(function (x) { return x.textContent + (x.getAttribute('aria-label') || '') === text; });
+  }
+  document.addEventListener('pointerdown', function (e) {
+    press = null;
+    var b = e.pointerType === 'mouse' && e.button === 0 && e.target.closest && e.target.closest('button'), card = b && b.closest('#jobs article.job, #dock');
+    if (!card || b.disabled) return;
+    press = { button: b, card: card, x: e.clientX, y: e.clientY };
+    var same = alike(b);
+    press.count = same.length; press.at = same.indexOf(b);
+  }, true);
+  document.addEventListener('pointerup', function (e) {
+    if (!press || (press.button.isConnected && press.button.contains(e.target))) return;
+    var same = alike(press.button), b = same[press.at];
+    if (same.length === press.count && b && !b.disabled && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 10) b.click();
+    press = null;
+  }, true);
+}
 function renderFoot(job) {
   var f = job.ui.foot;
   f.replaceChildren();
@@ -15074,6 +15098,7 @@ function init() {
   $('#setTheme').addEventListener('change', function (e) { settings.theme = e.target.value; saveSettings(); applyTheme(); });
   $('#settingsBtn').addEventListener('click', function () { refreshStorageInfo(); if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', ''); });
   $('#settingsClose').addEventListener('click', function () { if (dlg.close) dlg.close(); else dlg.removeAttribute('open'); });
+  keepClicks();
   // Light-dismiss for #settings: native closedBy='any' when supported, else pointerdown+pointerup bounds check
   if ('closedBy' in HTMLDialogElement.prototype) {
     dlg.closedBy = 'any';

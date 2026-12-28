@@ -379,6 +379,29 @@ test('a running job can be cancelled and run again', async ({ app, page }) => {
   await expect(page.locator('#dock')).toBeVisible();
 });
 
+// The card redraws when its game is identified. A button pressed just before was gone when the mouse was let go, and the
+// click with it.
+test('a click isn\u2019t lost when the card redraws under it', async ({ app, page }) => {
+  await app.open({ debug: { identDelay: 1500 } });
+  const press = async name => {
+    await app.add(fixture(name).add);
+    const card = app.jobs().last(), box = await card.locator('.job-foot button.primary').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(card.locator('h3.ident-name')).toBeVisible({ timeout: 30_000 });
+    return card;
+  };
+  const first = await press('ps2-dvd');
+  await page.mouse.up();
+  await app.waitState(first, 'done', 60_000);
+  // let go elsewhere, as one does to not click after all
+  const second = await press('ps1-single');
+  await page.mouse.move(5, 5);
+  await page.mouse.up();
+  await app.settled(second);
+  expect(await second.getAttribute('data-state')).toBe('ready');
+});
+
 // A job the page hears nothing from may be stuck, and the card says so until it goes on. Time the page is hidden
 // doesn't count, as its workers may be paused then (iOS pauses them all).
 for (const hidden of [false, true]) {
