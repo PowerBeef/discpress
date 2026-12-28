@@ -22,6 +22,31 @@ test('a dump whose checksum matches the database is named after that exact relea
   expect(out.name).toBe(`${fx.name}.chd`);
 });
 
+// The built-in database lists one track of each disc, so the music of a game may be damaged or missing where that
+// track matches: the card says which track was compared.
+for (const [what, music] of [['intact', b => b], ['silent', b => Buffer.alloc(b.length)], ['cut in half', b => b.subarray(0, b.length / 4704 * 2352)]]) {
+  test(`a match of the data track doesn't vouch for the music: ${what}`, async ({ app, page }) => {
+    const data = fs.readFileSync(path.join(FIXTURES, 'mgs disc1 (Track 1).bin'));
+    await page.route('**/discpress.html?testdb=1', async route => {
+      const response = await route.fetch();
+      const crc = zlib.crc32(data).toString(16).toUpperCase().padStart(8, '0');
+      const rows = { ps1: [`Game with Music\t\t${data.length}\t${crc}\t1\tbin`] };
+      await route.fulfill({ response, body: (await response.text()).replace(/(id="testdb">)[^<]*/, '$1' + JSON.stringify(rows)) });
+    });
+    const sub = `gen/ident-music-${what.replace(/ /g, '-')}`, dir = path.join(FIXTURES, sub);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'game (Track 1).bin'), data);
+    fs.writeFileSync(path.join(dir, 'game (Track 2).bin'), music(fs.readFileSync(path.join(FIXTURES, 'mgs disc1 (Track 2).bin'))));
+    fs.writeFileSync(path.join(dir, 'game.cue'), fs.readFileSync(path.join(FIXTURES, 'mgs disc1.cue'), 'utf8').replace(/mgs disc1/g, 'game'));
+    await app.open({ testdb: true });
+    await app.add(['game.cue', 'game (Track 1).bin', 'game (Track 2).bin'].map(n => `${sub}/${n}`));
+    const card = app.job('game');
+    await app.settled(card);
+    await expect(card.locator('.ident-name')).toHaveText('Game with Music');
+    await expect(card.locator('.ident-how')).toHaveText('✓ Track 1 matches the Redump database (checksum verified); the other track wasn’t compared');
+  });
+}
+
 test('a compressed ISO is matched by the checksum of the ISO inside it', async ({ app }) => {
   await app.open({ testdb: true });
   await app.add(['umd v2.cso']); // deflate, LZ4 and stored blocks (make_fixtures.py: psp-cso2)

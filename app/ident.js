@@ -1275,12 +1275,20 @@ async function isoCutShort(rd, size) {
   } catch (e) { return null; }
 }
 
+// how many tracks an image has, by its description (nrg: the tracks of a Nero image)
+function trackCount(job, nrg) {
+  if (nrg) return nrg.length;
+  if (job.src === 'pbp') return job.pbpTracks || 1;
+  if (!job.descText) return 1;
+  return job.src === 'gdi' ? parseInt(job.descText, 10) || 1 : (job.descText.match(/^\s*TRACK\s/gim) || []).length;
+}
+
 /* ---------- the identification itself ---------- */
 // onProvisional(result), if given, receives what is known before the slow checksum step
 // (console, serial, sizes), so a conversion can start while the checksum confirms the release
 async function identifyJob(job, onStatus, onProvisional) {
   await GameDB.ready();
-  var det = null, sizes = [], dataSizes = [], exact = null, damaged = '', cut = null;
+  var det = null, sizes = [], dataSizes = [], exact = null, checked = null, damaged = '', cut = null;
   var chd = null, ecm = null;
   try {
     if (job.kind === 'chd') {
@@ -1375,7 +1383,7 @@ async function identifyJob(job, onStatus, onProvisional) {
         }
         // the checksum of what a CSO/ZSO or ECM file holds: a worker unpacks it again
         var pk = hsh.file.pack;
-        if (bySize.length) toHash.push({ file: pk ? pk.file : hsh.file, start: hsh.start || 0, end: hsh.end != null ? hsh.end : size, size: size, how: hsh.ciso ? 'ciso' : pk ? pk.how : '', bySize: bySize });
+        if (bySize.length) toHash.push({ track: hsh.track || 0, file: pk ? pk.file : hsh.file, start: hsh.start || 0, end: hsh.end != null ? hsh.end : size, size: size, how: hsh.ciso ? 'ciso' : pk ? pk.how : '', bySize: bySize });
       });
       if (toHash.length && onProvisional) onProvisional(result(null, true));
       for (var k = 0; k < toHash.length && !exact; k++) {
@@ -1385,7 +1393,12 @@ async function identifyJob(job, onStatus, onProvisional) {
         try { crc = await crcCached(th.file, th.start, th.end, function (p) { onStatus && onStatus('Checking against the game database…', p); }, th.how); }
         catch (e) { if ((e && e.aborted) || !th.how) throw e; damaged = e.message; } // a damaged compressed ISO or ECM image: no exact match, and the card says why
         var hits = th.bySize.filter(function (e) { return e.crc === crc; });
-        if (hits.length) exact = hits;
+        if (hits.length) {
+          exact = hits;
+          // the database lists one track of each disc: the others stay unchecked
+          var of = trackCount(job, nrg);
+          if (th.track && of > 1) checked = { track: th.track, of: of };
+        }
       }
     }
   } finally {
@@ -1425,7 +1438,7 @@ async function identifyJob(job, onStatus, onProvisional) {
     return {
       sys: sys, detected: det, entry: entry, method: method,
       name: entry ? entry.name : '', serial: (det && det.serial) || (entry && entry.serial) || '',
-      headerTitle: det && det.title || '', checking: checking, damaged: damaged, cut: exact ? null : cut, related: related, how: how
+      headerTitle: det && det.title || '', checking: checking, checked: exact ? checked : null, damaged: damaged, cut: exact ? null : cut, related: related, how: how
     };
   }
   // the releases the disc's serial names, best first: those on the disc's console (any console when

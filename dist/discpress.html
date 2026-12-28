@@ -8373,12 +8373,20 @@ async function isoCutShort(rd, size) {
   } catch (e) { return null; }
 }
 
+// how many tracks an image has, by its description (nrg: the tracks of a Nero image)
+function trackCount(job, nrg) {
+  if (nrg) return nrg.length;
+  if (job.src === 'pbp') return job.pbpTracks || 1;
+  if (!job.descText) return 1;
+  return job.src === 'gdi' ? parseInt(job.descText, 10) || 1 : (job.descText.match(/^\s*TRACK\s/gim) || []).length;
+}
+
 /* ---------- the identification itself ---------- */
 // onProvisional(result), if given, receives what is known before the slow checksum step
 // (console, serial, sizes), so a conversion can start while the checksum confirms the release
 async function identifyJob(job, onStatus, onProvisional) {
   await GameDB.ready();
-  var det = null, sizes = [], dataSizes = [], exact = null, damaged = '', cut = null;
+  var det = null, sizes = [], dataSizes = [], exact = null, checked = null, damaged = '', cut = null;
   var chd = null, ecm = null;
   try {
     if (job.kind === 'chd') {
@@ -8473,7 +8481,7 @@ async function identifyJob(job, onStatus, onProvisional) {
         }
         // the checksum of what a CSO/ZSO or ECM file holds: a worker unpacks it again
         var pk = hsh.file.pack;
-        if (bySize.length) toHash.push({ file: pk ? pk.file : hsh.file, start: hsh.start || 0, end: hsh.end != null ? hsh.end : size, size: size, how: hsh.ciso ? 'ciso' : pk ? pk.how : '', bySize: bySize });
+        if (bySize.length) toHash.push({ track: hsh.track || 0, file: pk ? pk.file : hsh.file, start: hsh.start || 0, end: hsh.end != null ? hsh.end : size, size: size, how: hsh.ciso ? 'ciso' : pk ? pk.how : '', bySize: bySize });
       });
       if (toHash.length && onProvisional) onProvisional(result(null, true));
       for (var k = 0; k < toHash.length && !exact; k++) {
@@ -8483,7 +8491,12 @@ async function identifyJob(job, onStatus, onProvisional) {
         try { crc = await crcCached(th.file, th.start, th.end, function (p) { onStatus && onStatus('Checking against the game database…', p); }, th.how); }
         catch (e) { if ((e && e.aborted) || !th.how) throw e; damaged = e.message; } // a damaged compressed ISO or ECM image: no exact match, and the card says why
         var hits = th.bySize.filter(function (e) { return e.crc === crc; });
-        if (hits.length) exact = hits;
+        if (hits.length) {
+          exact = hits;
+          // the database lists one track of each disc: the others stay unchecked
+          var of = trackCount(job, nrg);
+          if (th.track && of > 1) checked = { track: th.track, of: of };
+        }
       }
     }
   } finally {
@@ -8523,7 +8536,7 @@ async function identifyJob(job, onStatus, onProvisional) {
     return {
       sys: sys, detected: det, entry: entry, method: method,
       name: entry ? entry.name : '', serial: (det && det.serial) || (entry && entry.serial) || '',
-      headerTitle: det && det.title || '', checking: checking, damaged: damaged, cut: exact ? null : cut, related: related, how: how
+      headerTitle: det && det.title || '', checking: checking, checked: exact ? checked : null, damaged: damaged, cut: exact ? null : cut, related: related, how: how
     };
   }
   // the releases the disc's serial names, best first: those on the disc's console (any console when
@@ -9793,7 +9806,9 @@ function identNote(job) {
   if (id.name) {
     // (the game's title is the card's heading)
     var how = { dat: '\u2713 Every track matches your DAT file', hash: 'Exact match in the Redump database (checksum verified)', 'serial+size': 'Matched by serial number and size', serial: 'Matched by serial number', 'serial-ambiguous': 'Matched by serial number; several versions share it', size: 'Matched by size' }[id.method] || '';
-    if (id.method === 'hash' && job.redump && job.redump.trackOnly) how = 'One track matches the Redump database';
+    // (Verify compares every track where the database has the whole disc)
+    var part = id.method !== 'hash' || (job.redump && job.redump.fullDisc) ? null : job.redump && job.redump.trackOnly ? { track: job.redump.track, of: job.redump.of } : id.checked;
+    if (part) how = 'Track ' + part.track + ' matches the Redump database (checksum verified); the other ' + (part.of === 2 ? 'track wasn\u2019t' : (part.of - 1) + ' tracks weren\u2019t') + ' compared';
     head.append(el('span', { class: 'small ident-how' }, (id.method === 'hash' ? '✓ ' : '') + how));
     if (id.entry && id.entry.alternatives && id.entry.alternatives.length > 1) {
       // a running job keeps its name until it finishes, then its results are renamed (renameOutputs)
@@ -13670,7 +13685,7 @@ function redumpMatch(job, files) {
         job.redump = { match: true, entry: hit.e, track: trkStr, fullDisc: true, total: hit.e.ntrk };
       }
     } else {
-      job.redump = { match: true, entry: hit.e, track: trkStr, trackOnly: !whole };
+      job.redump = { match: true, entry: hit.e, track: trkStr, trackOnly: !whole, of: files.length };
     }
     if (!job.redump.match) return;
     // the checksum settles which release it is

@@ -389,6 +389,7 @@ for (const [fields, message] of [
     await app.run(card);
     await expect(card.locator('.result')).toContainText(message);
     if (!message.startsWith('All')) await expect(card.locator('.ident-how')).not.toContainText('Exact match');
+    if (!fields) await expect(card.locator('.ident-how')).toHaveText('✓ Track 1 matches the Redump database (checksum verified); the other track wasn’t compared');
     if (fields.endsWith('12345678')) await expect(card.locator('h3')).not.toHaveText('Synthetic release');
   });
 }

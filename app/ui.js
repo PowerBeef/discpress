@@ -2176,7 +2176,9 @@ function identNote(job) {
   if (id.name) {
     // (the game's title is the card's heading)
     var how = { dat: '\u2713 Every track matches your DAT file', hash: 'Exact match in the Redump database (checksum verified)', 'serial+size': 'Matched by serial number and size', serial: 'Matched by serial number', 'serial-ambiguous': 'Matched by serial number; several versions share it', size: 'Matched by size' }[id.method] || '';
-    if (id.method === 'hash' && job.redump && job.redump.trackOnly) how = 'One track matches the Redump database';
+    // (Verify compares every track where the database has the whole disc)
+    var part = id.method !== 'hash' || (job.redump && job.redump.fullDisc) ? null : job.redump && job.redump.trackOnly ? { track: job.redump.track, of: job.redump.of } : id.checked;
+    if (part) how = 'Track ' + part.track + ' matches the Redump database (checksum verified); the other ' + (part.of === 2 ? 'track wasn\u2019t' : (part.of - 1) + ' tracks weren\u2019t') + ' compared';
     head.append(el('span', { class: 'small ident-how' }, (id.method === 'hash' ? '✓ ' : '') + how));
     if (id.entry && id.entry.alternatives && id.entry.alternatives.length > 1) {
       // a running job keeps its name until it finishes, then its results are renamed (renameOutputs)
@@ -6053,7 +6055,7 @@ function redumpMatch(job, files) {
         job.redump = { match: true, entry: hit.e, track: trkStr, fullDisc: true, total: hit.e.ntrk };
       }
     } else {
-      job.redump = { match: true, entry: hit.e, track: trkStr, trackOnly: !whole };
+      job.redump = { match: true, entry: hit.e, track: trkStr, trackOnly: !whole, of: files.length };
     }
     if (!job.redump.match) return;
     // the checksum settles which release it is
