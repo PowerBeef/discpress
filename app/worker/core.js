@@ -33,13 +33,24 @@ async function loadModule(msg) {
   return wasmModule;
 }
 
+// Firefox before 159 crashes the tab when a worker is terminated while it starts its WebAssembly. So the page
+// waits for 'wasm-ready' before it terminates a worker that it gave the engine (Engine.stop in app/ui.js), and
+// asks for it with 'stop'. A worker told to stop doesn't start anything any more: it waits for its end.
+var starting = false, stopping = false;
+function stopWorker() {
+  stopping = true;
+  if (!starting) postMessage({ type: 'wasm-ready' });
+}
 function instantiate(extra) {
   return new Promise(function (resolve, reject) {
+    if (stopping) return;
+    starting = true;
+    function over() { starting = false; postMessage({ type: 'wasm-ready' }); }
     var opts = {
       noInitialRun: true,
       instantiateWasm: function (imports, receive) {
-        WebAssembly.instantiate(wasmModule, imports).then(function (inst) { receive(inst, wasmModule); },
-          function (err) { reject(new Error('Could not start WebAssembly: ' + err)); });
+        WebAssembly.instantiate(wasmModule, imports).then(function (inst) { over(); if (!stopping) receive(inst, wasmModule); },
+          function (err) { over(); reject(new Error('Could not start WebAssembly: ' + err)); });
         return {};
       },
       locateFile: function (p) { return p; },

@@ -324,6 +324,26 @@ async function runJob(msg) {
   storageLeft = msg.debugStorageFull || Infinity;
   minDeadline = msg.debugDeadline || 5000;
   await loadModule(msg);
+  var out = makeLineSink(1), err = makeLineSink(2), M;
+  curOut = out; curErr = err; curAborted = null;
+  // the engine first: the page can only end this worker once it has started (stopWorker), and a Cancel while
+  // the inputs below are copied shouldn't wait
+  if (!coordM) {
+    try {
+      coordM = await instantiate({
+        stdin: function () { return null; },
+        stdout: function (c) { if (curOut) curOut.put(c); },
+        stderr: function (c) { if (curErr) curErr.put(c); },
+        onAbort: function (what) { curAborted = 'chdman stopped unexpectedly: ' + what; coordM = null; }
+      });
+      coordCHDFS = makeFS(coordM.FS);
+      coordM.FS.mkdir('/in');
+      coordM.FS.mkdir('/out');
+    } catch (e) {
+      postMessage({ type: 'done', code: -1, error: curAborted || errText(e), outputs: [], aborted: !!curAborted });
+      return;
+    }
+  }
   var backing = await makeBacking(msg);
   postMessage({ type: 'storage', mode: backing.mode, reason: memReason });
 
@@ -440,20 +460,7 @@ async function runJob(msg) {
     if (!inp.hidden) inStores.push({ name: inp.name, store: bs });
   }
 
-  var out = makeLineSink(1), err = makeLineSink(2), M;
-  curOut = out; curErr = err; curAborted = null;
   try {
-    if (!coordM) {
-      coordM = await instantiate({
-        stdin: function () { return null; },
-        stdout: function (c) { if (curOut) curOut.put(c); },
-        stderr: function (c) { if (curErr) curErr.put(c); },
-        onAbort: function (what) { curAborted = 'chdman stopped unexpectedly: ' + what; coordM = null; }
-      });
-      coordCHDFS = makeFS(coordM.FS);
-      coordM.FS.mkdir('/in');
-      coordM.FS.mkdir('/out');
-    }
     M = coordM;
     allStores.forEach(function (st) { if (st.store.setModule) st.store.setModule(M); });
     backing.M = M;

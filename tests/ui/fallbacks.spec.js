@@ -148,6 +148,54 @@ test('a helper thread that fails to start stops the job with a message instead o
   await expect(card).toContainText('Try again with fewer threads');
 });
 
+// Firefox before 159 crashes the tab when a worker is terminated while it starts its WebAssembly: a Cancel right after
+// the start did it in a quarter of the tries in Firefox 155, and a helper that fails to start in half. So no worker may
+// be terminated between the message that gives it the engine and its 'wasm-ready'.
+test('no worker is terminated while its engine starts', async ({ app, page }) => {
+  await page.addInitScript(() => {
+    window.early = 0; window.stops = 0; window.waited = 0;
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        // (before the page's own listeners, which may terminate it)
+        this.addEventListener('message', e => { if (/^(wasm-ready|fatal)$/.test(e.data && e.data.type)) this.engine = 'started'; });
+      }
+      postMessage(msg, transfer) {
+        if (msg && (msg.wasmModule || msg.wasmBytes) && !this.engine) this.engine = 'starting';
+        if (msg && msg.type === 'stop') window.waited++;
+        return super.postMessage(msg, transfer);
+      }
+      terminate() { window.stops++; if (this.engine === 'starting') window.early++; return super.terminate(); }
+    };
+  });
+  await app.open({ settings: { threads: 4 } });
+  await app.add(fixture('ps2-dvd').add);
+  const card = app.jobs().first();
+  await app.settled(card);
+  for (let i = 0; i < 6; i++) {
+    // Cancel as soon as the helpers got the engine, then a little later each time
+    const before = await page.evaluate(() => window.stops);
+    await page.evaluate(ms => new Promise(done => {
+      const card = document.querySelector('#jobs article.job'), post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (msg, transfer) {
+        post.call(this, msg, transfer);
+        if (msg.type !== 'run') return;
+        Worker.prototype.postMessage = post;
+        setTimeout(() => { [...card.querySelectorAll('.job-foot button')].find(b => b.textContent === 'Cancel').click(); done(); }, ms);
+      };
+      card.querySelector('.job-foot button.primary').click();
+    }), i * 8);
+    await app.waitState(card, 'canceled');
+    // (all of them end: the job worker and its helpers)
+    await expect.poll(() => page.evaluate(() => window.stops)).toBeGreaterThanOrEqual(before + 5);
+    await card.locator('.job-foot button', { hasText: 'Try again' }).click();
+    await app.waitState(card, 'ready');
+  }
+  expect(await page.evaluate(() => window.early)).toBe(0);
+  expect(await page.evaluate(() => window.waited), 'none was starting: the test shows nothing').toBeGreaterThan(0);
+  await app.run(card);
+});
+
 // Some Safari versions' WebAssembly compilers miscompile now and then, and a helper or the job worker traps
 // ("Out of bounds memory access", docs/ios/README.md). DEBUG.failHelpers makes helpers fail that way:
 // the others take over a helper's work, and when none is left the job runs once more; the CHD is the same.

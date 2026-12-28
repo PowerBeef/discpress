@@ -29,6 +29,7 @@ self.onmessage = function (e) {
     return;
   }
   if (msg.type === 'stage-fail' && stageWaiter) { stageWaiter.reject(new Error(msg.message)); return; }
+  if (msg.type === 'stop') { stopWorker(); return; }
   if (msg.type === 'attach') { attachHelper(msg); return; }
   if (msg.type === 'detach') { attachHelper({ port: null }); return; }
   if (msg.type === 'visibility') {
@@ -50,6 +51,8 @@ self.onmessage = function (e) {
   metrics = { binary: !!msg.binaryProgress, batches: (msg.ports || []).map(function () { return 0; }), oldestMs: 0,
     helperMs: (msg.ports || []).map(function () { return 0; }), waitMs: 0, replyMs: 0, hashMs: 0,
     helperHeap: [], returnedBytes: 0, storedBytes: 0, stageMs: 0, checkpointMs: 0, checkpoints: 0, peakAhead: 0, updates: 0 };
+  // (these two don't start the engine, and seldom look at their messages: Engine.stop needn't wait)
+  if (msg.type === 'xiso-repack' || msg.type === 'cdi-extract') postMessage({ type: 'wasm-ready' });
   var p = msg.type === 'helper' ? runHelper(msg)
     : msg.type === 'run' ? runJob(msg)
     : msg.type === 'ciso-write' ? runCisoWrite(msg)

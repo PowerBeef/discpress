@@ -524,9 +524,29 @@ var Engine = {
     this.workerUrl();
     return this;
   },
+  // gives a worker a job that needs the engine
   post: function (w, msg, transfer) {
+    if (w._engine === undefined) {
+      w._engine = 'starting';
+      var started = function () {
+        w._engine = 'started';
+        if (w._stopTimer) { clearTimeout(w._stopTimer); w.terminate(); }
+      };
+      w.addEventListener('message', function (e) { var t = e.data && e.data.type; if (t === 'wasm-ready' || t === 'fatal') started(); });
+      w.addEventListener('error', started);
+    }
     try { msg.wasmModule = this.module; w.postMessage(msg, transfer || []); }
     catch (e) { delete msg.wasmModule; msg.wasmBytes = this.bytes; w.postMessage(msg, transfer || []); }
+  },
+  // Ends a worker: every worker ends here. Firefox before 159 crashes the tab when that happens while the worker
+  // starts its WebAssembly, as when one helper fails and stops a job whose other helpers are still starting. Such
+  // a worker says when it has started, or that it won't (stopWorker in app/worker/core.js), and ends then. One that
+  // says nothing ends after 10 s.
+  stop: function (w) {
+    if (w._engine !== 'starting') { w.terminate(); return; }
+    if (w._stopTimer) return;
+    w._stopTimer = setTimeout(function () { w.terminate(); }, 10000);
+    w.postMessage({ type: 'stop' });
   },
   poolIdleMs: function () {
     return typeof DEBUG.poolIdleMs === 'number' && DEBUG.poolIdleMs >= 0 ? DEBUG.poolIdleMs : device.constrained ? 10000 : isMobile ? 20000 : 60000;
@@ -544,7 +564,7 @@ var Engine = {
   _parkWorker: function (pool, w, bytes) {
     w._heap = bytes || w._heap || (16 << 20);
     if (this.pooledBytes() + w._heap > device.pool * 1048576) {
-      w.terminate();
+      Engine.stop(w);
       return;
     }
     var self = this;
@@ -557,7 +577,7 @@ var Engine = {
         var idx = pool.indexOf(w);
         if (idx >= 0) pool.splice(idx, 1);
         w.onmessage = null; w.onerror = null;
-        try { w.terminate(); } catch (e) { /* ignore */ }
+        try { Engine.stop(w); } catch (e) { /* ignore */ }
       }, ms);
     }
   },
@@ -568,7 +588,7 @@ var Engine = {
         var w = pool.pop();
         self._cancelPoolTimer(w);
         w.onmessage = null; w.onerror = null;
-        try { w.terminate(); } catch (e) { /* ignore */ }
+        try { Engine.stop(w); } catch (e) { /* ignore */ }
       }
     });
   },
@@ -583,7 +603,7 @@ var Engine = {
     w.onmessage = null;
     w.onerror = null;
     if (aborted || (memBytes && memBytes > this.poolMemCap(false)) || this.coordPool.length >= 2) {
-      w.terminate();
+      Engine.stop(w);
       return;
     }
     this._parkWorker(this.coordPool, w, memBytes);
@@ -621,7 +641,7 @@ var Engine = {
       self._cancelPoolTimer(hw);
       if (terminateAll || !rec.pooled || rec.dead) {
         hw.onmessage = null; hw.onerror = null;
-        hw.terminate();
+        Engine.stop(hw);
         return;
       }
       var settled = false;
@@ -629,7 +649,7 @@ var Engine = {
         if (settled) return;
         settled = true;
         hw.onmessage = null; hw.onerror = null;
-        hw.terminate();
+        Engine.stop(hw);
       }, 500);
       hw.onmessage = function (e) {
         if (!e.data || e.data.type !== 'detached' || settled) return;
@@ -637,7 +657,7 @@ var Engine = {
         clearTimeout(timer);
         hw.onmessage = null; hw.onerror = null;
         if ((e.data.memBytes && e.data.memBytes > self.poolMemCap(true)) || self.helperPool.length >= Tuning.cap) {
-          hw.terminate();
+          Engine.stop(hw);
         } else {
           self._parkWorker(self.helperPool, hw, e.data.memBytes);
         }
@@ -647,10 +667,10 @@ var Engine = {
         settled = true;
         clearTimeout(timer);
         hw.onmessage = null; hw.onerror = null;
-        hw.terminate();
+        Engine.stop(hw);
       };
       try { hw.postMessage({ type: 'detach' }); }
-      catch (e) { clearTimeout(timer); settled = true; hw.terminate(); }
+      catch (e) { clearTimeout(timer); settled = true; Engine.stop(hw); }
     });
   },
   adoptHelpers: function (workers) {
@@ -678,7 +698,7 @@ var Engine = {
         }
       };
       w.onerror = function (e) {
-        w.terminate();
+        Engine.stop(w);
         reject(new Error(e.message || 'Unpacking failed.'));
       };
       w.postMessage(Object.assign({ type: 'unzip', reqId: reqId }, opts));
@@ -703,7 +723,7 @@ var Engine = {
           }
         };
         w.onerror = function (e) {
-          w.terminate();
+          Engine.stop(w);
           reject(new Error(e.message || 'Unpacking 7z archive failed.'));
         };
         self.post(w, Object.assign({ type: 'un7z', reqId: reqId }, opts));
@@ -752,7 +772,7 @@ var Engine = {
       if (ackWait) { var a = ackWait; ackWait = null; a(); }
       var w = worker; worker = null;
       if (w) {
-        if (hard) { w.onmessage = null; w.onerror = null; w.terminate(); }
+        if (hard) { w.onmessage = null; w.onerror = null; Engine.stop(w); }
         else self.returnCoord(w, memBytes, aborted);
       }
       var hs = helpers.concat(hashers); helpers = []; hashers = [];
@@ -785,7 +805,7 @@ var Engine = {
       }
       function stopHelper(i) {
         var h = helpers[i];
-        if (h) { h.dead = true; h.w.onmessage = h.w.onerror = null; h.w.terminate(); }
+        if (h) { h.dead = true; h.w.onmessage = h.w.onerror = null; Engine.stop(h.w); }
       }
       worker.onmessage = function (e) {
         var m = e.data;
@@ -1055,9 +1075,9 @@ var Tuning = {
       // Retain bestN warm helpers directly into Engine.helperPool so the first job starts with zero cold-start!
       if (!failed && !hidden && best > 0) {
         Engine.adoptHelpers(pool.slice(0, bestN).map(function (h) { return h.w; }));
-        pool.slice(bestN).forEach(function (h) { h.w.terminate(); });
+        pool.slice(bestN).forEach(function (h) { Engine.stop(h.w); });
       } else {
-        pool.forEach(function (h) { h.w.terminate(); });
+        pool.forEach(function (h) { Engine.stop(h.w); });
       }
       document.removeEventListener('visibilitychange', onVisibility);
     }
@@ -1285,7 +1305,7 @@ var Store = {
           settled = true;
           clearTimeout(timer);
           if (success) Engine.returnCoord(w, 0, false);
-          else w.terminate();
+          else Engine.stop(w);
           resolve(success);
         }
         w.onmessage = function (e) { if (e.data.type === 'recorded') end(e.data.ok); };

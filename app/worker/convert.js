@@ -6,10 +6,10 @@ async function runCisoWrite(msg) {
   SINK_MAX = msg.debugSinkMax || (64 << 20);
   var started = performance.now();
   await loadModule(msg);
+  var M = await instantiate({});
   var backing = await makeBacking(msg);
   postMessage({ type: 'storage', mode: backing.mode, reason: memReason });
 
-  var M = await instantiate({});
   var FS = M.FS, CHDFS = makeFS(FS);
   var bs = new BlobStore(msg.blob);
   var srcStore = null, chdOpen = false, totalBytes = 0, secBuf = 0;
