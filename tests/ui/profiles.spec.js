@@ -3,7 +3,7 @@
 // And the files emulators want next to the CHDs: a PS1 disc's .sbi, a multi-disc game's .m3u.
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect, fixture } from '../support/app.js';
+import { test, expect, fixture, downloadName } from '../support/app.js';
 import { FIXTURES } from '../support/paths.js';
 import { nativeChdman, engineReference, info, reference, sameVersion, sha1File } from '../support/native.js';
 import { makeZip } from '../support/zip.js';
@@ -135,7 +135,7 @@ test('a game on several discs gets an .m3u playlist of its CHDs', async ({ app, 
   await expect(one.locator('.playlist')).toContainText('A game on 2 discs.');
   await expect(two.locator('.playlist')).toHaveCount(0);
   const [dl] = await Promise.all([page.waitForEvent('download'), one.locator('.playlist button').click()]);
-  expect(dl.suggestedFilename()).toBe('Game (USA).m3u');
+  expect(await downloadName(dl)).toBe('Game (USA).m3u');
   const p = test.info().outputPath('Game (USA).m3u');
   await dl.saveAs(p);
   expect(fs.readFileSync(p, 'utf8')).toBe('Game (USA) (Disc 1).chd\nGame (USA) (Disc 2).chd\n');

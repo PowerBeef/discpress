@@ -109,8 +109,11 @@ test('the speed test is not limited by the number of cores the browser reports',
   await app.open({ tuned: false, cores: 1 });
   await page.click('#settingsBtn');
   await expect(page.locator('#retuneRow')).toBeVisible();
-  await page.click('#retune');
-  await expect.poll(() => tuning(page), { timeout: 60_000 }).not.toBeNull();
+  // (a measurement on a busy machine, as when other tests run, is dropped: press again)
+  await expect(async () => {
+    await page.click('#retune', { timeout: 5000 });
+    await expect.poll(() => tuning(page), { timeout: 15_000 }).not.toBeNull();
+  }).toPass({ timeout: 90_000 });
   const t = await tuning(page);
   test.info().annotations.push({ type: 'speed test', description: JSON.stringify(t.steps) });
   // it tried more threads than the one reported (whether a second one pays off depends on the load of

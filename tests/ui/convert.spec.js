@@ -1,5 +1,5 @@
 // Creating CHDs from every kind of input, checked against desktop chdman.
-import { test, expect, manifest, fixture } from '../support/app.js';
+import { test, expect, manifest, fixture, downloadName } from '../support/app.js';
 import { engineReference, info, nativeChdman, reference, sameVersion, sha1File } from '../support/native.js';
 
 const SYSTEM_BADGE = { ps1: 'PS1', ps2: 'PS2', psp: 'PSP', saturn: 'SAT', segacd: 'SCD', dc: 'DC', pcecd: 'PCE', pcfx: 'PC-FX',
@@ -160,7 +160,7 @@ test('start all runs every job in turn', async ({ app, page }) => {
   await expect(page.locator('#dockText')).toContainText(/3/);
   await expect(page.locator('#dlAll')).toBeVisible();
   const downloads = [];
-  page.on('download', d => downloads.push(d.suggestedFilename()));
+  page.on('download', async d => downloads.push(await downloadName(d)));
   await page.click('#dlAll');
   await expect.poll(() => downloads.length, { timeout: 20_000 }).toBe(3);
   expect(downloads.sort()).toEqual(['007 - The World Is Not Enough (USA).chd', 'A-X-101 (USA).chd', 'Albert Odyssey - Legend of Eldean (USA).chd']);

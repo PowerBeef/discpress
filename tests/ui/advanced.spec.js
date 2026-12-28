@@ -1,7 +1,7 @@
 // The Advanced tab: every chdman command through a form or as text.
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect } from '../support/app.js';
+import { test, expect, downloadName } from '../support/app.js';
 import { FIXTURES } from '../support/paths.js';
 import { chdman, engineReference, extract, nativeChdman, reference, sameVersion, sha1File, sharedCopy, info } from '../support/native.js';
 
@@ -33,7 +33,7 @@ test('the form builds the command and createcd output matches desktop chdman', a
   await expect(page.locator('#cliPreview')).toHaveText('chdman createcd -i twine.cue -o twine.chd -c cdzl,cdfl');
   expect(await runCli(page)).toContain('[exit code 0]');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('#cliOuts button').first().click()]);
-  expect(dl.suggestedFilename()).toBe('twine.chd');
+  expect(await downloadName(dl)).toBe('twine.chd');
   const p = test.info().outputPath('twine.chd');
   await dl.saveAs(p);
   if (nativeChdman()) {
@@ -265,9 +265,9 @@ async function cliResults(page) {
   await expect(buttons.first()).toBeVisible();
   for (let i = 0; i < await buttons.count(); i++) {
     const [dl] = await Promise.all([page.waitForEvent('download'), buttons.nth(i).click()]);
-    const p = test.info().outputPath('results', dl.suggestedFilename());
+    const name = await downloadName(dl), p = test.info().outputPath('results', name);
     await dl.saveAs(p);
-    out.push({ name: dl.suggestedFilename(), path: p });
+    out.push({ name, path: p });
   }
   return out;
 }

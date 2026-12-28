@@ -51,5 +51,6 @@ Use `npm run bench:dev -- --quick --compare latest` when there is a comparable b
 - **Known unfixed bugs:** Pin with `test.fail(true, 'why')` in the relevant spec, or add to `ACCEPTED` in `tests/ui/a11y.spec.js`. Remove the marker as soon as the fix lands.
 - **CI workflows:**
   - `.github/workflows/ci.yml`: `check-dist.sh`, `check-licenses.sh`, `engine-diff.sh --check`, full Playwright suite with `REQUIRE_NATIVE=1` on every PR and push to `main`.
+  - `.github/workflows/browsers.yml`: the suite in Firefox and WebKit (`EXTRA_BROWSERS=1`) when `dist/`, `tests/` or `web/` change, and weekly. Name a download with `downloadName` (`support/app.js`), not `suggestedFilename()`: Playwright's WebKit changes it.
   - `.github/workflows/sanitizers.yml`: `ui/engine.spec.js` with `CHDMAN_ENGINE=../build/chdman-san` and `CDPROBE_ENGINE=../build/cdprobe-san` (ASan + LSan + UBSan).
   - `.github/workflows/rebuild.yml`: clean Emscripten `6.0.10` rebuild verifying byte-identical `dist/discpress.html`.

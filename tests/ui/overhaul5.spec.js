@@ -462,7 +462,8 @@ for (const source of ['agent.iso', 'agent.cso']) {
   });
 }
 
-test('Verify rejects a same-length replacement after Save all reclaims private storage', async ({ app, page }) => {
+test('Verify rejects a same-length replacement after Save all reclaims private storage', async ({ app, page, browserName }) => {
+  test.skip(browserName === 'webkit', 'Playwright\'s WebKit has no navigator.storage: the result stays in memory, and Verify reads that');
   await page.addInitScript(nestedFakeFolder);
   await app.open({ settings: { rename: false, threads: 1 } });
   await app.add(['homebrew.iso', ...fixture('ps1-single').add]);

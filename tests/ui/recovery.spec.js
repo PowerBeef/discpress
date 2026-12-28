@@ -5,7 +5,7 @@ import { FIXTURES } from '../support/paths.js';
 // and a finished CHD that wasn't saved yet used to go with the old visit's storage. Where results can
 // only live in memory (a page opened as a file in Chrome: file-url project), a reload loses them, and the
 // next visit says which, and how to keep them.
-import { test, expect, fixture, hasOpfs } from '../support/app.js';
+import { test, expect, fixture, hasOpfs, downloadName } from '../support/app.js';
 import { reference, sameVersion, sha1File, nativeChdman } from '../support/native.js';
 
 // the tests of results kept in the browser's storage, which a page opened as a file doesn't get in Chrome
@@ -31,7 +31,7 @@ test('a finished but unsaved result is listed after a reload, and can be saved o
   await expect(row).toHaveCount(1);
   await expect(row).toContainText('.chd');
   const [dl] = await Promise.all([page.waitForEvent('download'), row.locator('button', { hasText: 'Download' }).click()]);
-  const file = test.info().outputPath(dl.suggestedFilename());
+  const file = test.info().outputPath(await downloadName(dl));
   await dl.saveAs(file);
   if (nativeChdman() && sameVersion()) expect(sha1File(file)).toBe(sha1File(reference('createcd', 'twine.cue')));
   // saved, so the next visit doesn't list it again
@@ -92,8 +92,12 @@ test('an unsaved result can be deleted from the list', async ({ app, page }) => 
   await expect(page.locator('#earlier')).toBeHidden();
 });
 
-test('a conversion stopped by a reload is reported', async ({ app, page }) => {
+// Once a reload has begun, WebKit fails the job worker's reads, and logs each one it cut off
+const CUT_READ = /^(Cannot load blob:|uncaught: )\S+ due to access control checks\.$/;
+
+test('a conversion stopped by a reload is reported', async ({ app, page, browserName }) => {
   await app.open({ settings: { threads: 1 } });
+  if (browserName === 'webkit') app.allowErrors(CUT_READ);
   await app.add(fixture('ps2-dvd').add);
   const card = app.jobs().first();
   await app.settled(card);
@@ -183,8 +187,9 @@ test('where results live in memory, a reload says which were lost and how to kee
   await expect(page.locator('#earlier')).toBeHidden();
 });
 
-test('where results live in memory, a conversion stopped by a reload is reported', async ({ app, page }, testInfo) => {
+test('where results live in memory, a conversion stopped by a reload is reported', async ({ app, page, browserName }, testInfo) => {
   await app.open({ settings: { threads: 1 }, ...(testInfo.project.name === 'file-url' ? {} : { noOpfs: true }) });
+  if (browserName === 'webkit') app.allowErrors(CUT_READ);
   await app.add(fixture('ps2-dvd').add);
   const card = app.jobs().first();
   await app.settled(card);

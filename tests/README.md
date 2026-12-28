@@ -69,6 +69,9 @@ it serves, and the run stops if that isn't the page `DISCPRESS_HTML` picks (stop
 checks skip. Set it locally too to be sure a run compared everything. The same workflow runs
 `scripts/check-dist.sh`, `scripts/engine-diff.sh --check` and `scripts/check-licenses.sh`.
 
+`.github/workflows/browsers.yml` runs the `firefox`, `webkit` and `iphone-webkit` projects the same way, when
+the page or the tests change, and weekly. A release doesn't wait for it, so look at it before one.
+
 `.github/workflows/sanitizers.yml` runs `ui/engine.spec.js` on the engine built with AddressSanitizer,
 LeakSanitizer and UndefinedBehaviorSanitizer (`scripts/build-sanitized.sh`, producing `build/chdman-san`
 and `build/cdprobe-san`), named by `CHDMAN_ENGINE` and `CDPROBE_ENGINE`: a sanitizer report in chdman's or
@@ -136,7 +139,8 @@ game database when it is requested as `/discpress.html?testdb=1` (`app.open({ te
 | `chd` | CHD inputs: identification from inside the CHD, extract (Redump's layout, which gives back the fixtures' own files; cue, split bins, toc, gdi, iso, img), verify (good and damaged, and compared with Redump), both with and without helper workers, info, rename, parent CHDs |
 | `identify` | checksum-verified identification (via extra database rows, above), also of the ISO inside a compressed ISO, conversions that start before the checksum finishes and are renamed after it, a version picked meanwhile is kept, starting while identification is still running, audio CDs not named after a game, CHDs matched by size or with Mode 2 data tracks, a reader worker that dies, Phase 2 detection (FM Towns, PC-98 `IPL1`, Nuon over `VIDEO_TS`, Dreamcast WinCE, Saturn 4 MB RAM cart, single-bin CUE track slicing) |
 | `tuning` | the automatic thread count: found while the first long conversion runs, reuse, a measurement that is interrupted, not capped by the reported core count, manual override, Measure again |
-| `source-plan` | who reads and hashes, when creating, extracting and verifying: the helpers or the job worker, with a hash worker or without, a helper that can't read or stops, a hash worker that stops, a source that shrinks; the same CHD, files, checksums and errors each way |
+| `readers` | damaged CSO, ZSO, PBP, ECM, zip and CloneCD files: each ends as a card that says why, or a conversion that finishes or fails |
+| `source-plan` | who reads and hashes, when creating, extracting and verifying: the helpers or the job worker, with a hash worker or without, a helper that can't read or stops, a hash worker that stops, a source that shrinks or is deleted; the same CHD, files, checksums and errors each way |
 | `gdrom` | Dreamcast GD-ROM layout from a `.gdi` and a Redump cue: no pregaps, track 3 at LBA 45000 |
 | `engine` | the engine's own command line against unmodified chdman 0.289: the 0.289 defects it fixes, identical CHDs when codec trials stop early, checksums and codecs of the codec plan / libdeflate, single-pass `verify --redump`, TOSEC mixed-track GD-ROM `--redump`, and hostile CHD/metadata/Huffman/AVHUFF hardening |
 | `profiles` | settings picked from the console (`PROFILES`): type and hunk size (PSP 2,048), Zstd warnings, the compatibility mode for older emulators (PS2 DVD games as CD CHDs, and the setting it replaced), Xbox 360 and PS3 notes, `.sbi` files (also made from a CloneCD `.sub`), `.m3u` playlists (lettered discs too), the PCSX2 and Flycast notes, the MiSTer preset |

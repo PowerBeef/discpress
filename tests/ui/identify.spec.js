@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { test, expect, fixture } from '../support/app.js';
+import { test, expect, fixture, downloadName } from '../support/app.js';
 import { FIXTURES, ROOT } from '../support/paths.js';
 import { chdman, info, nativeChdman, reference, sameVersion, sha1File } from '../support/native.js';
 
@@ -387,7 +387,7 @@ test('the discs of a Saturn set are told apart by their headers and get a playli
   await app.run(two);
   await expect(one.locator('.playlist')).toContainText('A game on 2 discs.');
   const [dl] = await Promise.all([page.waitForEvent('download'), one.locator('.playlist button').click()]);
-  expect(dl.suggestedFilename()).toBe('3x3 Eyes - Kyuusei Koushu S (Japan).m3u');
+  expect(await downloadName(dl)).toBe('3x3 Eyes - Kyuusei Koushu S (Japan).m3u');
   const p = test.info().outputPath('set.m3u');
   await dl.saveAs(p);
   expect(fs.readFileSync(p, 'utf8')).toBe(`${d1.name}.chd\n${d2.name}.chd\n`);

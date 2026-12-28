@@ -431,7 +431,8 @@ for (const hidden of [false, true]) {
 
 // Between the end of the conversion and the card saying so, the page records the result. A Cancel there left the
 // card running for ever, with a finished CHD behind it (found by tests/faults, seed 7; 2.3.1 had it too).
-test('Cancel comes too late while the finished result is being recorded', async ({ app, page }) => {
+test('Cancel comes too late while the finished result is being recorded', async ({ app, page, browserName }) => {
+  test.skip(browserName === 'webkit', 'Playwright\'s WebKit has no navigator.storage, so nothing is recorded');
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (m, transfer) {

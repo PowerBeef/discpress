@@ -52,9 +52,22 @@ function initScript(o) {
   if (o.noOpfs && navigator.storage) {
     Object.defineProperty(navigator.storage, 'getDirectory', { value: undefined });
   }
+  // the names the page asked for, for downloadName
+  document.addEventListener('click', e => {
+    const a = e.target.closest && e.target.closest('a[download]');
+    if (a) (window.savedAs = window.savedAs || {})[a.href] = a.download;
+  }, true);
   // the page caps the thread setting at the core count, so a test that asks for 4 threads gets a machine with 4
   const cores = o.cores || (o.settings && o.settings.threads > navigator.hardwareConcurrency ? o.settings.threads : 0);
   if (cores) Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => cores });
+}
+
+/** The name a download is saved under. (Playwright's WebKit runs on a port of its own that makes spaces underscores,
+ *  which Safari doesn't: there, the name the page asked for.) */
+export async function downloadName(dl) {
+  const browser = dl.page().context().browser();
+  if (!browser || browser.browserType().name() !== 'webkit') return dl.suggestedFilename();
+  return await dl.page().evaluate(url => (window.savedAs || {})[url], dl.url()) || dl.suggestedFilename();
 }
 
 export class App {
@@ -141,9 +154,9 @@ export class App {
     const out = [];
     for (let i = 0; i < n; i++) {
       const [dl] = await Promise.all([this.page.waitForEvent('download'), buttons.nth(i).click()]);
-      const p = path.join(dir, dl.suggestedFilename());
+      const name = await downloadName(dl), p = path.join(dir, name);
       await dl.saveAs(p);
-      out.push({ name: dl.suggestedFilename(), path: p });
+      out.push({ name, path: p });
     }
     return out;
   }

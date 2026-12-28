@@ -71,16 +71,19 @@ test('private storage is used when available', async ({ app, page, browserName }
   await expect(page.locator('#chipStore')).toHaveText('Large files OK');
 });
 
+// (to memory in Playwright's WebKit, which has no navigator.storage)
+const COPIED = /is copied to (private storage|memory) first/;
+
 test('inputs the worker cannot read directly are copied to storage first', async ({ app }) => {
   await app.open({ debug: { stage: 1 } });
   const card = await convertAgent(app);
-  await expect(card.locator('pre.logtext')).toContainText('is copied to private storage first');
+  await expect(card.locator('pre.logtext')).toContainText(COPIED);
 });
 
 test('if the worker cannot read them at all, the page streams inputs to it (iOS web view path)', async ({ app }) => {
   await app.open({ debug: { stage: 2 } });
   const card = await convertAgent(app);
-  await expect(card.locator('pre.logtext')).toContainText('is copied to private storage first');
+  await expect(card.locator('pre.logtext')).toContainText(COPIED);
 });
 
 // Cancel while the page streams an input to the worker: the job stops, and runs again from the start
@@ -91,7 +94,7 @@ test('a job canceled while its input is streamed to the worker stops, and runs a
   const card = app.jobs().first();
   await app.settled(card);
   await card.locator('.job-foot button.primary').click();
-  await expect(card.locator('pre.logtext')).toContainText('is copied to private storage first', { timeout: 60_000 });
+  await expect(card.locator('pre.logtext')).toContainText(COPIED, { timeout: 60_000 });
   await card.locator('.job-foot button.danger', { hasText: 'Cancel' }).click();
   await app.waitState(card, 'canceled');
   await card.locator('.job-foot button', { hasText: 'Try again' }).click();
@@ -106,7 +109,7 @@ test('a compressed ISO the worker cannot read directly is copied, then decompres
   const card = app.jobs().first();
   await app.settled(card);
   await app.run(card);
-  await expect(card.locator('pre.logtext')).toContainText('is copied to private storage first');
+  await expect(card.locator('pre.logtext')).toContainText(COPIED);
   const [out] = await app.downloads(card);
   expectBalanced(out.path, 'createdvd', 'umd.iso', ['-hs', '2048']);
 });
@@ -117,7 +120,7 @@ test('ECM images the worker cannot read directly are copied, then unpacked as us
   const card = app.job('ax101');
   await app.settled(card);
   await app.run(card);
-  await expect(card.locator('pre.logtext')).toContainText('is copied to private storage first');
+  await expect(card.locator('pre.logtext')).toContainText(COPIED);
   const [out] = await app.downloads(card);
   expectBalanced(out.path, 'createcd', 'ax101.cue');
 });
@@ -232,14 +235,16 @@ for (const [browser, userAgent, on] of [
   });
 }
 
-test('when the engine fails again, the error says what to do about the browser, not about threads', async ({ app }) => {
+test('when the engine fails again, the error says what to do about the browser, not about threads', async ({ app, browserName }) => {
   await app.open({ settings: { threads: 4 }, debug: { failHelpers: 'always' } });
   await app.add(fixture('ps2-dvd').add);
   const card = app.jobs().first();
   await app.settled(card);
   await app.run(card, { expectState: 'error' });
   await expect(card).toContainText('Multi-core compression failed (Out of bounds memory access');
-  await expect(card).toContainText('This is a fault in the browser, not in your files. Update the browser, or convert in another one.');
+  await expect(card).toContainText(browserName === 'webkit'
+    ? 'This is a fault in this version of Safari, not in your files. Update Safari (or macOS), or convert in Chrome, Edge or Firefox.'
+    : 'This is a fault in the browser, not in your files. Update the browser, or convert in another one.');
   await expect(card).not.toContainText('1 thread');
   await expect(card.locator('pre.logtext')).toContainText('Converting again');
 });

@@ -1,0 +1,93 @@
+# The UI suite (tests/README.md) on dist/discpress.html in Firefox and in WebKit, Safari's engine, as ci.yml
+# runs it in Chromium: Playwright's projects behind EXTRA_BROWSERS, against unmodified chdman 0.289 and the
+# engine built natively. Playwright's WebKit has no private storage and isn't Safari itself, so a device test
+# still says more (tests/ios/). Runs when the page or the tests change, weekly, and on demand. A release doesn't
+# wait for it.
+name: Browsers
+
+on:
+  push:
+    branches: [main]
+    paths: ['dist/**', 'tests/**', 'web/**', '.github/workflows/browsers.yml']
+  pull_request:
+    paths: ['dist/**', 'tests/**', 'web/**', '.github/workflows/browsers.yml']
+  schedule:
+    - cron: '37 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browsers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: firefox
+            projects: --project=firefox
+          - browser: webkit
+            projects: --project=webkit --project=iphone-webkit
+    name: tests (${{ matrix.browser }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: numpy, for the synthetic test discs
+        run: pip install numpy==2.4.6
+
+      # the references the tests compare with, and their cache, as in ci.yml
+      - name: Cache MAME 0.289 and its chdman
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            third_party/mame
+            build/chdman-0.289
+          key: mame-0.289-ubuntu-24.04-${{ hashFiles('scripts/fetch-mame.sh', 'scripts/build-upstream.sh', 'wasm/Makefile', 'wasm/sources.mk', 'wasm/shim/**') }}
+      - name: Unmodified chdman 0.289
+        run: '[ -x build/chdman-0.289 ] || ./scripts/build-upstream.sh'
+      - name: The engine built natively
+        run: ./scripts/build-native.sh
+
+      - name: Cache Playwright's ${{ matrix.browser }}
+        id: pwcache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ matrix.browser }}-ubuntu-24.04-${{ hashFiles('tests/package-lock.json') }}
+      - name: Playwright and ${{ matrix.browser }}
+        working-directory: tests
+        run: |
+          npm ci --no-audit --no-fund
+          if [ '${{ steps.pwcache.outputs.cache-hit }}' = 'true' ]; then npx playwright install-deps ${{ matrix.browser }}; else npx playwright install --with-deps ${{ matrix.browser }}; fi
+      - name: Synthetic test discs
+        run: python3 tests/fixtures/make_fixtures.py
+      - name: UI tests in ${{ matrix.browser }}
+        working-directory: tests
+        env:
+          EXTRA_BROWSERS: '1'
+          REQUIRE_NATIVE: '1'
+        run: npx playwright test ${{ matrix.projects }}
+      - name: Report of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report-${{ matrix.browser }}
+          path: |
+            tests/.cache/report
+            tests/.cache/test-results
+          retention-days: 14
