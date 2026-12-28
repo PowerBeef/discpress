@@ -137,7 +137,7 @@ Runs on the main thread; reads boot headers via ISO 9660 from raw images or from
 
 ## Debug Flags (`localStorage['chdman-web-debug']`)
 
-*(Sole reference for all 21 debug flags.)* JSON object supporting:
+*(Sole reference for all 22 debug flags.)* JSON object supporting:
 - `"stage": 1` (async-copy inputs into storage + main-thread CRC) or `2` (fail worker reads to force page chunk streaming, iOS web-view path)
 - `"identDelay"`, `"crcDelay"`, `"crcSlow"` (ms delays)
 - `"sinkMax"`, `"memMax"`, `"shareMax"`, `"savePickerMin"` (override byte thresholds)
@@ -150,4 +150,5 @@ Runs on the main thread; reads boot headers via ISO 9660 from raw images or from
 - `"failHelpers"`: `"one"`, `"all"`, `"always"` (simulate WASM traps), `"lie"` (wrong hunk response), `"unread"` (one helper can't read the source), `"spoil"` (one helper compresses wrongly, as faulty browser engines have) or `"hash"` (the hash worker traps)
 - `"failStorage"`: `"lock"` or truthy (simulate locked/missing OPFS)
 - `"unzipFull"`: simulate full storage during zip extraction
+- `"storeDelay"`: ms before the page looks for private storage (a slow check, as Firefox's can be)
 - `"hosted"`: simulate `https://` online mode (service worker + manifest) locally

@@ -1191,8 +1191,12 @@ var HandleStore = {
   }
 };
 
+var storeKnown;
 var Store = {
   available: false,
+  // resolved once available is known, which Firefox can take a while over on a busy computer: whatever chooses
+  // where to keep something waits for it
+  ready: new Promise(function (resolve) { storeKnown = resolve; }),
   session: 's' + Date.now().toString(36) + uid(),
   init: async function () {
     // held while this visit lasts, so other visits can tell it is still open (Recovery)
@@ -1208,6 +1212,7 @@ var Store = {
       });
     }
     var work = null;
+    if (DEBUG.storeDelay) await sleep(DEBUG.storeDelay); // testing: a slow check
     try {
       if (!navigator.storage || !navigator.storage.getDirectory) throw new Error('no private storage');
       var root = await navigator.storage.getDirectory();
@@ -1219,6 +1224,7 @@ var Store = {
         navigator.storage.persisted().then(function (ok) { if (!ok) navigator.storage.persist().catch(function () {}); }).catch(function () {});
       }
     } catch (e) { this.available = false; }
+    storeKnown();
     // (each step on its own: one that fails leaves the others, and the page, working)
     try {
       if (work) await this.cleanupStale(work);
@@ -2505,6 +2511,7 @@ var Unzip = {
   // avoids main-thread stalls, and pre-seeds crcCache with the verified CRC-32)
   unpack: async function (zip, ent, at, onProgress) {
     var base_ = ent.name.replace(/^.*\//, ''), id = 'u' + (++this.seq);
+    await Store.ready;
     var res = await Engine.unzip({
       zip: zip, at: at, csize: ent.csize, usize: ent.usize, crc: ent.crc,
       baseName: base_, session: Store.session, id: id, useOpfs: Store.available,
@@ -2579,6 +2586,7 @@ async function zipEntries(e) {
 // Streaming .7z archive unpacker via worker + LZMA SDK 23.01 (OPFS-backed, pre-seeds crcCache)
 async function un7zEntries(e) {
   var out = [], problems = [], skipped = [];
+  await Store.ready;
   var idBase = Unzip.seq;
   try {
     var res = await Engine.un7z({
@@ -4953,6 +4961,7 @@ async function prepareRun(job) {
   phases.workload = job.kind === 'create' ? tuningClass(job) : 'general';
   Tuning.select(phases.workload);
   if (job.subScan && await stopped(job.subScan)) return null;
+  if (await stopped(Store.ready)) return null;
   var runRootDir = outDir, runSegs = settings.storage === 'folder' && runRootDir ? jobOutSegs(job) : [];
   var runDir = runRootDir;
   if (settings.storage === 'folder' && runRootDir && runSegs.length) {
@@ -5705,6 +5714,7 @@ async function loadDat(file) {
 var DatStore = {
   dir: async function () { return (await navigator.storage.getDirectory()).getDirectoryHandle('chdman-dats', { create: true }); },
   save: async function (dat) {
+    await Store.ready;
     if (!Store.available) return;
     try {
       // Preserve the existing JSON format without a second catalog-sized object graph.
@@ -6709,6 +6719,7 @@ function cliParseText(text) {
 async function cliRun() {
   var args, c;
   if (!(await ensureFolder())) { toast('Choose an output folder first (Settings).', 'err'); return; }
+  await Store.ready;
   try {
     if (cli.textMode) args = cliParseText($('#cliText').value);
     else {
