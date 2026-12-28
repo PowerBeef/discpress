@@ -379,6 +379,33 @@ test('a running job can be cancelled and run again', async ({ app, page }) => {
   await expect(page.locator('#dock')).toBeVisible();
 });
 
+// A job the page hears nothing from may be stuck, and the card says so until it goes on. Time the page is hidden
+// doesn't count, as its workers may be paused then (iOS pauses them all).
+for (const hidden of [false, true]) {
+  test(`a job that goes silent ${hidden ? 'while the page is hidden isn\u2019t called stuck' : 'says so, until it goes on'}`, async ({ app, page }) => {
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (m, transfer) {
+        if (m.type !== 'run' || m.args[0] === 'info') return post.call(this, m, transfer);
+        window.goOn = () => post.call(this, m, transfer);
+      };
+    });
+    await app.open({ settings: { threads: 2 }, debug: { stallMs: 2000 } });
+    await app.add(fixture('ps1-single').add);
+    const card = app.jobs().first();
+    await app.settled(card);
+    if (hidden) await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }));
+    await card.locator('.job-foot button.primary').click();
+    await page.waitForFunction(() => window.goOn);
+    const note = card.getByText('No update for 2 seconds. You can wait, or cancel and try again with fewer CPU threads (Settings).');
+    if (hidden) { await page.waitForTimeout(4500); await expect(note).toHaveCount(0); }
+    else await expect(note).toBeVisible({ timeout: 8000 });
+    await page.evaluate(() => window.goOn());
+    await app.waitState(card, 'done', 60_000);
+    await expect(note).toHaveCount(0);
+  });
+}
+
 // Between the end of the conversion and the card saying so, the page records the result. A Cancel there left the
 // card running for ever, with a finished CHD behind it (found by tests/faults, seed 7; 2.3.1 had it too).
 test('Cancel comes too late while the finished result is being recorded', async ({ app, page }) => {

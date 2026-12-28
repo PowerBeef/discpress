@@ -5893,6 +5893,18 @@ var Engine = {
       }
     }) : null;
     var ackWait = null;
+    // Says when the job worker hasn't sent anything for a while, so that a stuck job doesn't just look slow. A
+    // helper that stops answering is replaced after a deadline of up to a minute, so wait longer with helpers.
+    // Time the page is hidden or the computer sleeps doesn't count: the workers may be paused then.
+    var stallMs = DEBUG.stallMs || (o.helpers > 0 ? 90000 : 30000), silent = 0, tickAt = Date.now();
+    var watch = o.onStall ? setInterval(function () {
+      var now = Date.now(), before = silent;
+      if (!document.hidden) silent += Math.min(now - tickAt, 2000);
+      tickAt = now;
+      if (before < stallMs && silent >= stallMs) {
+        o.onStall('No update for ' + Math.round(stallMs / 1000) + ' seconds. You can wait, or cancel and try again' + (o.helpers > 0 ? ' with fewer CPU threads (Settings).' : '.'));
+      }
+    }, 1000) : 0;
     // the worker could not read an input itself: read it here and send it over
     async function feedStage(m) {
       var blob = o.inputs[m.index].blob, step = 4 << 20;
@@ -5909,10 +5921,12 @@ var Engine = {
       }
     }
     function visibility() {
+      silent = 0; tickAt = Date.now();
       if (worker && !finished) worker.postMessage({ type: 'visibility', hidden: document.hidden });
     }
     function cleanup(hard, memBytes, aborted) {
       document.removeEventListener('visibilitychange', visibility);
+      clearInterval(watch);
       finished = true;
       // a chunk still waiting for the worker's answer: its staging ends (and lets go of the file)
       if (ackWait) { var a = ackWait; ackWait = null; a(); }
@@ -5927,7 +5941,7 @@ var Engine = {
     var promise = new Promise(function (resolve, reject) {
       rejectFn = reject;
       try { worker = self.borrowCoord(); }
-      catch (e) { reject(new Error('Could not start a background worker (' + e.message + '). If you opened this file directly, try another browser.')); return; }
+      catch (e) { clearInterval(watch); reject(new Error('Could not start a background worker (' + e.message + '). If you opened this file directly, try another browser.')); return; }
       var ports = [], hashPort = null;
       // a helper that can't start (WebAssembly out of memory, on iPhones especially) would leave the job
       // worker waiting for its results forever: stop the job instead
@@ -5956,6 +5970,7 @@ var Engine = {
       worker.onmessage = function (e) {
         var m = e.data;
         if (finished) return;
+        silent = 0;
         if (m.type.charAt(0) === 's' && m.type.charAt(1) === '-') { if (sink) sink.handle(m, worker); }
         else if (m.type === 'quarantine') stopHelper(m.index);
         else if (m.type === 'spare') m.helpers.forEach(stopHelper);
@@ -12621,6 +12636,7 @@ async function rebuildChd(job, r) {
     if (m.level !== 'debug') appendLog(job, m.message);
     if (/^A helper thread stopped/.test(m.message)) job.helperStopped = true;
   }
+  function stalled(text) { setProgress(job, null, text); }
   job.storageRefused = false;
   // 2-step CHD container/layout repair (extract to temp store -> re-create CHD -> clean temp store)
   var rfix = spec.rebuild, rMode = rfix.mode, tmpId = job.id + '-rtmp', tmpMode = Store.available ? 'opfs' : 'mem';
@@ -12635,7 +12651,7 @@ async function rebuildChd(job, r) {
     job.run = Engine.run({
       jobId: tmpId, dirPath: Store.claim(tmpId), args: extArgs, inputs: spec.inputs, writable: [],
       slots: rMode === 'dvd-to-cd' ? 2 : ((job.info && job.info.tracks) || 99) + 3, helpers: readHelpers(), outMode: tmpMode,
-      onStorage: storageGuard(job, tmpMode, spec.expected + memoryNeed(spec)), onNotice: repairNotice,
+      onStorage: storageGuard(job, tmpMode, spec.expected + memoryNeed(spec)), onNotice: repairNotice, onStall: stalled,
       onLine: function (s, t) { appendLog(job, t); },
       onProgress: function (t) { var m = /([\d.]+)% complete/.exec(t); if (m) setProgress(job, parseFloat(m[1]) * 0.4, 'Step 1 of 2: Extracting ' + parseFloat(m[1]).toFixed(1) + '%'); }
     });
@@ -12657,7 +12673,7 @@ async function rebuildChd(job, r) {
     if (rMode === 'cd-to-dvd-2048') crArgs.push('-hs', '2048');
     setProgress(job, 40, 'Step 2 of 2: Creating repaired CHD…');
     job.run = Engine.run({
-      onStorage: storageGuard(job, spec.outMode, heldBytes + spec.expected), onNotice: repairNotice,
+      onStorage: storageGuard(job, spec.outMode, heldBytes + spec.expected), onNotice: repairNotice, onStall: stalled,
       jobId: job.id, dirPath: Store.claim(job.id), args: crArgs, inputs: step2Inputs, writable: [],
       slots: 2, helpers: threadCount() > 1 ? threadCount() : 0, outMode: spec.outMode, outDir: runDir, agreed: agreed,
       onLine: function (s, t) { appendLog(job, t); },
@@ -12723,18 +12739,18 @@ function dropCheckpoint(job, r) {
 }
 function forgetStore(r) { return Store.removeJob(r.storeId, r.session !== Store.session ? r.session : undefined); }
 
-// Time, speed and progress of a run. quiet: nothing else notices if it stops (no helpers), so say so
-function runClock(job, quiet) {
-  var t0 = performance.now(), lastPhase = '', rates = [], heartbeat = t0;
+// Time, speed and progress of a run
+function runClock(job) {
+  var t0 = performance.now(), lastPhase = '', rates = [];
   var hiddenAt = document.hidden ? t0 : 0, hiddenMs = 0;
   function onRunVis() {
+    var now = performance.now();
     rates = [];
-    heartbeat = performance.now();
-    if (document.hidden) { if (!hiddenAt) hiddenAt = heartbeat; }
-    else if (hiddenAt) { hiddenMs += heartbeat - hiddenAt; hiddenAt = 0; }
+    if (document.hidden) { if (!hiddenAt) hiddenAt = now; }
+    else if (hiddenAt) { hiddenMs += now - hiddenAt; hiddenAt = 0; }
   }
   function progress(phase, pct, ratio) {
-    var now = heartbeat = performance.now();
+    var now = performance.now();
     if (phase !== lastPhase || (rates.length && pct < rates[rates.length - 1].pct)) rates = [];
     lastPhase = phase;
     if (!document.hidden) rates.push({ at: now, pct: pct });
@@ -12747,19 +12763,13 @@ function runClock(job, quiet) {
     setProgress(job, pct, phase + ' ' + pct.toFixed(1) + '%', bits);
     if (job === current) document.title = Math.floor(pct) + '% · ' + job.title + ' · Discpress';
   }
-  var monitor = !quiet ? null : setInterval(function () {
-    if (!document.hidden && performance.now() - heartbeat >= 30000 && job.state === 'running') {
-      setProgress(job, null, 'No update for 30 seconds. You can wait or cancel and retry.');
-      heartbeat = performance.now();
-    }
-  }, 5000);
   document.addEventListener('visibilitychange', onRunVis);
   return {
     progress: progress,
     restart: function () { rates = []; },
     ms: function () { return performance.now() - t0; },
     hiddenMs: function () { return hiddenMs + (hiddenAt ? performance.now() - hiddenAt : 0); },
-    stop: function () { clearInterval(monitor); document.removeEventListener('visibilitychange', onRunVis); }
+    stop: function () { document.removeEventListener('visibilitychange', onRunVis); }
   };
 }
 
@@ -12781,7 +12791,7 @@ async function convert(job, r) {
   if (job.aborted) { Recovery.running(null); endCanceled(job); return false; }
   r.writer = spec.cisoWrite ? 'ciso-write' : spec.xisoRepack ? 'xiso-repack' : spec.cdiExtract ? 'cdi-extract' : '';
   r.saved = null; r.suspect = false; r.workerError = ''; r.redump = []; r.startOver = false;
-  r.clock = runClock(job, !spec.helpers);
+  r.clock = runClock(job);
   phases.setupMs = performance.now() - phases.setupAt;
   delete phases.setupAt;
   startEngine(job, r);
@@ -12888,6 +12898,7 @@ function startEngine(job, r) {
         if (!/no result after a second deadline/.test(m.message)) r.suspect = true;
       }
     },
+    onStall: function (text) { setProgress(job, null, text); },
     onScan: function (f) { setProgress(job, null, 'Reading the ECM image\u2026 ' + Math.floor(f * 100) + '%'); },
     onStorage: storageGuard(job, spec.outMode, memoryNeed(Object.assign({}, spec, { outMode: 'mem' })))
   });
@@ -14395,6 +14406,7 @@ async function cliRun() {
         if (m) { barBox.classList.remove('indet'); barBox.setAttribute('aria-valuenow', Math.round(+m[1])); barI.style.width = m[1] + '%'; ptext.textContent = t.trim(); }
       },
       onNotice: function (m) { if (m.level !== 'debug') con.textContent += m.message + '\n'; },
+      onStall: function (text) { con.textContent += '[' + text + ']\n'; },
       onStorage: function (mode, reason) {
         if (cliMode !== 'opfs' || mode !== 'mem') return;
         var need = memoryNeed({ outMode: 'mem', slots: cliOut ? 1 : 0, expected: cliOut, writable: writable });
