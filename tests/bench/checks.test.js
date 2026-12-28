@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { compatibleBaseline, latestRun, logicalBytes, roleCosts, sameExtraction } from './checks.js';
+import { compatibleBaseline, latestRun, logicalBytes, roleCosts, sameExtraction, slowdown } from './checks.js';
 
 test('a correct subset missing the second audio file fails verification', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-test-'));
@@ -59,4 +59,15 @@ test('the image size comes from the CHD header, and only from a v5 one', t => {
   head.writeUInt32BE(4, 12);
   fs.writeFileSync(file, head);
   assert.throws(() => logicalBytes(file), /not a v5 CHD/);
+});
+
+test('a job is slower only if its median and its best run both are', () => {
+  const base = [10, 10.2, 11];
+  assert.equal(slowdown(base, base, 1.1).slower, false);
+  assert.equal(slowdown(base, [11.6, 11.9, 12], 1.1).slower, true);
+  assert.equal(slowdown(base, [10.1, 14, 15], 1.1).slower, false); // something else ran beside two of them
+  assert.equal(slowdown([10, 14, 15], [11.8, 12, 12], 1.1).slower, false);
+  assert.equal(slowdown(base, [9, 9, 9], 1.1).slower, false);
+  assert.equal(slowdown([0.3, 0.3, 0.31], [0.38, 0.38, 0.39], 1.1).slower, false); // under 0.1 s
+  assert.equal(slowdown([10, 12], [11, 13], 1.1).ratio, 12 / 11);
 });

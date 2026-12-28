@@ -44,3 +44,12 @@ export function roleCosts(run, bytes) {
 export function latestRun(names) {
   return names.filter(n => /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-.*\.json$/.test(n)).sort().pop();
 }
+
+// Whether `next` takes longer than `base` by more than the limit (1.1: a tenth): the median and the best run both do,
+// and by more than 0.1 s, which starting the workers alone can vary by.
+export function slowdown(base, next, limit) {
+  const median = times => { const s = [...times].sort((a, b) => a - b); return (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2; };
+  const best = times => Math.min(...times);
+  const over = figure => figure(next) > figure(base) * limit && figure(next) - figure(base) > 0.1;
+  return { ratio: median(next) / median(base), best: best(next) / best(base), slower: over(median) && over(best) };
+}

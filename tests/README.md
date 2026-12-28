@@ -245,6 +245,14 @@ make -s -C wasm -j4 T=native M=../engine/mame O=../build/obj-profile NATIVE=../b
 build/chdman-profile createdvd -i tests/.cache/fixtures/frwl.iso -o tests/.cache/profile.chd -hs 2048 -np 1
 ```
 
+## Slower than the last release? (`bench/compare.js`)
+
+`npm run bench:compare` runs the same 16 conversions, checks and extractions in the last release's page and in `dist/discpress.html`, by turns on the same machine, and compares the times as ratios. A job is slower if both its median and its best time are, by more than 10% and 0.1 s. Those that look slower after three rounds get up to six more before the script says so and fails. Creating a CD, music, 64 MB of the browser's own program file and a DVD covers every preset; the made-up discs alone would hide what real data costs. It also shows how much larger or smaller the files are.
+
+By the times of a page run against itself, one run in 800 fails for nothing, and a page that is 15% slower in everything nearly always fails. 15% in a single job is found about every other time, so look at the table too.
+
+`--base v2.3.1` or `--base page.html` compares with another page, `--only create,audio` runs only some jobs and `--json` keeps the times. All of it takes about ten minutes on two cores. `.github/workflows/speed.yml` runs it on x86 and on ARM when the page changes, and weekly. If a slowdown is meant, say so in the commit: the next release is what later pages are compared with.
+
 ## Interaction benchmark
 
 From the project root, generate the synthetic inputs and measure the committed page.

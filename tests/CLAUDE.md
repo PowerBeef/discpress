@@ -54,4 +54,5 @@ Use `npm run bench:dev -- --quick --compare latest` when there is a comparable b
   - `.github/workflows/layouts.yml`: `tests/layouts/random_layouts.py` weekly with new discs (`ci.yml` runs a few fixed ones). Run it after any change to `cdrom.cpp` or `chdman.cpp`'s CD commands.
   - `.github/workflows/browsers.yml`: the suite in Firefox and WebKit (`EXTRA_BROWSERS=1`) when `dist/`, `tests/` or `web/` change, and weekly. Name a download with `downloadName` (`support/app.js`), not `suggestedFilename()`: Playwright's WebKit changes it.
   - `.github/workflows/sanitizers.yml`: `ui/engine.spec.js` with `CHDMAN_ENGINE=../build/chdman-san` and `CDPROBE_ENGINE=../build/cdprobe-san` (ASan + LSan + UBSan).
-  - `.github/workflows/rebuild.yml`: clean Emscripten `6.0.10` rebuild verifying byte-identical `dist/discpress.html`.
+  - `.github/workflows/rebuild.yml`: clean Emscripten `6.0.10` rebuild verifying byte-identical `dist/discpress.html`, and `tests/loops/check.sh`, the engine's rewritten inner loops against MAME 0.289's, in WebAssembly too. Extend it when you rewrite another one.
+  - `.github/workflows/speed.yml`: `tests/bench/compare.js`, the page against the last release's on x86 and ARM (`npm run bench:compare`). Run it after a change to the engine, the workers or the scheduler.

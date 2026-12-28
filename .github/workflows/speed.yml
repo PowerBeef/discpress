@@ -1,0 +1,77 @@
+# Is the page slower than the last release's? tests/bench/compare.js runs the same conversions in both, by turns, on
+# one machine and compares the times as ratios, so that it doesn't matter how fast the machine is. On x86 and on ARM,
+# as phones have: a loop that is faster on one can be slower on the other. The table is in the run's summary.
+# Runs when the page changes, weekly, and on demand against any release. A release doesn't wait for it.
+name: Speed
+
+on:
+  push:
+    branches: [main]
+    paths: ['dist/**', 'tests/bench/**', '.github/workflows/speed.yml']
+  pull_request:
+    paths: ['dist/**', 'tests/bench/**', '.github/workflows/speed.yml']
+  schedule:
+    - cron: '47 4 * * 4'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The release to compare with, such as v2.4.2 (empty for the last one)
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speed-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      BASE: ${{ inputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # (the two newest: this commit can be the last release itself)
+      - name: The pages of the last releases
+        run: |
+          for tag in $BASE $(git ls-remote --tags --refs --sort=-v:refname origin 'v*' | head -2 | sed 's|.*refs/tags/||'); do
+            git fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
+          done
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: numpy, for the synthetic test discs
+        run: pip install numpy==2.4.6
+      - name: Playwright and Chromium
+        working-directory: tests
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: The same conversions in both pages
+        working-directory: tests
+        run: |
+          status=0
+          node bench/compare.js ${BASE:+--base "$BASE"} --json times.json > table.md || status=$?
+          { echo "### ${{ matrix.os }}"; echo; cat table.md; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - name: The times
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: times-${{ matrix.os }}
+          path: tests/times.json
+          if-no-files-found: ignore
+          retention-days: 30
