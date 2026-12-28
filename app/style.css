@@ -355,17 +355,17 @@ details.opts[open] > .fields { margin-top: 10px; }
 .ident-check { color: var(--muted); margin-top: 4px; }
 .note.ident select { background-color: var(--surface); }
 
-/* progress: arcade block meter */
+/* progress: arcade block meter. While a conversion runs, only transform and opacity are animated: with any other
+   property the browser works out the page again sixty times a second, which with hundreds of cards in the list took
+   half the time of a queue of small games. So the bar fills in steps, a few each second */
 .prog { display: grid; gap: 8px; }
 .bar { height: 16px; border-radius: 6px; background: var(--surface-2); border: 2px solid var(--edge); overflow: hidden; position: relative; }
 .bar i {
   position: absolute; left: 2px; top: 2px; bottom: 2px; width: 0; max-width: calc(100% - 4px); border-radius: 2px;
   background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--accent-3));
   -webkit-mask: repeating-linear-gradient(90deg, #000 0 9px, transparent 9px 12px); mask: repeating-linear-gradient(90deg, #000 0 9px, transparent 9px 12px);
-  transition: width .16s linear;
 }
 .bar.indet i { left: 0; width: 30%; animation: indet 1.3s infinite linear; }
-/* moved, not re-laid out: a transform runs off the main thread */
 @keyframes indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(340%); } }
 .ptext { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font: 600 .8125rem/1.4 var(--body); font-variant-numeric: tabular-nums; color: var(--muted); }
 .ptext b { margin-right: auto; font-size: .9375rem; color: var(--text); font-weight: 800; }
@@ -395,11 +395,11 @@ code.cmd { display: block; font: 0.7812rem/1.55 var(--mono); background: var(--s
 .job-foot .btn.fit { flex: 0 0 auto; min-height: 44px; }
 .job-foot .state { margin-right: auto; font: 700 0.75rem/1 var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
 .dot { width: 9px; height: 9px; border-radius: 2px; background: var(--muted); display: inline-block; }
-.dot.run { background: var(--accent); animation: blink 1s steps(2, start) infinite; }
+.dot.run { background: var(--accent); animation: blink 1s step-end infinite; }
 .dot.ok { background: var(--ok); }
 .dot.err { background: var(--err); }
 .dot.warn { background: var(--warn); }
-@keyframes blink { to { visibility: hidden; } }
+@keyframes blink { 50% { opacity: 0; } }
 
 /* Batch actions share the queue's scroll area, even with Safari's toolbar open. */
 .dock { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }

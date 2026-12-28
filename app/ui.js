@@ -2128,7 +2128,7 @@ function renameOutputs(job) {
   var to = outBase(job);
   if (from === to) return;
   job.outputs.forEach(function (o) { if (o.name.indexOf(from + '.') === 0) o.name = to + o.name.slice(from.length); });
-  if (job.state === 'done') { Recovery.finished(job); refreshDiscSets(); }
+  if (job.state === 'done') { Recovery.finished(job); refreshDiscSets(job, true); }
 }
 function identNote(job) {
   if (job.identState === 'pending' || job.identState === 'running') {
@@ -2212,7 +2212,7 @@ function identNote(job) {
             if (from !== to && !job.outputs.some(function (o) { return o.downloaded || o.kind === 'disk'; })) {
               job.outputs.forEach(function (o) { if (o.name.indexOf(from + '.') === 0) o.name = to + o.name.slice(from.length); });
               Recovery.finished(job);
-              refreshDiscSets();
+              refreshDiscSets(job, true);
             }
           } else {
             job.opts.out = id.name;
@@ -4479,9 +4479,18 @@ function playlistRow(set) {
     (set.sys === 'ps1' ? ' (On MiSTer PSX, put the CHDs together in one game folder instead.)' : '')),
     el('div', { class: 'row end', style: 'margin-top:6px' }, btn));
 }
-// a disc finishing, renamed or removed changes its game's playlist, shown on the first disc's card
-function refreshDiscSets() {
-  jobs.forEach(function (j) { if ((j.kind === 'create' || (j.kind === 'chd' && (j.action === 'rename' || j.action === 'repair'))) && j.state === 'done' && j.ui) renderResult(j); });
+// A disc finishing, renamed or removed changes its game's playlist, shown on the first disc's card. Draws that
+// job's result again, and those of its game's other discs, not the whole list: a queue of hundreds would redraw
+// every finished card each time one more finishes. After a new name the game may be another one: then, and without
+// a job (a setting), every card of a disc of several.
+function refreshDiscSets(job, renamed) {
+  var me = job && discOf(job);
+  if (job && job.ui && jobs.indexOf(job) >= 0) renderResult(job);
+  if (job && !me && !renamed) return;
+  jobs.forEach(function (j) {
+    var d = j !== job && j.ui && discOf(j);
+    if (d && (!me || renamed || d.key === me.key)) renderResult(j);
+  });
 }
 
 /* ---------- CHD Library Health Auditor summary banner ---------- */
@@ -4911,7 +4920,7 @@ function removeJob(job, silent, keepFiles, defer) {
   jobs.forEach(function (o) { if (o.parentJob === job) { o.parentJob = null; refreshJob(o); } });
   if (defer) return;
   if (jobs.length < 3) jobs.forEach(function (j) { if (j.ui && (j.ui.compact || !j.ui.expand.hidden)) refreshJob(j, true); });
-  if (job.state === 'done') refreshDiscSets();
+  if (job.state === 'done') refreshDiscSets(job);
   renderChdAudit();
   updateDock();
   updateTabCount();
@@ -4934,7 +4943,7 @@ async function pump() {
   finally {
     current = null;
     job.run = null;
-    if (job.state === 'done') refreshDiscSets();
+    if (job.state === 'done') refreshDiscSets(job);
     if (!queue.length) {
       releaseWake();
       document.title = 'Discpress';
