@@ -44,8 +44,9 @@ function same(fx, out) {
   if (ref) expect(sha1File(out)).toBe(sha1File(ref));
 }
 
-// which inputs the helpers read: files as they are, also joined ones; not those the job worker decodes
-const PLANNED = { 'ps2-dvd': true, 'ps1-multitrack': true, 'cue-motorola': true, 'cue-shared-file': true, 'dreamcast-gdi': true, 'psp-cso': false, 'ps1-ecm': false };
+// which inputs the helpers read: files as they are, also joined ones, and compressed ISOs (CSO v1; v2 with LZ4 and
+// deflate in 16 KB blocks on 4-byte borders; ZSO); not those the job worker decodes
+const PLANNED = { 'ps2-dvd': true, 'ps1-multitrack': true, 'cue-motorola': true, 'cue-shared-file': true, 'dreamcast-gdi': true, 'psp-cso': true, 'psp-cso2': true, 'psp-zso': true, 'ps1-ecm': false };
 for (const [key, planned] of Object.entries(PLANNED)) {
   test(`${key}: ${planned ? 'the helpers read the source' : 'the job worker reads the source'}, with and without a hash worker`, async ({ app, page }) => {
     for (const hashWorker of [true, false]) {
@@ -63,20 +64,44 @@ for (const [key, planned] of Object.entries(PLANNED)) {
 test('with the source plan switched off the job worker reads, as before, and the CHD is the same', async ({ app, page }) => {
   await app.open({ settings: { target: 'universal', threads: 3 }, debug: { sourcePlan: false, hashWorker: false } });
   const last = await metrics(page);
-  const { fx, out } = await create(app, 'ps1-multitrack');
-  same(fx, out);
-  expect((await last()).planned).toBe(false);
+  for (const key of ['ps1-multitrack', 'psp-cso2']) {
+    const { fx, card, out } = await create(app, key);
+    same(fx, out);
+    expect((await last()).planned).toBe(false);
+    await card.locator('.job-head .icon-btn').click();
+    await expect(app.jobs()).toHaveCount(0);
+  }
 });
 
-test('hunks a helper cannot read are read by the job worker', async ({ app, page }) => {
-  await app.open({ settings: { target: 'universal', threads: 3 }, debug: { failHelpers: 'unread' } });
-  const last = await metrics(page);
-  const { fx, card, out } = await create(app, 'ps2-dvd');
-  same(fx, out);
-  const m = await last();
-  expect(m.planned).toBe(true);
-  expect(m.batches[0]).toBeGreaterThan(0); // it still compresses what the job worker read
-  await expect(card.locator('.result')).toContainText('Done.');
+for (const key of ['ps2-dvd', 'ps2-cso']) {
+  test(`${key}: hunks a helper cannot read are read by the job worker`, async ({ app, page }) => {
+    await app.open({ settings: { target: 'universal', threads: 3 }, debug: { failHelpers: 'unread' } });
+    const last = await metrics(page);
+    const { fx, card, out } = await create(app, key);
+    same(fx, out);
+    const m = await last();
+    expect(m.planned).toBe(true);
+    expect(m.batches[0]).toBeGreaterThan(0); // it still compresses what the job worker read
+    await expect(card.locator('.result')).toContainText('Done.');
+  });
+}
+
+test('a compressed ISO as a CD CHD: the helpers spread its sectors over CD frames', async ({ app, page }) => {
+  await app.open({ settings: { target: 'universal', threads: 3, rename: false } });
+  const last = await metrics(page), made = [];
+  for (const name of ['agent.iso', 'agent.cso']) {
+    await app.add([name]);
+    const card = app.jobs().first();
+    await app.settled(card);
+    await card.locator('details.opts summary').click();
+    await card.locator('label.field', { hasText: 'Create as' }).locator('select').selectOption('cd');
+    await app.run(card);
+    expect((await last()).planned).toBe(true);
+    made.push(sha1File((await app.downloads(card))[0].path));
+    await card.locator('.job-head .icon-btn').click();
+    await expect(app.jobs()).toHaveCount(0);
+  }
+  expect(made[1]).toBe(made[0]);
 });
 
 test('a hash worker that fails costs a second try, not the CHD', async ({ app }) => {

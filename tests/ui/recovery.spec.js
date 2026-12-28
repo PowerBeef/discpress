@@ -321,7 +321,7 @@ for (const [threads, change, from = 'iso'] of [[1], [4], [4, '', 'cd'], [1, '', 
 // In the background the page saves a checkpoint every 256 hunks, but chdman reads half a work buffer at a time, 1,024
 // hunks of a DVD. Going on from between two reads ran past the buffer when chdman read the source itself: the CHD had
 // wrong data, and its own checksum of it (2.4.0 to 2.4.2, with a hashing worker)
-test('a compressed ISO goes on from a checkpoint in the middle of a read', async ({ app, page }) => {
+test('a source the job worker reads goes on from a checkpoint in the middle of a read', async ({ app, page }) => {
   await page.addInitScript(() => {
     const W = window.Worker;
     window.Worker = class extends W {
@@ -335,7 +335,7 @@ test('a compressed ISO goes on from a checkpoint in the middle of a read', async
       }
     };
   });
-  await app.open({ settings: { threads: 3, rename: false, target: 'universal' }, debug: { hashWorker: true } });
+  await app.open({ settings: { threads: 3, rename: false, target: 'universal' }, debug: { hashWorker: true, sourcePlan: false } });
   const src = SOURCES.cso;
   await app.add(src.add);
   const card = app.jobs().first();

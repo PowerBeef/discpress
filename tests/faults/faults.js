@@ -33,7 +33,7 @@ const at = (from, len) => iso.subarray(from, from + len);
 const noise = n => crypto.createHash('shake256', { outputLength: n }).update('faults').digest();
 // data of every kind, repeats and a stretch of zeros: 10 MB, more than chdman's work buffer (8 MB)
 fs.writeFileSync(path.join(dir, 'dvd.iso'), Buffer.concat([at(0, 3 << 20), noise(2 << 20), at(9 << 20, 4 << 20), Buffer.alloc(512 << 10), at(9 << 20, 512 << 10)]));
-// and the same as a CSO, which only the job worker can read (version 1: a header, where each 2 KB block is, the blocks)
+// and the same as a CSO (version 1: a header, where each 2 KB block is, the blocks)
 {
   const image = fs.readFileSync(path.join(dir, 'dvd.iso')), n = image.length / 2048, head = Buffer.alloc(24 + 4 * (n + 1)), blocks = [];
   head.write('CISO', 0, 'latin1');
@@ -200,12 +200,13 @@ function plan() {
     // all the time it wants)
     stride: pick([256, 600, 1100, 1100]), hidden: op === 'create' && ['none', 'cancel', 'reload'].includes(kind) && !rnd(2),
     cso: op === 'create' && disc === 'dvd' && !rnd(2),
+    jobReads: !rnd(3), // (the job worker reads the source, as it does for ECM images or files copied first)
   };
 }
 async function settings(run) {
   await page.evaluate(run => {
     localStorage.setItem('chdman-web-settings', JSON.stringify({ target: 'universal', rename: false, threads: run.threads }));
-    localStorage.setItem('chdman-web-debug', JSON.stringify({ ...JSON.parse(localStorage.getItem('chdman-web-debug')), hashWorker: run.hashWorker, ckptStride: run.stride }));
+    localStorage.setItem('chdman-web-debug', JSON.stringify({ ...JSON.parse(localStorage.getItem('chdman-web-debug')), hashWorker: run.hashWorker, ckptStride: run.stride, sourcePlan: !run.jobReads }));
   }, run);
 }
 async function check(run, state) {

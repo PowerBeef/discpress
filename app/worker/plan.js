@@ -6,14 +6,15 @@
 // planSource joins that with the parts each file is made of. A plan is plain data and Blobs, so it can be
 // posted to a worker, and nothing here needs a browser: tests/plan/plan.test.js runs it in Node.
 //   parts: [{ blob: an index into blobs, or -1 for zeros, at: where in that blob, len: bytes }]
+// A blob can be a CSO or ZSO (packed[index]): then at and len count bytes of the ISO in it, and read unpacks them.
 var SWAP_BYTES = 2352;
 
-// runs: chdman's; parts(name): what a file is made of, as [{ blob: Blob or null, at, len }], or null when
+// runs: chdman's; parts(name): what a file is made of, as [{ blob: Blob or null, at, len, ciso }], or null when
 // only the job worker can read it. Returns the plan, or null: then chdman reads the source itself, and
 // reports what is wrong with it.
 function planSource(runs, logical, hunkBytes, parts) {
   if (!runs.length || !(logical > 0) || !(hunkBytes > 0)) return null;
-  var plan = { hunkBytes: hunkBytes, logical: logical, blobs: [], files: [], runs: [] }, fileOf = Object.create(null), end = 0;
+  var plan = { hunkBytes: hunkBytes, logical: logical, blobs: [], packed: [], files: [], runs: [] }, fileOf = Object.create(null), end = 0;
   for (var i = 0; i < runs.length; i++) {
     var r = runs[i], packed = r.srcUnit === 1 && r.dstUnit === 1;
     if (!(r.file in fileOf)) {
@@ -23,7 +24,7 @@ function planSource(runs, logical, hunkBytes, parts) {
       fileOf[r.file] = plan.files.length;
       plan.files.push(list.map(function (p) {
         var b = -1;
-        if (p.blob) { b = plan.blobs.indexOf(p.blob); if (b < 0) b = plan.blobs.push(p.blob) - 1; }
+        if (p.blob) { b = plan.blobs.indexOf(p.blob); if (b < 0) { b = plan.blobs.push(p.blob) - 1; plan.packed.push(!!p.ciso); } }
         var part = { blob: b, at: p.at, len: p.len, from: size };
         size += p.len;
         return part;

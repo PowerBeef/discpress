@@ -120,13 +120,23 @@ function attachHelper(msg) {
   hs.unread = !!msg.unread;
   hs.spoil = !!msg.spoil;
   hs.plan = hs.chd = null;
+  hs.isos = [];
   if (!hs.port) {
     postMessage({ type: 'detached', memBytes: hs.M.HEAPU8.buffer.byteLength });
     return;
   }
   var M = hs.M, port = hs.port;
   function readBlob(index, at, len) {
-    return readNow(hs.plan.blobs[index], at, at + len);
+    var blob = hs.plan.blobs[index];
+    if (!hs.plan.packed[index]) return readNow(blob, at, at + len);
+    var iso = hs.isos[index];
+    if (!iso) {
+      // (without BlobStore's cache: this helper reads a piece here and there, once each)
+      iso = hs.isos[index] = new CisoStore({ sizeV: blob.size, read: function (dst, pos, n) { dst.set(readNow(blob, pos, pos + n)); return n; } });
+      iso.setModule(M);
+      iso.reported = true; // the job worker reads what this helper can't, and says what is wrong
+    }
+    return iso.unpack(at, len);
   }
   // the source's hunks from m.first on, in m.data (which comes with the message when there is one to use again)
   function readHunks(m, n) {
@@ -167,11 +177,11 @@ function attachHelper(msg) {
         port.postMessage({ type: 'initialized', role: 'init', gen: 1 });
         return;
       }
-      if (m.type === 'source') { hs.plan = m.plan; return; }
+      if (m.type === 'source') { hs.plan = m.plan; hs.isos = []; return; }
       if (m.type === 'check') {
         // are these hunks still what a checkpoint was made from? 1 = yes, 0 = no, -1 = can't read them
         var same = -1, sums = 0, bytes = null;
-        try { bytes = readHunks(m, m.n); } catch (err) { /* the job worker reads them */ }
+        try { bytes = readHunks(m, m.n); } catch (err) { if (err instanceof WebAssembly.RuntimeError) throw err; /* else the job worker reads them */ }
         if (bytes) {
           var room = M._wasm_helper_inbuf_batch(m.n);
           if (!room) throw new Error('helper batch allocation failed');
@@ -197,7 +207,11 @@ function attachHelper(msg) {
         else {
           // hunks from m.first on, for this helper to read
           try { data = readHunks(m, n); }
-          catch (err) { port.postMessage({ type: 'unread', id: m.id, message: errText(err) }); return; }
+          catch (err) {
+            if (err instanceof WebAssembly.RuntimeError) throw err;
+            port.postMessage({ type: 'unread', id: m.id, message: errText(err) });
+            return;
+          }
         }
         var inbuf = M._wasm_helper_inbuf_batch(n);
         var outbuf = M._wasm_helper_outbuf_batch(n);

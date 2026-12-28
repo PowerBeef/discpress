@@ -36,7 +36,7 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker/`, `s
   - Original Xbox `.iso` (XGD1 `0x18300000` or un-scrubbed XISO `0`) defaults to creating a scrubbed `.xiso.iso` for `xemu` via pure-JS `xiso-repack` (preserving exact XDVDFS AVL trees and `FILETIME`).
   - ECM `<name>.ecm` stands for `<name>` (referenced by a descriptor or a lone `.bin` via `trackFile`), flagged `ecm`.
   - PS1 `EBOOT.PBP` creates one job per disc; `sniffPbp` reads each disc's TOC into a cue sheet and flags the image `pbp`.
-  - `.zip` and `.7z` archives join the picked file list (`zipEntries`, `un7zEntries`): worker-side streaming into OPFS `chdman-unzip/` (else memory up to `UNZIP_MEM_MAX`) verifies CRC-32s and pre-seeds `crcCache`.
+  - `.zip` and `.7z` archives join the picked file list (`zipEntries`, `un7zEntries`): worker-side streaming into OPFS `chdman-unzip/` (else memory up to `UNZIP_MEM_MAX`) through a `FileSink`, which verifies CRC-32s with the engine's `crc32` and pre-seeds `crcCache`.
   - Unsupported formats (`UNSUPPORTED`: `.mdx`, `.isz`, `.hdi`, `.nhd`, `.vhd`, `.rar`) produce an explanatory card instead of being ignored.
 - **Target Environments, CHD Auditor & Reversible Repairs:**
   - `#targetSelect` in `#chips` (mirrored by `#setTarget` in `#settings`) selects one of 7 `TARGETS` (`auto` by default, `universal`, `fast-universal`, `esde-modern`, `handheld-linux`, `mister`, `legacy`), coordinating default preset, PS2 CD/DVD mode, reversible layout repairs, `--keepcue`, and `.m3u` folder layouts (`flat`, `esde`, `discs`, `minui`); `settings.folderLayout` (`flat`, `tree`, `console` via `CONSOLE_DIRS`) controls folder organization.
@@ -96,7 +96,7 @@ Custom Emscripten filesystem (`makeFS`) backends (12 stores):
 - `ZeroStore` & `ConcatStore`: virtual zero-filled sectors and spliced multi-source segments for reversible Tier-X repairs (`buildRepairedCueJob`).
 - `StrideSliceStore`: reads fixed-stride sectors from Alcohol `.mdf` / interleaved subchannel images.
 - `AudioStore`: windowed WASM audio decoding (`wasm/audio.cpp`) into 44.1 kHz 16-bit LE stereo PCM. `AUD_DAMAGED` (-2) from `wasm_aud_open` or `wasm_aud_read` stops the job and names the file. Never pad or shorten a damaged track.
-- `CisoStore`: reads CSO v1/v2 or ZSO as an ISO (deflate via `wasm_inflate_raw`, LZ4 via WASM `wasm_lz4_block` with JS `lz4Block` fallback; also used by `reader` and `crc`).
+- `CisoStore`: reads CSO v1/v2 or ZSO as an ISO, all the blocks of a read with one call to `wasm_ciso_unpack`, and the index of the blocks piece by piece. Also used by `reader`, `crc` and the helpers (`unpack`).
 - `PbpStore`: reads a PS1 PBP disc as its raw image (16-sector blocks, deflated via `wasm_inflate_raw` or stored).
 - `EcmStore`: scans ECM chunk headers placing checkpoints every 1 MiB, rebuilds sync/headers/EDC/ECC windows via `wasm_ecm_decode` (`wasm/ecm.cpp`), verifies final EDC, emits `scan` progress messages to prevent reader timeouts; also serves `reader` and `crc`.
 - `CrcStore` (`outMode: 'crc'`): checksums outputs without storing bytes—fallback used by `redumpCheck` (`extractcd --redump` / `extractdvd`) only if single-pass `verify --redump` emits no `Redump:` lines.
@@ -105,7 +105,7 @@ Custom Emscripten filesystem (`makeFS`) backends (12 stores):
 
 **Who reads and who hashes (create).** chdman describes its input as runs of units (`parSourceRun`), and `planSource` turns them into pieces of the picked files. With a plan, a batch carries hunk numbers and no data: the helper reads its own hunks with `FileReaderSync`, compresses them and returns the bytes, and the job worker puts the batches back in order for the SHA-1.
 
-- There is a plan when every input is a `BlobStore`, a `ZeroStore` or a `ConcatStore` of those (`storeParts`). For the others (CSO, ECM, PBP, audio, stride and staged inputs) the job worker reads and copies hunks into the batches, as before 2.4.
+- There is a plan when every input is a `BlobStore`, a `CisoStore` of one (the helpers unpack its blocks: `plan.packed`), a `ZeroStore` or a `ConcatStore` of those (`storeParts`). For the others (ECM, PBP, audio, stride and staged inputs) the job worker reads and copies hunks into the batches, as before 2.4.
 - The SHA-1 runs in a **hash worker** when the job has at least 3 helpers on a computer with at least 4 cores (`wantsHashWorker`), else in the job worker. The engine asks for the hash state at a checkpoint and at the end, and waits until it is there (`parHashState`).
 - Batches wait when hashing is more than 32 MiB behind.
 - A helper that can't read its hunks answers `unread`. chdman then reads them itself and, if it can't either, reports the error with its own words.

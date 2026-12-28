@@ -55,10 +55,12 @@ BlobStore.prototype.read2 = function (dst, pos, len) {
   return done;
 };
 
-// What a store is made of, for the source plan (planSource): parts of Blobs, and zeros. Null when only
-// the job worker can read it: decoded or strided data, and copies in private storage, which it has locked.
+// What a store is made of, for the source plan (planSource): parts of Blobs, zeros, and parts of the ISOs in
+// CSO or ZSO Blobs (ciso). Null when only the job worker can read it: other decoded or strided data, and copies
+// in private storage, which it has locked. (Blocks far bigger than usual aren't worth unpacking for each batch)
 function storeParts(store) {
   if (store instanceof BlobStore) return [{ blob: store.blob, at: 0, len: store.sizeV }];
+  if (store instanceof CisoStore) return store.base instanceof BlobStore && store.bs <= 65536 ? [{ blob: store.base.blob, at: 0, len: store.sizeV, ciso: true }] : null;
   if (store instanceof ZeroStore) return [{ blob: null, at: 0, len: store.sizeV }];
   if (!(store instanceof ConcatStore)) return null;
   var list = [];
@@ -68,7 +70,7 @@ function storeParts(store) {
     for (var k = 0; k < inner.length && left > 0; k++) {
       if (from >= inner[k].len) { from -= inner[k].len; continue; }
       var n = Math.min(left, inner[k].len - from);
-      list.push({ blob: inner[k].blob, at: inner[k].at + from, len: n });
+      list.push({ blob: inner[k].blob, at: inner[k].at + from, len: n, ciso: inner[k].ciso });
       left -= n; from = 0;
     }
     if (left > 0) return null;
@@ -373,10 +375,11 @@ AudioStore.prototype.read = function (dst, pos, len) {
   return done;
 };
 
-// A CSO (CISO, versions 1 and 2) or ZSO (ZISO) compressed ISO, read as the ISO itself: blocks are
-// decompressed as they are read, a chunk of them at a time (chunkBytes, 4 MiB by default; formats:
-// maxcso's README_CSO/ZSO). Deflate blocks go through the module's zlib (setModule); LZ4 blocks are
-// decoded here. `label` names the file in the message about a damaged block.
+// A CSO (CISO, versions 1 and 2) or ZSO (ZISO) compressed ISO, read as the ISO itself (formats: maxcso's
+// README_CSO/ZSO). One call to the engine (setModule) unpacks all the blocks of a read, or of the chunk that a
+// smaller read lies in (chunkBytes, 1 MiB by default). The index of the blocks is read piece by piece: a helper
+// needs only the part for its batches. `label` names the file in the message about a damaged block.
+var CISO_PAGE = 16384; // entries of the index in a piece
 function CisoStore(base, chunkBytes, label) {
   var h = new Uint8Array(24), dv;
   if (base.read(h, 0, 24) !== 24) throw new Error('not a CSO/ZSO image');
@@ -393,13 +396,10 @@ function CisoStore(base, chunkBytes, label) {
   this.shift = Math.pow(2, h[21]);
   if (!this.bs || this.bs > (1 << 24) || this.bs % 2048) throw new Error('unusual CSO block size ' + this.bs);
   this.nblocks = Math.ceil(this.sizeV / this.bs);
-  // (an index longer than the file, from a damaged header, isn't allocated: it can't be read anyway)
-  if (base.sizeV != null && 24 + (this.nblocks + 1) * 4 > base.sizeV) throw new Error('truncated CSO index');
-  var raw = new Uint8Array((this.nblocks + 1) * 4);
-  if (base.read(raw, 24, raw.length) !== raw.length) throw new Error('truncated CSO index');
-  this.index = new Uint32Array(raw.buffer);
+  if (24 + (this.nblocks + 1) * 4 > base.sizeV) throw new Error('truncated CSO index');
+  this.pages = new Map();
   this.readonly = true;
-  this.chunkBlocks = Math.max(1, Math.floor((chunkBytes || 4 << 20) / this.bs));
+  this.chunkBlocks = Math.max(1, Math.floor((chunkBytes || 1 << 20) / this.bs));
   this.chunks = [];   // the two most recent chunks: {first, data}
   this.M = null;
   this.label = label || 'the image';
@@ -420,76 +420,54 @@ function wasmAlloc(M, n) {
   if (!p) throw new Error('Out of memory: the browser gave this job no more memory. Close other tabs and try again.');
   return p;
 }
-CisoStore.prototype.setModule = function (M) {
-  this.M = M;
-  this.srcCap = this.bs + 64;
-  this.src = wasmAlloc(M, this.srcCap);
-  this.dst = wasmAlloc(M, this.bs);
-};
-CisoStore.prototype.free = function () {
-  if (this.M) {
-    if (this.src) { this.M._free(this.src); this.src = 0; }
-    if (this.dst) { this.M._free(this.dst); this.dst = 0; }
+CisoStore.prototype.setModule = function (M) { this.M = M; };
+CisoStore.prototype.free = function () { this.chunks = []; this.pages.clear(); };
+// count entries of the index from block first on
+CisoStore.prototype.entries = function (first, count) {
+  var out = new Uint32Array(count), done = 0;
+  while (done < count) {
+    var pi = Math.floor((first + done) / CISO_PAGE), at = first + done - pi * CISO_PAGE, page = this.pages.get(pi);
+    if (!page) {
+      page = new Uint32Array(Math.min(CISO_PAGE, this.nblocks + 1 - pi * CISO_PAGE));
+      if (this.base.read(new Uint8Array(page.buffer), 24 + pi * CISO_PAGE * 4, page.length * 4) !== page.length * 4) throw this.damaged(first);
+      if (this.pages.size > 3) this.pages.delete(this.pages.keys().next().value);
+      this.pages.set(pi, page);
+    }
+    var n = Math.min(count - done, page.length - at);
+    out.set(page.subarray(at, at + n), done);
+    done += n;
   }
-  this.srcCap = 0;
-  this.chunks = [];
+  return out;
 };
-// the block's stored bytes start and length, and how they are stored: 0 raw, 1 deflate, 2 LZ4
-CisoStore.prototype.block = function (b) {
-  var e = this.index[b], next = this.index[b + 1];
-  var start = (e & 0x7fffffff) * this.shift, len = (next & 0x7fffffff) * this.shift - start;
-  var high = e >>> 31, how;
-  if (this.zso) how = high ? 0 : 2;
-  else if (this.v2) how = len >= this.bs ? 0 : high ? 2 : 1;
-  else how = high ? 0 : 1;
-  return { start: start, len: len, how: how };
+// len bytes of the ISO from pos on, in a buffer of their own
+CisoStore.prototype.unpack = function (pos, len) {
+  var M = this.M, bs = this.bs, shift = this.shift, first = Math.floor(pos / bs), last = Math.ceil((pos + len) / bs), n = last - first;
+  var index = this.entries(first, n + 1), start = (index[0] & 0x7fffffff) * shift, end = (index[n] & 0x7fffffff) * shift;
+  // aligned CSOs may omit trailing EOF alignment padding on the last block
+  if (last === this.nblocks && end > this.base.sizeV && end - this.base.sizeV < shift) end = this.base.sizeV;
+  // blocks are at most a little larger than block_size (padding; deflate's worst case), unless damaged
+  if (!M || !(end >= start && end <= this.base.sizeV && end - start <= n * (2 * bs + shift) + 4096)) throw this.damaged(first);
+  // per block: where its stored bytes start and how many there are, and how they are stored: 0 as they are, 1 deflate, 2 LZ4
+  var table = new Uint32Array(n * 3), total = Math.min(last * bs, this.sizeV) - first * bs, used = end - start;
+  for (var i = 0; i < n; i++) {
+    var at = (index[i] & 0x7fffffff) * shift, size = Math.min(end, (index[i + 1] & 0x7fffffff) * shift) - at, high = index[i] >>> 31;
+    if (at < start || size < 0) throw this.damaged(first + i);
+    table[i * 3] = at - start;
+    table[i * 3 + 1] = size;
+    table[i * 3 + 2] = this.zso ? (high ? 0 : 2) : !this.v2 ? (high ? 0 : 1) : size >= bs ? 0 : high ? 2 : 1;
+  }
+  var mem = wasmAlloc(M, n * 12 + used + total), src = mem + n * 12, dst = src + used;
+  try {
+    M.HEAPU32.set(table, mem >>> 2);
+    if (this.base.read(M.HEAPU8.subarray(src, src + used), start, used) !== used) throw this.damaged(first);
+    var good = M._wasm_ciso_unpack(mem, n, src, used, dst, total, bs);
+    if (good !== n) throw this.damaged(first + good);
+    return M.HEAPU8.slice(dst + pos - first * bs, dst + pos - first * bs + len);
+  } finally { M._free(mem); }
 };
 CisoStore.prototype.chunk = function (c) {
   for (var i = 0; i < this.chunks.length; i++) if (this.chunks[i].first === c) return this.chunks[i].data;
-  var first = c * this.chunkBlocks, last = Math.min(this.nblocks, first + this.chunkBlocks);
-  var b0 = this.block(first), end = (this.index[last] & 0x7fffffff) * this.shift;
-  // aligned CSOs may omit trailing EOF alignment padding on the last block
-  if (last === this.nblocks && this.base.sizeV != null && end > this.base.sizeV && end - this.base.sizeV < this.shift) end = this.base.sizeV;
-  // blocks are at most a little larger than block_size (padding; deflate's worst case), unless damaged
-  if (!(end >= b0.start && end - b0.start <= (last - first) * (2 * this.bs + this.shift) + 4096)) throw this.damaged(first);
-  var stored = new Uint8Array(end - b0.start), got = this.base.read(stored, b0.start, stored.length);
-  var bs = this.bs, out = new Uint8Array((last - first) * bs), M = this.M;
-  for (var b = first; b < last; b++) {
-    var blk = this.block(b), at = blk.start - b0.start, want = Math.min(bs, this.sizeV - b * bs), o = (b - first) * bs;
-    var blen = blk.len;
-    if (b === this.nblocks - 1 && blen > got - at && blen - (got - at) < this.shift) blen = got - at;
-    if (!(blen >= 0 && at >= 0 && at + blen <= got)) throw this.damaged(b);
-    if (blk.how === 0) {
-      if (blen < want) throw this.damaged(b);
-      out.set(stored.subarray(at, at + want), o);
-    } else if (blk.how === 2) {
-      if (M && M._wasm_lz4_block) {
-        if (blen > this.srcCap || !this.src) {
-          if (this.src) M._free(this.src);
-          this.src = 0; this.srcCap = 0;
-          this.src = wasmAlloc(M, blen);
-          this.srcCap = blen;
-        }
-        M.HEAPU8.set(stored.subarray(at, at + blen), this.src);
-        if (M._wasm_lz4_block(this.src, blen, this.dst, want) !== want) throw this.damaged(b);
-        out.set(M.HEAPU8.subarray(this.dst, this.dst + want), o);
-      } else {
-        if (lz4Block(stored, at, at + blen, out, o, want) !== want) throw this.damaged(b);
-      }
-    } else {
-      if (!M) throw this.damaged(b);
-      if (blen > this.srcCap || !this.src) {
-        if (this.src) M._free(this.src);
-        this.src = 0;
-        this.srcCap = 0;
-        this.src = wasmAlloc(M, blen);
-        this.srcCap = blen;
-      }
-      M.HEAPU8.set(stored.subarray(at, at + blen), this.src);
-      if (M._wasm_inflate_raw(this.src, blen, this.dst, want) !== want) throw this.damaged(b);
-      out.set(M.HEAPU8.subarray(this.dst, this.dst + want), o);
-    }
-  }
+  var span = this.chunkBlocks * this.bs, out = this.unpack(c * span, Math.min(span, this.sizeV - c * span));
   this.chunks = [{ first: c, data: out }].concat(this.chunks.slice(0, 1));
   return out;
 };
@@ -733,47 +711,6 @@ EcmStore.prototype.read = function (dst, pos, len) {
   parts.forEach(function (q) { dst.set(q.data.subarray(q.off, q.off + q.n), q.at); });
   return done;
 };
-
-// LZ4 block format: decodes src[from, to) into out at o, up to `want` bytes; returns the count,
-// or -1 if the data is damaged. Like maxcso, it stops there: a block can be followed by padding,
-// and an image's last block can decode to more, the zeros that fill it to the block size.
-function lz4Block(src, from, to, out, o, want) {
-  var i = from, start = o, end = o + want;
-  while (i < to && o < end) {
-    var token = src[i++], n = token >>> 4;
-    if (n === 15) {
-      var b;
-      do {
-        if (i >= to) return -1;
-        b = src[i++];
-        n += b;
-      } while (b === 255);
-    }
-    if (i + n > to) return -1;
-    var lit = Math.min(n, end - o);
-    out.set(src.subarray(i, i + lit), o);
-    i += n; o += lit;
-    if (i >= to || o >= end) break; // the last sequence has only literals
-    if (i + 2 > to) return -1;
-    var off = src[i] | (src[i + 1] << 8);
-    i += 2;
-    var m = (token & 15) + 4;
-    if ((token & 15) === 15) {
-      var c;
-      do {
-        if (i >= to) return -1;
-        c = src[i++];
-        m += c;
-      } while (c === 255);
-    }
-    if (!off || off > o - start) return -1; // invalid back-reference
-    m = Math.min(m, end - o);
-    if (off >= m) out.copyWithin(o, o - off, o - off + m);
-    else for (var k = 0; k < m; k++) out[o + k] = out[o + k - off]; // overlapping: repeats the last bytes
-    o += m;
-  }
-  return o - start;
-}
 
 // Every access-handle write has a fixed cost (up to ~0.7 ms measured in Chromium), and chdman
 // writes each compressed hunk separately (4 KiB for DVDs), so small writes are gathered in

@@ -117,6 +117,21 @@ test('one stretch of one blob needs no copy, and only then', () => {
   assert.equal(planStretch(frames, 0, 1), null, 'frames are spread out');
 });
 
+test('a compressed image among plain ones is read as what it holds', () => {
+  const rnd = random(11), iso = { bytes: noise(rnd, 40 * 2048) }, raw = { bytes: noise(rnd, 20 * 2352) };
+  const parts = { a: [{ blob: iso, at: 0, len: 40 * 2048, ciso: true }], b: [{ blob: raw, at: 0, len: 20 * 2352 }] };
+  const run = (file, dst, units, srcUnit) => ({ file, dst: dst * FRAME, src: 0, units, srcUnit, dstUnit: FRAME, swap: false });
+  const plan = planSource([run('a', 0, 40, 2048), run('b', 40, 20, 2352)], 64 * FRAME, 8 * FRAME, name => parts[name]);
+  assert.deepEqual(plan.packed, [true, false]);
+  const asked = [], out = new Uint8Array(64 * FRAME), want = new Uint8Array(64 * FRAME);
+  planHunks(plan, 0, 8, out, (blob, at, len) => { asked.push([blob, at, len]); return reader(plan)(blob, at, len); });
+  for (let f = 0; f < 60; f++) want.set(f < 40 ? iso.bytes.subarray(f * 2048, (f + 1) * 2048) : raw.bytes.subarray((f - 40) * 2352, (f - 39) * 2352), f * FRAME);
+  assert.ok(Buffer.from(out).equals(Buffer.from(want)));
+  assert.deepEqual(asked, [[0, 0, 40 * 2048], [1, 0, 20 * 2352]], 'one read each: unpacking a block twice costs time');
+  const dvd = planSource([{ file: 'a', dst: 0, src: 0, units: 40 * 2048, srcUnit: 1, dstUnit: 1, swap: false }], 40 * 2048, 4096, name => parts[name]);
+  assert.deepEqual(planStretch(dvd, 3, 5), { blob: 0, at: 3 * 4096, len: 5 * 4096 });
+});
+
 test('what chdman would read wrong or not at all has no plan', () => {
   const blob = { bytes: new Uint8Array(100 * 2352) }, parts = () => [{ blob, at: 0, len: 100 * 2352 }];
   const run = more => ({ file: 'a', dst: 0, src: 0, units: 100, srcUnit: 2352, dstUnit: FRAME, swap: false, ...more });

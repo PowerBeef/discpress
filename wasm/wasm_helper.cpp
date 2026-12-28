@@ -651,9 +651,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_chd_metadata_list(uint32_t *tags_out, u
 	return int(idx);
 }
 
-// Raw LZ4 block decompressor for ZSO/CSOv2 images (4x faster than JS loop, bounds-checked;
-// stops once dstlen bytes are produced, matching maxcso/lz4Block semantics for padded/partial blocks)
-extern "C" EMSCRIPTEN_KEEPALIVE int wasm_lz4_block(const uint8_t *src, uint32_t srclen, uint8_t *dst, uint32_t dstlen)
+// An LZ4 block of a ZSO or a CSO v2: returns the bytes written to dst, or -1 if it is damaged. Like maxcso, it
+// stops at dstlen: a block can be followed by padding, and an image's last block can decode to more, the zeros
+// that fill it to the block size.
+static int lz4_block(const uint8_t *src, uint32_t srclen, uint8_t *dst, uint32_t dstlen)
 {
 	uint32_t si = 0, di = 0;
 	while (si < srclen && di < dstlen)
@@ -719,4 +720,26 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_lz4_block(const uint8_t *src, uint32_t 
 		}
 	}
 	return int(di);
+}
+
+// Unpacks count blocks of a CSO or ZSO one after the other into dst: bs bytes each, the last one what is left of
+// total. table: 3 uint32_t per block, [offset in src, length, how it is stored: 0 = as it is, 1 = deflate, 2 = LZ4].
+// Returns how many blocks came out whole: count, or the place of the first that didn't.
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t wasm_ciso_unpack(const uint32_t *table, uint32_t count, const uint8_t *src, uint32_t srclen, uint8_t *dst, uint32_t total, uint32_t bs)
+{
+	for (uint32_t k = 0; k < count; k++, table += 3, dst += bs, total -= bs)
+	{
+		uint32_t const offset = table[0], length = table[1], want = std::min(bs, total);
+		if (offset > srclen || length > srclen - offset)
+			return k;
+		if (table[2] == 0)
+		{
+			if (length < want)
+				return k;
+			std::memcpy(dst, src + offset, want);
+		}
+		else if ((table[2] == 1 ? wasm_inflate_raw(src + offset, length, dst, want) : lz4_block(src + offset, length, dst, want)) != int(want))
+			return k;
+	}
+	return count;
 }
