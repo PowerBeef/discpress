@@ -366,3 +366,22 @@ Measured on 2026-12-27 in headless Chromium on a two-core Linux host: a fresh pr
 - **On two cores most of the gain is scheduling.** The helpers were busy already, so taking the reading off the job worker saves little time there. What it saves is the job worker's own time, which limits how many helpers it can keep busy: about 2.5 ms per MB in create (it was 9 to 11) and 0.3 in verify (it was 3.4 to 6.1) when a worker of its own hashes, which it does on computers from four cores and three helpers on. Without that worker, as in the table, it is about 6 and 5. That should show with eight cores and more, **which nobody has measured yet**.
 - **Extract is 0.4 s (8%) slower than with the scheduling fixes alone** on this host. The helpers now also read the CHD and check each hunk, and with two cores there is no idle one to do it on.
 - **No wait before the first hunk:** 2.3.1 read the whole source first (1.2 to 1.8 s for 495 MB here, longer from a slow disk) and measured the device. Now 0.02 to 0.03 s.
+
+## 10. Faster loops, end to end (`v2.4.2` → `v2.5.0`)
+
+Measured on 2026-12-28 in headless Chromium on a two-core x86-64 Linux host with 2 helpers, runs interleaved, from pressing the button to the card saying done. The discs are the synthetic ones of the 2026-12-27 audit.
+
+| Workload | 2.4.2 | 2.5.0 | 2.5.0 with libdeflate's level 9 |
+|---|---:|---:|---:|
+| Create, Universal, data CD (95 MB) | 14.0 s | 11.2 s | the same |
+| Create, Universal, music CD | 9.15 s | 6.95 s | the same |
+| Create, Universal, DVD (82 MB) | 11.1 s | 9.25 s | the same |
+| Create, Balanced, data CD | 8.8 s | 8.9 s | – |
+| Create, Balanced, music CD | 3.71 s | 2.51 s | – |
+| Create, Balanced, DVD (82 MB) | 7.25 s | 6.26 s | – |
+| Create, Faster to create, DVD (495 MB) | 12.0 s | 6.95 s | 10.2 s |
+| Create, Faster to create, data CD | 2.59 s | 1.25 s | 2.37 s |
+| Create, Faster to create, music CD | 3.69 s | 2.5 s | 2.5 s |
+| Verify, Faster to create, DVD (495 MB) | 3.10 s | 2.14 s | – |
+
+What it comes from: SHA-1's schedule in vector registers (415 to 860 MB/s), zlib's match search from further along the string, libFLAC's predictor two lags and two samples at a time, libdeflate to unpack, and its level 6 to pack for the two faster presets (section 2). All but the last leave every byte as it was. The `Speed` workflow compares each push with the last release, on x86-64 and ARM (`npm --prefix tests run bench:compare` does so locally).
