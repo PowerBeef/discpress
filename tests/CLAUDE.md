@@ -17,7 +17,7 @@ Run npm commands from `tests/`, or use `npm --prefix tests` from the root. See `
 | Change | Specs in `ui/` |
 |---|---|
 | Styling, controls and mobile | `smoke`, `layout` (project `layout`), `a11y`, `mobile` (projects `iphone`, `android`) |
-| Recognition, game facts and targets | `compression`, `identify`, `facts`, `profiles`, `quirks`, `dat` |
+| Recognition, game facts and targets | `compression`, `identify`, `facts`, `database`, `profiles`, `quirks`, `dat` |
 | Storage, helpers and cancellation | `recovery`, `folder`, `fallbacks`, `edge-cases`, `tuning`, `source-plan` (and `node --test tests/plan/plan.test.js`), then `npm run faults` |
 | CHD output and formats | `engine`, `convert`, `chd`, `verify`, `gdrom` and relevant format specs (see the README matrix) |
 | Service worker or installability | `hosted`, plus `smoke` on `file-url` for offline startup |

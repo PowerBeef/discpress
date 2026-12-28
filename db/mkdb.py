@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Build db/db.json.gz (the built-in game list) from libretro-database's Redump DATs.
 
-Usage: db/mkdb.py <path to libretro-database checkout> [output]
+Usage: db/mkdb.py [--redump-xml DIR] [--allow-missing] [--fresh] <path to libretro-database checkout> [output]
 Easiest: scripts/update-db.sh, which fetches libretro-database and runs this.
+
+A DAT that should be there and isn't stops it, unless --allow-missing is given: a renamed file used to drop a
+whole console without a word. Releases that the output lists already and the DATs no longer do are kept (Redump's
+lists lose prototypes, whose checksums still identify them), except where the DATs have another checksum for the
+same track of the same release: a corrected dump. So are serials that no release has any more. --fresh takes the
+DATs alone. The end of the output says what
+was added, renamed, corrected and kept.
 
 Each system's rows: name, serial, size, CRC-32, track, extension, tab-separated. A release Redump lists
 under several serials (T-1214M and T-1214M-0, one game entry each with the same file) is one row whose
 serials are joined with '|', in the order the DAT gives them.
 """
-import io, json, os, re, struct, sys, xml.etree.ElementTree as ET, zipfile, zlib
+import gzip, io, json, os, re, struct, sys, xml.etree.ElementTree as ET, zipfile, zlib
 
 UNARY_FLAGS = {'baddump', 'nodump', 'verified', 'good'}
 TOK_RE = re.compile(r'"((?:\\.|[^"\\])*)"|(\()|(\))|([^\s()"]+)')
@@ -158,9 +165,14 @@ if '--redump-xml' in args:
     xi = args.index('--redump-xml')
     xml_dir = args[xi + 1]
     del args[xi:xi + 2]
+allow_missing = '--allow-missing' in args
+fresh = '--fresh' in args
+args = [a for a in args if a not in ('--allow-missing', '--fresh')]
+if len(args) < 1 or args[0].startswith('-'):
+    sys.exit(__doc__)
 D = os.path.join(args[0], 'metadat', 'redump') + os.sep
 OUT = args[1] if len(args) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'db.json.gz')
-# (sys_key, libretro_dat_filename, redump_xml_code, optional)
+# (sys_key, libretro_dat_filename, redump_xml_code, xml_only: libretro-database has no such DAT, only Redump)
 SYS = [
     ('ps1', 'Sony - PlayStation.dat', 'psx', False),
     ('ps2', 'Sony - PlayStation 2.dat', 'ps2', False),
@@ -181,7 +193,7 @@ SYS = [
     ('triforce', 'Namco - Sega - Nintendo - Triforce.dat', 'triforce', True),
     ('chihiro', 'Sega - Chihiro.dat', 'chihiro', True),
     ('pc98', 'NEC - PC-98.dat', 'pc98', False),
-    ('fmtowns', 'Fujitsu - FM Towns series.dat', 'fmtowns', True),
+    ('fmtowns', 'Fujitsu - FM Towns.dat', 'fmtowns', False),
     ('x68k', 'Sharp - X68000.dat', 'x68k', True),
     ('pippin', 'Bandai - Pippin.dat', 'pippin', True),
     ('playdia', 'Bandai - Playdia Quick Interactive System.dat', 'bdp', True),
@@ -190,18 +202,33 @@ SYS = [
     ('ks573', 'Konami - System 573.dat', 'ks573', True),
     ('ns246', 'Namco - System 246.dat', 'ns246', True),
 ]
+
+
+def find_xml(rcode):
+    for cand in (rcode + '.zip', rcode + '.dat', rcode + '.xml') if xml_dir else ():
+        p = os.path.join(xml_dir, cand)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+absent = [(key, fn, xml_only) for key, fn, rcode, xml_only in SYS if not os.path.exists(D + fn) and not find_xml(rcode)]
+lost = [(key, fn) for key, fn, xml_only in absent if not xml_only]
+if lost and not allow_missing:
+    sys.exit('missing in %s:\n%s\nRenamed? Correct SYS in db/mkdb.py. --allow-missing goes on without them.' %
+             (D, '\n'.join('  %s (%s)' % (fn, key) for key, fn in lost)))
+for key, fn, xml_only in absent:
+    print(key, 'left out:', 'only with --redump-xml' if xml_only else 'no ' + fn)
+unused = sorted(set(f for f in os.listdir(D) if f.endswith('.dat')) - {fn for _, fn, _, _ in SYS}) if os.path.isdir(D) else []
+if unused:
+    print('not used:', ', '.join(unused))
+
 out = {}
 tot = 0
 ver = None
-for key, fn, rcode, optional in SYS:
+for key, fn, rcode, xml_only in SYS:
     dat_path = D + fn
-    xml_path = None
-    if xml_dir:
-        for cand in (rcode + '.zip', rcode + '.dat', rcode + '.xml'):
-            p = os.path.join(xml_dir, cand)
-            if os.path.exists(p):
-                xml_path = p
-                break
+    xml_path = find_xml(rcode)
     # Optional Redump XML supplies full multi-track ntrk + discDigest keyed by (name, primary_size, primary_crc)
     xml_multi = {}
     xml_games = []
@@ -245,9 +272,7 @@ for key, fn, rcode, optional in SYS:
             tot += len(rows)
             print(key, len(rows), '(xml)')
             continue
-        if optional:
-            continue
-        sys.exit('missing ' + dat_path)
+        continue
     with open(dat_path, encoding='utf-8') as f:
         txt = f.read()
     header, games = parse_dat(txt)
@@ -297,6 +322,55 @@ for key, fn, rcode, optional in SYS:
     print(key, len(rows))
 if not ver:
     sys.exit('missing version in ' + SYS[0][1])
+
+
+def merge_rows(old, new):
+    """The rows of a console: the DATs' (new), then those the last database has and the DATs don't (old).
+    Returns (rows, counts)."""
+    new_rows = [row.split('\t') for row in new]
+    sums = {}
+    for row in new_rows:
+        sums.setdefault((row[2], row[3]), []).append(row)
+    releases = {(row[0], row[4]) for row in new_rows}
+    serials = {s for row in new_rows for s in row[1].split('|') if s}
+    n = {'added': 0, 'renamed': 0, 'corrected': 0, 'serials kept': 0, 'kept': 0}
+    kept, had = [], set()
+    for line in old:
+        row = line.split('\t')
+        had.add((row[2], row[3]))
+        same = sums.get((row[2], row[3]))
+        if same:
+            now = next((r for r in same if r[0] == row[0]), None)
+            n['renamed'] += not now
+            # (a serial that the DATs give no release any more, such as a bundle's: it still finds this one)
+            for s in [s for s in row[1].split('|') if s and s not in serials]:
+                (now or same[0])[1] += '|' * bool((now or same[0])[1]) + s
+                serials.add(s)
+                n['serials kept'] += 1
+        elif (row[0], row[4]) in releases:
+            n['corrected'] += 1
+        else:
+            kept.append(line)
+            n['kept'] += 1
+    n['added'] = sum(k not in had for k in sums) - n['corrected']
+    return ['\t'.join(row) for row in new_rows] + kept, n
+
+
+if not fresh and os.path.exists(OUT):
+    with open(OUT, 'rb') as f:
+        last = json.loads(gzip.decompress(f.read()))
+    total = {}
+    for key in [k for k, _, _, _ in SYS]:
+        old = last['systems'].get(key, '').splitlines()
+        rows, n = merge_rows(old, out.get(key, '').splitlines())
+        if rows:
+            out[key] = '\n'.join(rows)
+        if any(n.values()):
+            print(key + ':', ', '.join('%d %s' % (v, k) for k, v in n.items() if v))
+        for k, v in n.items():
+            total[k] = total.get(k, 0) + v
+    print('since', last['version'] + ':', ', '.join('%d %s' % (v, k) for k, v in total.items()))
+    tot = sum(len(rows.splitlines()) for rows in out.values())
 blob = json.dumps({'version': ver, 'systems': out}, ensure_ascii=False).encode()
 gz = gzip_fixed(blob)
 with open(OUT, 'wb') as f:

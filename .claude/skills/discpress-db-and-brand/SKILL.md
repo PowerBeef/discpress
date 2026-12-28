@@ -16,13 +16,15 @@ description: >-
    ```
    - `db/mkdb.py` outputs `{version, systems: {key: tsv_rows}}` with 6 core tab-separated fields (`name\tserial\tsize\tcrc\ttrack\text`), plus 2 optional multi-track fields (`ntrk\tdigest`, for full-disc `discDigest` matching) when invoked with `--redump-xml <dir>`, compressed with deterministic gzip (`mtime=0`, OS byte `3`).
    - `scripts/assemble.py` (`encode_gamedb_bin`) compiles `db/db.json.gz` into the compact columnar binary format `DPDB\x02` before gzip+base64 embedding into `dist/discpress.html`.
+   - It stops when a DAT it expects isn't there (libretro-database renames files; correct `SYS`, or pass `--allow-missing`), and lists the DATs it doesn't use.
+   - It keeps rows of the last database that the DATs no longer have (Redump's lists drop prototypes), and serials that no release has any more, except a corrected checksum of the same track; `--fresh` takes the DATs alone. Check the counts it prints per console before committing. `scripts/update-db.sh` passes its options on.
    - Every system key in `db/mkdb.py` must match a key of `SYSTEMS` in `app/ident.js`.
 2. Re-assemble `dist/discpress.html` and validate `db/facts/*.tsv` against the updated database:
    ```sh
    python3 scripts/extract-build.py --if-stale
    python3 scripts/assemble.py
    ./scripts/check-dist.sh
-   npm --prefix tests test -- ui/facts.spec.js ui/identify.spec.js ui/quirks.spec.js --project=desktop
+   npm --prefix tests test -- ui/facts.spec.js ui/database.spec.js ui/identify.spec.js ui/quirks.spec.js --project=desktop
    ```
    If any serial listed in `db/facts/*.tsv` left the database, `scripts/assemble.py` fails immediately—fix or remove that line before committing.
 
