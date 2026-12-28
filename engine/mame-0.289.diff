@@ -5215,7 +5215,7 @@
  }
  
  /**
-@@ -2966,14 +3195,126 @@
+@@ -2966,15 +3195,127 @@
  
  chd_file_compressor::~chd_file_compressor()
  {
@@ -5258,8 +5258,8 @@
 +	m_work_stop = false;
 +	m_abort.store(false, std::memory_order_relaxed);
 +#endif
-+}
-+
+ }
+ 
 +#ifndef __EMSCRIPTEN__
 +void chd_file_compressor::wait_read_idle()
 +{
@@ -5344,11 +5344,12 @@
 +		}
 +		m_done_cv.notify_one();
 +	}
- }
++}
 +#endif
- 
++
  /**
   * @fn  void chd_file_compressor::compress_begin()
+  *
 @@ -2985,9 +3326,11 @@
  
  void chd_file_compressor::compress_begin()
@@ -5362,7 +5363,7 @@
  	m_total_out = 0;
  	m_compsha1.reset();
  
-@@ -2997,31 +3340,143 @@
+@@ -2997,31 +3340,145 @@
  
  	// reset read state
  	m_read_queue_offset = 0;
@@ -5394,7 +5395,9 @@
 +#ifdef __EMSCRIPTEN__
 +	if (m_ckpt_stride > 0u)
 +	{
-+		uint32_t const step = std::max<uint32_t>(256u, m_work_buffer_hunks / 2u);
++		// (at hunks where a read ends and the page has the SHA-1, which it keeps every 256: half a buffer isn't
++		// always a multiple of that. 9,792-byte hunks have 768, and a checkpoint at 3,456 waited for ever)
++		uint32_t const half = m_work_buffer_hunks / 2u, step = (half % 256u) ? m_work_buffer_hunks : half;
 +		m_ckpt_stride = ((m_ckpt_stride + step - 1u) / step) * step;
 +	}
 +#endif
@@ -5520,7 +5523,7 @@
  }
  
  /**
-@@ -3040,17 +3495,30 @@
+@@ -3040,17 +3497,32 @@
  std::error_condition chd_file_compressor::compress_continue(double &progress, double &ratio)
  {
  	// if we got an error, return the error
@@ -5537,6 +5540,9 @@
 -	while (m_read_queue_offset < m_logicalbytes && osd_work_queue_items(m_read_queue) < 2)
 +	while (m_read_queue_offset < m_logicalbytes)
  	{
+-		// see if we have enough free work items to read the next half of a buffer
+-		uint32_t const startitem = m_read_queue_offset / hunk_bytes();
+-		uint32_t const enditem = startitem + WORK_BUFFER_HUNKS / 2;
 +#ifndef __EMSCRIPTEN__
 +		if (!m_workers.empty())
 +		{
@@ -5545,18 +5551,18 @@
 +				break;
 +		}
 +#endif
- 		// see if we have enough free work items to read the next half of a buffer
--		uint32_t const startitem = m_read_queue_offset / hunk_bytes();
--		uint32_t const enditem = startitem + WORK_BUFFER_HUNKS / 2;
++		// see if we have enough free work items to read the next half of a buffer (Discpress: or what is left of
++		// one, after a checkpoint in the middle)
 +		uint32_t const startitem = uint32_t(m_read_queue_offset / hunk_bytes());
-+		uint32_t const enditem = startitem + m_work_buffer_hunks / 2;
++		uint32_t const half = m_work_buffer_hunks / 2;
++		uint32_t const enditem = startitem + half - startitem % half;
  		uint32_t curitem = startitem;
 -		while ((curitem < enditem) && (m_work_item[curitem % WORK_BUFFER_HUNKS].m_status == WS_READY))
 +		while ((curitem < enditem) && (m_work_item[curitem % m_work_buffer_hunks].m_status.load(std::memory_order_acquire) == WS_READY))
  			++curitem;
  
  		// if it's not all clear, defer
-@@ -3059,27 +3527,54 @@
+@@ -3059,27 +3531,54 @@
  
  		// if we're walking the parent, we want one more item to have cleared so we
  		// can read an extra hunk there
@@ -5570,7 +5576,7 @@
 -		osd_work_item_queue(m_read_queue, async_read_static, this, WORK_ITEM_FLAG_AUTO_RELEASE);
 -		m_read_queue_offset += WORK_BUFFER_HUNKS * hunk_bytes() / 2;
 +			m_work_item[curitem % m_work_buffer_hunks].m_status.store(WS_READING, std::memory_order_release);
-+		m_read_queue_offset += uint64_t(m_work_buffer_hunks / 2) * hunk_bytes();
++		m_read_queue_offset += uint64_t(enditem - startitem) * hunk_bytes();
 +#ifndef __EMSCRIPTEN__
 +		if (!m_workers.empty())
 +		{
@@ -5621,7 +5627,7 @@
  
  		if (m_walking_parent)
  		{
-@@ -3091,7 +3586,7 @@
+@@ -3091,7 +3590,7 @@
  			for (uint32_t unit = 0; unit < units; unit++)
  			{
  				if (m_parent_map.find(item.m_hash[unit].m_crc16, item.m_hash[unit].m_sha1) == hashmap::NOT_FOUND)
@@ -5630,7 +5636,7 @@
  			}
  		}
  		else if (!compressed())
-@@ -3123,33 +3618,122 @@
+@@ -3123,33 +3622,122 @@
  			}
  			else
  			{
@@ -5760,7 +5766,7 @@
  				if (!compressed())
  					return std::error_condition();
  				std::error_condition err = set_raw_sha1(m_compsha1.finish());
-@@ -3162,42 +3746,28 @@
+@@ -3162,42 +3750,28 @@
  
  	// update progress and ratio
  	if (m_walking_parent)
@@ -5817,7 +5823,7 @@
   * @fn  void chd_file_compressor::async_walk_parent(work_item &item)
   *
   * @brief   Asynchronous walk parent.
-@@ -3216,31 +3786,10 @@
+@@ -3216,31 +3790,10 @@
  		item.m_hash[unit].m_crc16 = util::crc16_creator::simple(item.m_data + unit * unit_bytes(), hunk_bytes());
  		item.m_hash[unit].m_sha1 = util::sha1_creator::simple(item.m_data + unit * unit_bytes(), hunk_bytes());
  	}
@@ -5850,7 +5856,7 @@
   *
   * @brief   Asynchronous compress hunk.
   *
-@@ -3248,11 +3797,11 @@
+@@ -3248,11 +3801,11 @@
   * @param   threadid        The threadid.
   */
  
@@ -5865,7 +5871,7 @@
  
  	// compute CRC-16 and SHA-1 hashes
  	item.m_hash[0].m_crc16 = util::crc16_creator::simple(item.m_data, hunk_bytes());
-@@ -3260,32 +3809,55 @@
+@@ -3260,32 +3813,55 @@
  
  	// find the best compression scheme, unless we already have a self or parent match
  	// (note we may miss a self match from blocks not yet added, but this just results in extra work)
@@ -5941,7 +5947,7 @@
  }
  
  /**
-@@ -3296,31 +3868,38 @@
+@@ -3296,31 +3872,39 @@
  
  void chd_file_compressor::async_read()
  {
@@ -5970,10 +5976,11 @@
 -	assert(!(m_read_done_offset % hunk_bytes()));
 -	uint64_t const end_offset = m_read_done_offset + numbytes;
 +	uint64_t const work_buffer_bytes = uint64_t(m_work_buffer_hunks) * hunk_bytes();
-+	uint32_t numbytes = uint32_t(std::min<uint64_t>(work_buffer_bytes / 2, logical_bytes() - read_done));
++	// Discpress: to the end of this half of the buffer. A conversion can go on from a checkpoint in the middle of one,
++	// and a whole half read from there would run past the buffer, into which only its first part would then have gone
++	uint32_t numbytes = uint32_t(std::min<uint64_t>(work_buffer_bytes / 2 - read_done % (work_buffer_bytes / 2), logical_bytes() - read_done));
 +
 +	uint8_t *const dest = m_work_buffer.data() + (read_done % work_buffer_bytes);
-+	assert((m_work_buffer.data() == dest) || (&m_work_buffer[work_buffer_bytes / 2] == dest));
 +	assert(!(read_done % hunk_bytes()));
 +	uint64_t const end_offset = read_done + numbytes;
 +	bool const walking_parent = m_walking_parent;
@@ -5994,7 +6001,7 @@
  			while (curoffs < end_offset + 1)
  			{
  				std::error_condition err = m_parent->read_hunk(curhunk, curdest);
-@@ -3331,43 +3910,167 @@
+@@ -3331,43 +3915,167 @@
  				++curhunk;
  			}
  		}
@@ -6178,7 +6185,7 @@
  	}
  }
  
-@@ -3389,7 +4092,8 @@
+@@ -3389,7 +4097,8 @@
  	m_block_list(new entry_block(nullptr))
  {
  	// initialize the map to empty
@@ -6188,7 +6195,7 @@
  }
  
  /**
-@@ -3426,7 +4130,8 @@
+@@ -3426,7 +4135,8 @@
  	m_block_list->m_nextalloc = 0;
  
  	// reset the hash
@@ -6198,7 +6205,7 @@
  }
  
  /**
-@@ -3445,9 +4150,9 @@
+@@ -3445,9 +4155,9 @@
  uint64_t chd_file_compressor::hashmap::find(util::crc16_t crc16, util::sha1_t sha1) const noexcept
  {
  	// look up the entry in the map
@@ -6210,7 +6217,7 @@
  	return NOT_FOUND;
  }
  
-@@ -3469,10 +4174,11 @@
+@@ -3469,10 +4179,11 @@
  	if (m_block_list->m_nextalloc == std::size(m_block_list->m_array))
  		m_block_list = new entry_block(m_block_list);
  	entry_t *entry = &m_block_list->m_array[m_block_list->m_nextalloc++];
@@ -6225,7 +6232,7 @@
  }
  
  std::error_condition chd_file::check_is_hd() const noexcept
-@@ -3512,3 +4218,432 @@
+@@ -3512,3 +4223,432 @@
  	metadata_entry metaentry;
  	return metadata_find(AV_METADATA_TAG, 0, metaentry);
  }

@@ -3362,7 +3362,9 @@ void chd_file_compressor::compress_begin()
 #ifdef __EMSCRIPTEN__
 	if (m_ckpt_stride > 0u)
 	{
-		uint32_t const step = std::max<uint32_t>(256u, m_work_buffer_hunks / 2u);
+		// (at hunks where a read ends and the page has the SHA-1, which it keeps every 256: half a buffer isn't
+		// always a multiple of that. 9,792-byte hunks have 768, and a checkpoint at 3,456 waited for ever)
+		uint32_t const half = m_work_buffer_hunks / 2u, step = (half % 256u) ? m_work_buffer_hunks : half;
 		m_ckpt_stride = ((m_ckpt_stride + step - 1u) / step) * step;
 	}
 #endif
@@ -3514,9 +3516,11 @@ std::error_condition chd_file_compressor::compress_continue(double &progress, do
 				break;
 		}
 #endif
-		// see if we have enough free work items to read the next half of a buffer
+		// see if we have enough free work items to read the next half of a buffer (Discpress: or what is left of
+		// one, after a checkpoint in the middle)
 		uint32_t const startitem = uint32_t(m_read_queue_offset / hunk_bytes());
-		uint32_t const enditem = startitem + m_work_buffer_hunks / 2;
+		uint32_t const half = m_work_buffer_hunks / 2;
+		uint32_t const enditem = startitem + half - startitem % half;
 		uint32_t curitem = startitem;
 		while ((curitem < enditem) && (m_work_item[curitem % m_work_buffer_hunks].m_status.load(std::memory_order_acquire) == WS_READY))
 			++curitem;
@@ -3533,7 +3537,7 @@ std::error_condition chd_file_compressor::compress_continue(double &progress, do
 		// queue the next read
 		for (curitem = startitem; curitem < enditem; curitem++)
 			m_work_item[curitem % m_work_buffer_hunks].m_status.store(WS_READING, std::memory_order_release);
-		m_read_queue_offset += uint64_t(m_work_buffer_hunks / 2) * hunk_bytes();
+		m_read_queue_offset += uint64_t(enditem - startitem) * hunk_bytes();
 #ifndef __EMSCRIPTEN__
 		if (!m_workers.empty())
 		{
@@ -3882,10 +3886,11 @@ void chd_file_compressor::async_read()
 
 	// determine parameters for the read
 	uint64_t const work_buffer_bytes = uint64_t(m_work_buffer_hunks) * hunk_bytes();
-	uint32_t numbytes = uint32_t(std::min<uint64_t>(work_buffer_bytes / 2, logical_bytes() - read_done));
+	// Discpress: to the end of this half of the buffer. A conversion can go on from a checkpoint in the middle of one,
+	// and a whole half read from there would run past the buffer, into which only its first part would then have gone
+	uint32_t numbytes = uint32_t(std::min<uint64_t>(work_buffer_bytes / 2 - read_done % (work_buffer_bytes / 2), logical_bytes() - read_done));
 
 	uint8_t *const dest = m_work_buffer.data() + (read_done % work_buffer_bytes);
-	assert((m_work_buffer.data() == dest) || (&m_work_buffer[work_buffer_bytes / 2] == dest));
 	assert(!(read_done % hunk_bytes()));
 	uint64_t const end_offset = read_done + numbytes;
 	bool const walking_parent = m_walking_parent;

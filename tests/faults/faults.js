@@ -8,6 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { deflateRawSync } from 'node:zlib';
 import { chromium } from '@playwright/test';
 import { FIXTURES, ROOT } from '../support/paths.js';
 import { engineChdman, nativeChdman } from '../support/native.js';
@@ -30,8 +31,24 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'discpress-faults-'));
 const iso = fs.readFileSync(path.join(FIXTURES, 'agent.iso'));
 const at = (from, len) => iso.subarray(from, from + len);
 const noise = n => crypto.createHash('shake256', { outputLength: n }).update('faults').digest();
-// data of every kind, repeats and a stretch of zeros: 6 MB, enough for checkpoints every 256 hunks
-fs.writeFileSync(path.join(dir, 'dvd.iso'), Buffer.concat([at(0, 2 << 20), noise(1 << 20), at(9 << 20, 2 << 20), Buffer.alloc(512 << 10), at(9 << 20, 512 << 10)]));
+// data of every kind, repeats and a stretch of zeros: 10 MB, more than chdman's work buffer (8 MB)
+fs.writeFileSync(path.join(dir, 'dvd.iso'), Buffer.concat([at(0, 3 << 20), noise(2 << 20), at(9 << 20, 4 << 20), Buffer.alloc(512 << 10), at(9 << 20, 512 << 10)]));
+// and the same as a CSO, which only the job worker can read (version 1: a header, where each 2 KB block is, the blocks)
+{
+  const image = fs.readFileSync(path.join(dir, 'dvd.iso')), n = image.length / 2048, head = Buffer.alloc(24 + 4 * (n + 1)), blocks = [];
+  head.write('CISO', 0, 'latin1');
+  head.writeUInt32LE(24, 4);
+  head.writeUInt32LE(image.length, 8);
+  head.writeUInt32LE(2048, 16);
+  head[20] = 1;
+  let end = head.length;
+  for (let i = 0; i <= n; i++) {
+    const block = image.subarray(i * 2048, i * 2048 + 2048), packed = deflateRawSync(block), plain = i < n && packed.length >= 2048;
+    head.writeUInt32LE((end | (plain ? 0x80000000 : 0)) >>> 0, 24 + 4 * i);
+    if (i < n) { blocks.push(plain ? block : packed); end += blocks.at(-1).length; }
+  }
+  fs.writeFileSync(path.join(dir, 'dvd.cso'), Buffer.concat([head, ...blocks]));
+}
 fs.writeFileSync(path.join(dir, 'cd 1.bin'), at(0, 6000 * 2048));
 fs.writeFileSync(path.join(dir, 'cd 2.bin'), at(14 << 20, 900 * 2352));
 fs.writeFileSync(path.join(dir, 'cd.cue'), 'FILE "cd 1.bin" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\nFILE "cd 2.bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n');
@@ -39,11 +56,13 @@ const PRESETS = {
   default: { bin: upstream.bin, dvd: [], cd: [] },
   plan: { bin: engine, dvd: ['--codecplan', '--libdeflate'], cd: ['--codecplan', '--libdeflate'] },
   fast: { bin: engine, dvd: ['-c', 'zlib', '--libdeflate'], cd: ['-c', 'cdzl,cdfl', '--codecplan', '--libdeflate'] },
+  mister: { bin: engine, cd: ['-c', 'cdzs,cdfl', '--codecplan', '-hs', '9792', '--zstd-level', '19'] }, // (a work buffer of 768 hunks)
 };
 const sha1 = file => crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex');
 const chd = {}, want = {};
 for (const disc of ['dvd', 'cd']) {
   for (const [name, p] of Object.entries(PRESETS)) {
+    if (!p[disc]) continue;
     const out = path.join(dir, `${disc}-${name}.chd`);
     execFileSync(p.bin, ['create' + disc, '-i', path.join(dir, disc === 'dvd' ? 'dvd.iso' : 'cd.cue'), '-o', out, '-f', ...p[disc]], { stdio: 'pipe' });
     chd[`${disc}-${name}`] = out;
@@ -66,7 +85,8 @@ const server = http.createServer((q, r) => { if (q.url !== '/') { r.writeHead(40
 await new Promise(done => server.listen(0, '127.0.0.1', done));
 const context = await chromium.launchPersistentContext(path.join(dir, 'profile'), { acceptDownloads: true });
 await context.addInitScript(() => {
-  localStorage.setItem('chdman-web-debug', JSON.stringify({ ckptStride: 256, helperDeadline: 400, shareMax: 1, savePickerMin: 1e15 }));
+  // (this runs each time the page opens: what settings() chose for the run stays)
+  localStorage.setItem('chdman-web-debug', JSON.stringify({ helperDeadline: 400, shareMax: 1, savePickerMin: 1e15, ...JSON.parse(localStorage.getItem('chdman-web-debug') || '{}') }));
   Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4 });
   window.confirm = () => true;
   // window.faults: what the next chdman run gets, once
@@ -172,12 +192,20 @@ function plan() {
   const kind = pick(kinds), op = kind === 'reload' || kind === 'spoil' || kind === 'plain' ? 'create' : pick(['create', 'create', 'create', 'verify', 'extract']);
   const f = { kind, helper: rnd(4), after: rnd(6), word: rnd(4096), ms: rnd(op === 'create' ? 900 : 120), bytes: 1 + rnd(5 << 20), atCheckpoint: 0 };
   if (op === 'create' && ['kill', 'cancel', 'reload'].includes(kind) && rnd(2)) f.atCheckpoint = 1 + rnd(3);
-  return { op, disc: pick(['dvd', 'dvd', 'cd']), preset: pick(['default', 'plan', 'fast']), threads: 1 + rnd(4), hashWorker: !!rnd(2), bad: op === 'verify' && !rnd(3), fault: f };
+  const disc = pick(['dvd', 'dvd', 'cd']);
+  return {
+    op, disc, preset: pick(['default', 'plan', 'fast'].concat(disc === 'cd' ? ['mister', 'mister'] : [])), threads: 1 + rnd(4), hashWorker: !!rnd(2), bad: op === 'verify' && !rnd(3), fault: f,
+    // checkpoints every so many hunks, which also decides how much is read at a time; and in the background, where
+    // there is one every 256 hunks, between two reads too (not with a helper that dies: a page out of sight gives it
+    // all the time it wants)
+    stride: pick([256, 600, 1100, 1100]), hidden: op === 'create' && ['none', 'cancel', 'reload'].includes(kind) && !rnd(2),
+    cso: op === 'create' && disc === 'dvd' && !rnd(2),
+  };
 }
 async function settings(run) {
   await page.evaluate(run => {
     localStorage.setItem('chdman-web-settings', JSON.stringify({ target: 'universal', rename: false, threads: run.threads }));
-    localStorage.setItem('chdman-web-debug', JSON.stringify({ ...JSON.parse(localStorage.getItem('chdman-web-debug')), hashWorker: run.hashWorker }));
+    localStorage.setItem('chdman-web-debug', JSON.stringify({ ...JSON.parse(localStorage.getItem('chdman-web-debug')), hashWorker: run.hashWorker, ckptStride: run.stride }));
   }, run);
 }
 async function check(run, state) {
@@ -206,14 +234,22 @@ async function once(run) {
   await settings(run);
   // (settings and debug switches are read when the page opens)
   await open();
-  const files = run.op === 'create' ? (run.disc === 'dvd' ? ['dvd.iso'] : ['cd.cue', 'cd 1.bin', 'cd 2.bin']).map(f => path.join(dir, f)) : [run.bad ? chd.damaged : chd[`${run.disc}-${run.preset}`]];
+  const files = run.op === 'create' ? (run.cso ? ['dvd.cso'] : run.disc === 'dvd' ? ['dvd.iso'] : ['cd.cue', 'cd 1.bin', 'cd 2.bin']).map(f => path.join(dir, f)) : [run.bad ? chd.damaged : chd[`${run.disc}-${run.preset}`]];
   await add(files);
   if (run.op === 'create' && run.preset !== 'default') {
     await card.locator('details.opts summary').click();
     await card.locator('label.field', { hasText: 'Compression' }).locator('select').selectOption(run.preset);
   }
   if (run.op === 'verify') await card.locator('.seg button', { hasText: 'Verify' }).click();
-  await page.evaluate(f => { window.faults = f; window.starts = 0; window.hitAt = 0; }, run.fault);
+  await page.evaluate(run => {
+    window.faults = run.fault;
+    window.starts = 0;
+    window.hitAt = 0;
+    if (!run.hidden) return;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    setInterval(() => document.dispatchEvent(new Event('visibilitychange')), 20); // (each asks for a checkpoint)
+  }, run);
   const navigated = run.fault.kind === 'reload' ? page.waitForEvent('framenavigated', { timeout: 15_000 }).catch(() => null) : null;
   await start();
   if (navigated) {

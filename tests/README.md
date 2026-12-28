@@ -204,6 +204,8 @@ A failure names the seed and the disc's number; the same seed makes the same dis
 | `cancel` | Cancel, at a random moment or right after a checkpoint, then again from the start | finish the second time |
 | `reload` | the page reloads during a conversion | finish on the next visit, from its checkpoint if there is one |
 
+Every run also draws its preset (the MiSTer one has a work buffer of 768 hunks, no power of two), an ISO or a CSO that only the job worker can read, a hashing worker or none, how far apart checkpoints are, and whether the page is in the background, where it saves one every 256 hunks.
+
 `--seed` repeats the same runs, though not their timing. `--only kill,full` picks faults, `--keep-going` doesn't stop at the first failure and `--html` tests another page. 1,000 runs take about half an hour on two cores. It needs both native chdmans. CI does 60.
 
 ## Fuzzing

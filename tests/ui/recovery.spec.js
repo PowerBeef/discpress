@@ -6,7 +6,7 @@ import { FIXTURES } from '../support/paths.js';
 // only live in memory (a page opened as a file in Chrome: file-url project), a reload loses them, and the
 // next visit says which, and how to keep them.
 import { test, expect, fixture, hasOpfs, downloadName } from '../support/app.js';
-import { reference, sameVersion, sha1File, nativeChdman } from '../support/native.js';
+import { engineReference, reference, sameVersion, sha1File, nativeChdman } from '../support/native.js';
 
 // the tests of results kept in the browser's storage, which a page opened as a file doesn't get in Chrome
 test.beforeEach(async ({ page }, testInfo) => {
@@ -317,6 +317,104 @@ for (const [threads, change, from = 'iso'] of [[1], [4], [4, '', 'cd'], [1, '', 
     await expect(page.locator('#earlier')).toBeHidden();
   });
 }
+
+// In the background the page saves a checkpoint every 256 hunks, but chdman reads half a work buffer at a time, 1,024
+// hunks of a DVD. Going on from between two reads ran past the buffer when chdman read the source itself: the CHD had
+// wrong data, and its own checksum of it (2.4.0 to 2.4.2, with a hashing worker)
+test('a compressed ISO goes on from a checkpoint in the middle of a read', async ({ app, page }) => {
+  await page.addInitScript(() => {
+    const W = window.Worker;
+    window.Worker = class extends W {
+      constructor(...a) {
+        super(...a);
+        this.addEventListener('message', ({ data: d }) => {
+          if (!d || d.type !== 'ckpt' || !window.__leaving || window.__ckpt || d.nextHunk % 1024 === 0) return;
+          window.__ckpt = d.nextHunk;
+          setTimeout(() => this.terminate(), 30);
+        });
+      }
+    };
+  });
+  await app.open({ settings: { threads: 3, rename: false, target: 'universal' }, debug: { hashWorker: true } });
+  const src = SOURCES.cso;
+  await app.add(src.add);
+  const card = app.jobs().first();
+  await app.settled(card);
+  await page.evaluate(() => {
+    window.__leaving = true;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    setInterval(() => document.dispatchEvent(new Event('visibilitychange')), 20);
+  });
+  await card.locator('.job-foot button.primary').click();
+  await expect.poll(() => page.evaluate(() => window.__ckpt), { timeout: 60_000 }).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.__ckpt % 256)).toBe(0);
+  await page.waitForTimeout(80);
+  await page.reload();
+  await expect(page.locator('#chipEngine')).toContainText(/ready/i, { timeout: 60_000 });
+  await app.add(src.add);
+  const resumed = app.jobs().first();
+  await app.settled(resumed);
+  await expect(resumed.locator('.job-foot button.primary')).toContainText('Resume CHD');
+  await app.run(resumed, { timeout: 90_000 });
+  await expect(resumed.locator('pre.logtext')).toContainText('Resumed from checkpoint at');
+  const [out] = await app.downloads(resumed);
+  if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference(src.command, src.ref)));
+});
+
+// Checkpoints need the SHA-1 up to them, which the page has every 256 hunks. MiSTer's hunks make a work buffer of 768,
+// and the first checkpoint, where the fifth half of it ends, waited for one that never came: every CD of more than
+// 34 MB stopped there (2.4.0 to 2.4.2)
+test('a CD for MiSTer goes past its checkpoints, and goes on from one', async ({ app, page }) => {
+  writeResumeCd();
+  await page.addInitScript(() => {
+    const W = window.Worker;
+    window.__ckpts = [];
+    window.Worker = class extends W {
+      constructor(...a) {
+        super(...a);
+        this.addEventListener('message', ({ data: d }) => {
+          if (!d || d.type !== 'ckpt') return;
+          window.__ckpts.push(d.nextHunk);
+          if (window.__stop) setTimeout(() => this.terminate(), 30);
+        });
+      }
+    };
+  });
+  await app.open({ settings: { threads: 2, rename: false, target: 'universal' }, debug: { ckptStride: 1100 } });
+  const add = async () => {
+    await app.add(SOURCES.cd.add);
+    const card = app.jobs().first();
+    await app.settled(card);
+    await card.locator('details.opts summary').click();
+    await card.locator('label.field', { hasText: 'Compression' }).locator('select').selectOption('mister');
+    await expect(card.locator('code.cmd')).toContainText('-hs 9792');
+    return card;
+  };
+  const same = async card => {
+    const [out] = await app.downloads(card), want = engineReference('createcd', SOURCES.cd.ref, ['-c', 'cdzs,cdfl', '--codecplan', '-hs', '9792', '--zstd-level', '19']);
+    if (want) expect(sha1File(out.path)).toBe(sha1File(want));
+  };
+  let card = await add();
+  await app.run(card, { timeout: 60_000 });
+  const saved = await page.evaluate(() => window.__ckpts);
+  expect(saved.length).toBeGreaterThan(0);
+  expect(saved.filter(hunk => hunk % 768)).toEqual([]);
+  await same(card);
+  await card.locator('.job-head .icon-btn').click();
+  await expect(app.jobs()).toHaveCount(0);
+  card = await add();
+  await page.evaluate(() => { window.__stop = true; });
+  await card.locator('.job-foot button.primary').click();
+  await expect.poll(() => page.evaluate(() => window.__ckpts.length), { timeout: 60_000 }).toBeGreaterThan(saved.length);
+  await page.waitForTimeout(80);
+  await page.reload();
+  await expect(page.locator('#chipEngine')).toContainText(/ready/i, { timeout: 60_000 });
+  card = await add();
+  await app.run(card, { timeout: 60_000 });
+  await expect(card.locator('pre.logtext')).toContainText('Resumed from checkpoint at');
+  await same(card);
+});
 
 test('recovery availability follows the chosen storage before a run', async ({ app, page }) => {
   await app.open();
