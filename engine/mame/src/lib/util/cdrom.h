@@ -102,6 +102,7 @@ public:
 		/* fields used in CHDMAN only */
 		uint32_t padframes;   /* number of frames of padding to add to the end of the track; needed for GDI */
 		uint32_t splitframes; /* number of frames from the next file to add to the end of the current track after padding; needed for Redump split-bin GDI */
+		uint32_t storedframes; /* Discpress: the frames the CHD holds, if that isn't all of them and their padding is counted (see count_gdrom_gaps); 0 = frames */
 
 		/* fields used in MAME/MESS only */
 		uint32_t logframeofs; /* logical frame of actual track data - offset by pregap size if pregap not physically present */

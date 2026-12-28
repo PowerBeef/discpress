@@ -10,6 +10,7 @@ import path from 'node:path';
 import { FIXTURES, ROOT } from '../support/paths.js';
 import { engineSourcesNewest } from '../support/native.js';
 import { craftChd } from '../support/chdcraft.js';
+import { gdDisc as makeGdDisc, newerChd } from '../support/gdrom.js';
 
 // CHDMAN_ENGINE: another build of the engine, such as the sanitized one (scripts/build-sanitized.sh)
 const ENGINE = process.env.CHDMAN_ENGINE ? path.resolve(process.env.CHDMAN_ENGINE) : path.join(ROOT, 'build', 'chdman-native');
@@ -1104,38 +1105,7 @@ test('a CHD whose map goes round in a circle, or claims an oversized block, is a
   }
 });
 
-// A Dreamcast disc of each GD-ROM layout (the high-density area: one data track; data, then audio; two data
-// tracks; data, audio, data), as Redump lays it out (a cue sheet, each track's pregap at the start of its own
-// file) and as TOSEC does (a GDI: track 2's pregap in no file, the others at the end of the previous file, but
-// for a last data track after audio, whose 3 s are 75 frames there and 150 in no file). The pregaps are zeros,
-// so both hold the same disc.
-function gdDisc(name, hd) {
-  const F = 2352, zeros = n => Buffer.alloc(n * F);
-  const tracks = [{ data: true, frames: 300, pregap: 0 }, { data: false, frames: 200, pregap: 150 },
-    ...hd.map((data, i) => ({ data, frames: 100 + 37 * i, pregap: i === 0 ? 0 : (data && i === hd.length - 1) ? 225 : 150 }))];
-  tracks.forEach((t, i) => { t.body = noise(90 + i, t.frames * F); });
-  let cue = '';
-  tracks.forEach((t, i) => {
-    const file = `${name} (Track ${i + 1}).bin`;
-    write(file, Buffer.concat([zeros(t.pregap), t.body]));
-    if (i === 0) cue += 'REM SINGLE-DENSITY AREA\r\n';
-    if (i === 2) cue += 'REM HIGH-DENSITY AREA\r\n';
-    cue += `FILE "${file}" BINARY\r\n  TRACK ${String(i + 1).padStart(2, '0')} ${t.data ? 'MODE1/2352' : 'AUDIO'}\r\n` +
-      (t.pregap ? `    INDEX 00 00:00:00\r\n    INDEX 01 00:0${t.pregap / 75}:00\r\n` : '    INDEX 01 00:00:00\r\n');
-  });
-  let gdi = `${tracks.length}\n`, lba = 0;
-  tracks.forEach((t, i) => {
-    const next = tracks[i + 1], file = `${name}${String(i + 1).padStart(2, '0')}.${t.data ? 'bin' : 'raw'}`;
-    // what of the next track's pregap is at the end of this file (the rest is in no file)
-    const split = i >= 2 && next ? (next.data && !t.data && i + 2 === tracks.length ? 75 : next.pregap) : 0;
-    if (i === 1) lba = 450;
-    if (i === 2) lba = 45000;
-    gdi += `${i + 1} ${lba} ${t.data ? 4 : 0} 2352 ${file} 0\n`;
-    write(file, Buffer.concat([t.body, zeros(split)]));
-    lba += t.frames + (next ? next.pregap : 0);
-  });
-  return { dir: path.dirname(write(`${name}.gdi`, gdi)), cue: write(`${name}.cue`, cue), gdi: tmp(`${name}.gdi`) };
-}
+const gdDisc = (name, hd, options) => makeGdDisc(tmp(''), name, hd, options);
 
 // 0.289 and the engine before read a GD-ROM cue sheet's PREGAP (which extractcd writes for the gap a GDI leaves
 // out) from the start of the track's file, and wrote .toc files for GD-ROMs whose lengths the files don't hold:
@@ -1218,6 +1188,43 @@ test('every GD-ROM extract reads back as the same disc, and a TOC is refused', (
   const r = run(ENGINE, ['createcd', '-i', path.join(dir, 'x.toc'), '-o', tmp('e.chd'), '-f']);
   expect({ code: r.code, signal: r.signal }).toEqual({ code: 1, signal: null });
   expect(r.err).toMatch(/track 2 asks for \d+ bytes of \[.*x\.bin\] from byte \d+, but only \d+ are there/);
+});
+
+// MAME 0.290's chdman keeps a GD-ROM's gaps another way: from a GDI only as numbers, and wrongly added up, so its own
+// reader puts track 3 past LBA 45000; from a cue sheet at the start of the track they are before. The engine reads all
+// of these as the disc in 0.289's layout: every file it gives, and so the CHD that a repair makes, is the same.
+test('a GD-ROM CHD in the layout of MAME 0.290 gives the files of 0.289\'s CHD', () => {
+  test.setTimeout(400_000);
+  const files = (chd, out, args) => {
+    const dir = tmp('x');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir);
+    const r = run(ENGINE, ['extractcd', '-i', chd, '-o', path.join(dir, out), ...args]);
+    expect({ code: r.code, err: r.code ? r.err : '' }, `${chd} ${out}`).toEqual({ code: 0, err: '' });
+    return Object.fromEntries(fs.readdirSync(dir).sort().map(n => [n, sha1of(path.join(dir, n))]));
+  };
+  const outputs = chd => ({ gdi: files(chd, 'x.gdi', []), cue: files(chd, 'x.cue', []), redump: files(chd, 'y.cue', ['--redump']),
+    verify: run(ENGINE, ['verify', '-i', chd, '--redump']).out.toString().match(/^Redump: .*$/gm) });
+  for (const [name, hd, gaps] of [['gn1', [true], 'out'], ['gn2', [true, false, false], 'out'], ['gn3', [true, true], 'tosec'], ['gn3s', [true, false, false, true], 'out'], ['gn3t', [true, false, true], 'tosec']]) {
+    const disc = gdDisc(name, hd, { gaps });
+    for (const src of ['gdi', 'cue']) {
+      const old = tmp(`${name}-${src}.chd`);
+      expect(run(UPSTREAM, ['createcd', '-i', disc[src], '-o', old, '-f']).code).toBe(0);
+      const want = outputs(old);
+      expect(want.verify, name).toHaveLength(hd.length + 3); // (the cue sheet, then each track)
+      for (const counted of src === 'gdi' ? [false, true] : [false]) {
+        const chd = newerChd(UPSTREAM, disc, src, tmp(`${name}-${src}-new.chd`), { counted });
+        const what = `${name} from a ${src}${counted ? ', gaps counted once' : ''}`;
+        expect(outputs(chd), what).toEqual(want);
+        // each track starts where it does on the disc
+        files(chd, 'x.gdi', []);
+        const starts = fs.readFileSync(path.join(tmp('x'), 'x.gdi'), 'utf8').trim().split('\n').slice(1).map(l => +l.split(' ')[1]);
+        expect(starts, what).toEqual(disc.tracks.map(t => t.start));
+        // the checksums in the header are still those of the file as it is
+        expect(run(ENGINE, ['verify', '-i', chd]).code, what).toBe(0);
+      }
+    }
+  }
 });
 
 // Cue sheets with INDEX points out of order, or a track with no frames from its INDEX 01 on: 0.289 made tracks of a

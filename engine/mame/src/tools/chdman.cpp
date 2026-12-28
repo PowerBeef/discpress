@@ -22,6 +22,8 @@
 #include "strformat.h"
 #include "vbiparse.h"
 
+#include <zlib.h> // Discpress: crc32_combine
+
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -2376,7 +2378,16 @@ static chdman_task do_verify(parameters_map &params)
 		bool swap_audio;
 	};
 	bool redump_cd = false, redump_dvd = false;
+	// what a track's file holds, in order: data of the CHD, summed as one part (an index of trk_crc), or zeros that
+	// only its layout counts (track_info::storedframes)
+	struct redump_part
+	{
+		int trk;
+		int sum;        // -1 = zeros
+		uint64_t zeros; // bytes
+	};
 	std::vector<redump_seg> segs;
+	std::vector<redump_part> parts;
 	std::vector<std::string> track_filenames;
 	std::vector<util::crc32_creator> trk_crc;
 	std::vector<uint64_t> trk_bytes;
@@ -2434,8 +2445,22 @@ static chdman_task do_verify(parameters_map &params)
 						output_track_metadata(MODE_CUEBIN, toc_out, t, toc.tracks[t], track_filenames[t], 0, 0);
 					}
 				}
-				trk_crc.resize(toc.numtrks);
-				trk_bytes.assign(toc.numtrks, 0);
+				// frames of a track for the file of track t (usually the same)
+				int sums = 0;
+				auto const add_frames = [&segs, &parts, &toc, &sums] (int t, const cdrom_file::track_info &from, uint32_t first, uint32_t count)
+				{
+					uint32_t const held = from.storedframes ? from.storedframes : from.frames;
+					uint32_t const data = (first < held) ? std::min(count, held - first) : 0;
+					if (data > 0)
+					{
+						if (parts.empty() || parts.back().trk != t || parts.back().sum < 0)
+							parts.push_back(redump_part{ t, sums++, 0 });
+						segs.push_back({ from.chdframeofs + first, from.chdframeofs + first + data, parts.back().sum, from.datasize,
+							from.trktype == cdrom_file::CD_TRACK_AUDIO && !(toc.flags & cdrom_file::CD_FLAG_GDROMLE) });
+					}
+					if (count > data)
+						parts.push_back(redump_part{ t, -1, uint64_t(count - data) * from.datasize });
+				};
 				for (int t = 0; t < toc.numtrks; t++)
 				{
 					if (t > 0 && toc.tracks[t].splitframes > 0)
@@ -2443,20 +2468,15 @@ static chdman_task do_verify(parameters_map &params)
 						const auto &prev = toc.tracks[t - 1];
 						uint32_t const sf = toc.tracks[t].splitframes;
 						if (prev.frames >= sf && prev.datasize > 0 && prev.datasize <= cdrom_file::MAX_SECTOR_DATA)
-						{
-							uint32_t const st = prev.chdframeofs + prev.frames - sf;
-							segs.push_back({ st, st + sf, t, prev.datasize,
-								prev.trktype == cdrom_file::CD_TRACK_AUDIO && !(toc.flags & cdrom_file::CD_FLAG_GDROMLE) });
-						}
+							add_frames(t, prev, prev.frames - sf, sf);
 					}
 					const auto &cur = toc.tracks[t];
 					uint32_t const own = cur.frames > cur.padframes ? cur.frames - cur.padframes : 0;
 					if (own > 0 && cur.datasize > 0 && cur.datasize <= cdrom_file::MAX_SECTOR_DATA)
-					{
-						segs.push_back({ cur.chdframeofs, cur.chdframeofs + own, t, cur.datasize,
-							cur.trktype == cdrom_file::CD_TRACK_AUDIO && !(toc.flags & cdrom_file::CD_FLAG_GDROMLE) });
-					}
+						add_frames(t, cur, 0, own);
 				}
+				trk_crc.resize(sums);
+				trk_bytes.assign(sums, 0);
 			}
 		}
 		else if (input_chd.check_is_cd() && input_chd.check_is_gd())
@@ -2621,7 +2641,26 @@ static chdman_task do_verify(parameters_map &params)
 		util::stream_format(std::cout, "Redump: %u %08x check.cue\n", uint64_t(cue_buf.size()), uint32_t(cue_crc));
 		for (size_t t = 0; t < track_filenames.size(); t++)
 		{
-			util::stream_format(std::cout, "Redump: %u %08x %s\n", trk_bytes[t], trk_sums[t], track_filenames[t]);
+			uint64_t bytes = 0;
+			uint32_t crc = 0;
+			for (redump_part const &part : parts)
+			{
+				if (part.trk != int(t))
+					continue;
+				uint64_t const length = (part.sum >= 0) ? trk_bytes[part.sum] : part.zeros;
+				uint32_t sum = (part.sum >= 0) ? trk_sums[part.sum] : 0;
+				if (part.sum < 0)
+				{
+					std::vector<uint8_t> const zeros(std::min<uint64_t>(length, 1024 * 1024));
+					util::crc32_creator creator;
+					for (uint64_t left = length; left > 0; left -= std::min<uint64_t>(left, zeros.size()))
+						creator.append(&zeros[0], uint32_t(std::min<uint64_t>(left, zeros.size())));
+					sum = uint32_t(util::crc32_t(creator.finish()));
+				}
+				crc = uint32_t(crc32_combine(crc, sum, z_off_t(length)));
+				bytes += length;
+			}
+			util::stream_format(std::cout, "Redump: %u %08x %s\n", bytes, crc, track_filenames[t]);
 		}
 	}
 	else if (redump_dvd)
@@ -4022,6 +4061,17 @@ static chdman_task do_extract_cd(parameters_map &params)
 		std::vector<uint8_t> buffer;
 		uint64_t ahead_start = 0, ahead_end = 0; // Discpress: the window read_ahead last covered
 
+		// Discpress: a .gdi gives where each track starts and has no word for a gap. MAME 0.290's chdman keeps the gaps
+		// of a GD-ROM's cue sheet at the start of their track (PREGAP, of a type with a V), so they go to the end of the
+		// file before, where 0.289 keeps them in the CHD
+		auto const gdi_gap = [mode, &toc] (int trk) -> uint32_t
+		{
+			if (mode != MODE_GDI || trk < 1 || trk >= int(toc.numtrks) || toc.tracks[trk].datasize != toc.tracks[trk - 1].datasize)
+				return 0;
+			const cdrom_file::track_info &info = toc.tracks[trk];
+			return (info.pgdatasize != 0 && info.pregap < info.frames - std::min(info.padframes, info.frames)) ? info.pregap : 0;
+		};
+
 		for (int tracknum = 0; tracknum < toc.numtrks; tracknum++)
 		{
 			if (track_filenames[tracknum] != trackbin_name)
@@ -4072,10 +4122,11 @@ static chdman_task do_extract_cd(parameters_map &params)
 			// now read and output the actual data
 			uint32_t bufferoffs = 0;
 			uint32_t const eff_split = trackinfo.splitframes + dpr_pull_prev[tracknum];
-			uint32_t const skip_head = dpr_trim_head[tracknum];
+			uint32_t const skip_head = dpr_trim_head[tracknum] + gdi_gap(tracknum);
 			uint32_t const skip_tail = dpr_trim_tail[tracknum];
 			uint32_t const base_frames = trackinfo.frames - trackinfo.padframes + eff_split;
-			uint32_t const actualframes = (base_frames > skip_head + skip_tail) ? (base_frames - skip_head - skip_tail) : 0;
+			uint32_t const ownframes = (base_frames > skip_head + skip_tail) ? (base_frames - skip_head - skip_tail) : 0;
+			uint32_t const actualframes = ownframes + gdi_gap(tracknum + 1);
 			auto const flush_buffer = [&] (uint32_t frame)
 			{
 				output_bin_file->seek(outputoffs, SEEK_SET);
@@ -4096,6 +4147,12 @@ static chdman_task do_extract_cd(parameters_map &params)
 					// pull data from previous track (GD-ROM splitframes or DPRC0001 pregap un-absorption)
 					trk = tracknum - 1;
 					frameofs = toc.tracks[trk].frames - eff_split + frame;
+				}
+				else if (frame >= ownframes)
+				{
+					// the next track's gap
+					trk = tracknum + 1;
+					frameofs = frame - ownframes;
 				}
 				else
 				{

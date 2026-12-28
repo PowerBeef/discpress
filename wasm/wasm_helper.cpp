@@ -543,6 +543,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_probe_track_info(int track, uint32_t *o
 	out[7] = t.padframes;
 	out[8] = t.pgdatasize;
 	out[9] = t.logframeofs;
+	out[10] = t.storedframes; // 0 = all of its frames; else the rest are a gap MAME 0.290 only counts (cdrom.cpp)
 	return 0;
 }
 

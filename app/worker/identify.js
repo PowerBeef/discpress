@@ -18,13 +18,13 @@ async function runReader(msg) {
   var kind = M._wasm_probe_open(pp, ppar);
   M._free(pp);
   if (ppar) M._free(ppar);
-  var tracks = [], info = wasmAlloc(M, 40), buf = wasmAlloc(M, 2048);
+  var tracks = [], info = wasmAlloc(M, 44), buf = wasmAlloc(M, 2048);
   var n = kind === 1 ? M._wasm_probe_tracks() : 0;
   for (var t = 0; t < n; t++) {
     M._wasm_probe_track_info(t, info);
     var q = info >>> 2, h = M.HEAPU32;
     tracks.push({ type: h[q], frames: h[q + 1], pregap: h[q + 2], datasize: h[q + 3], gdrom: !!h[q + 4],
-      subtype: h[q + 5], hasSubcode: h[q + 5] === 0 || h[q + 5] === 1, postgap: h[q + 6], padframes: h[q + 7], pgdatasize: h[q + 8], logframeofs: h[q + 9] });
+      subtype: h[q + 5], hasSubcode: h[q + 5] === 0 || h[q + 5] === 1, postgap: h[q + 6], padframes: h[q + 7], pgdatasize: h[q + 8], logframeofs: h[q + 9], stored: h[q + 10] });
   }
   var inspect = null;
   if (kind > 0 && M._wasm_chd_inspect && M._wasm_chd_inspect(info) === 0) {

@@ -74,7 +74,7 @@ void identify(std::string const &path)
 		int const tracks = std::min(wasm_probe_tracks(), 99);
 		for (int t = 0; t < tracks; t++)
 		{
-			uint32_t info[10];
+			uint32_t info[11];
 			if (wasm_probe_track_info(t, info))
 				continue;
 			probe_volume(t);

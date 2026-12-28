@@ -127,6 +127,58 @@ uint32_t cdrom_file::logical_to_chd_lba(uint32_t loglba, uint32_t &tracknum) con
 }
 
 
+// Discpress: MAME 0.290's chdman no longer pads the gaps of a .gdi with zeros, as 0.264 to 0.289 do: it keeps each as
+// a number (PREGAP, of a type without a V) that no frame of the CHD stands for. It also counts each gap on top of
+// those before it, and leaves track 2's in the padding up to track 3 as well, so its own reader puts track 3 of such
+// a CHD past LBA 45000 (parse_gdi there). This turns either count into 0.289's layout, where a gap is padding at the
+// end of the track before it, so that everything after it knows one layout. The padding's frames read as zeros.
+static void count_gdrom_gaps(cdrom_file::toc &toc)
+{
+	constexpr uint32_t HIGH_DENSITY = 45000; // where track 3 starts, which tells the two counts apart
+	constexpr uint64_t MAX_FRAMES = 1000000; // more than a GD-ROM's 549,150, so damaged numbers are left alone
+	if (!(toc.flags & cdrom_file::CD_FLAG_GDROM) || (toc.flags & cdrom_file::CD_FLAG_GDROMLE) || toc.numtrks < 3)
+		return;
+
+	bool any = false, grows = true;
+	uint64_t total = 0;
+	for (uint32_t i = 0; i < toc.numtrks; i++)
+	{
+		const cdrom_file::track_info &track = toc.tracks[i];
+		if (track.pgdatasize != 0 || track.frames == 0) // a gap that is in the CHD (from a cue sheet) needs none of this
+			return;
+		any = any || track.pregap > 0;
+		grows = grows && (i <= 3 || track.pregap >= toc.tracks[i - 1].pregap);
+		total += uint64_t(track.frames) + track.pregap;
+	}
+	if (!any || toc.tracks[0].pregap != 0 || toc.tracks[2].pregap != 0 || total > MAX_FRAMES)
+		return;
+
+	cdrom_file::track_info &second = toc.tracks[1];
+	uint32_t const start = toc.tracks[0].frames + second.frames;
+	bool const ontop = start == HIGH_DENSITY && grows && second.padframes >= second.pregap;
+	if (!ontop && start + second.pregap != HIGH_DENSITY)
+		return;
+
+	for (uint32_t i = 0; i < toc.numtrks; i++)
+		toc.tracks[i].storedframes = toc.tracks[i].frames;
+	if (ontop)
+	{
+		second.frames -= second.pregap;
+		second.padframes -= second.pregap;
+	}
+	uint32_t before = 0;
+	for (uint32_t i = 1; i < toc.numtrks; i++)
+	{
+		uint32_t const count = toc.tracks[i].pregap;
+		uint32_t const gap = (ontop && i > 2) ? count - before : count;
+		before = count;
+		toc.tracks[i].pregap = 0;
+		toc.tracks[i - 1].frames += gap;
+		toc.tracks[i - 1].padframes += gap;
+	}
+}
+
+
 /***************************************************************************
     BASE FUNCTIONALITY
 ***************************************************************************/
@@ -275,6 +327,8 @@ cdrom_file::cdrom_file(chd_file *_chd)
 	if (err)
 		throw nullptr;
 
+	count_gdrom_gaps(cdtoc); // Discpress
+
 	LOG(("CD has %d tracks\n", cdtoc.numtrks));
 
 	/* calculate the starting frame for each track, keeping in mind that CHDMAN
@@ -312,7 +366,7 @@ cdrom_file::cdrom_file(chd_file *_chd)
 		logofs += track.postgap;
 
 		physofs += track.frames;
-		chdofs  += track.frames;
+		chdofs  += track.storedframes ? track.storedframes : track.frames; // Discpress: see count_gdrom_gaps
 		chdofs  += track.extraframes;
 		logofs  += track.frames;
 
@@ -413,6 +467,14 @@ std::error_condition cdrom_file::read_partial_sector(void *dest, uint32_t lbasec
 	// if a CHD, just read
 	if (chd != nullptr)
 	{
+		// Discpress: a gap that the CHD only counts (see count_gdrom_gaps)
+		const track_info &counted = cdtoc.tracks[tracknum];
+		if (counted.storedframes != 0 && chdsector >= counted.chdframeofs + counted.storedframes)
+		{
+			memset(dest, 0, length);
+			return result;
+		}
+
 		if (!phys && cdtoc.tracks[tracknum].pgdatasize != 0)
 		{
 			// chdman (phys=true) relies on chdframeofs to point to index 0 instead of index 1 for extractcd.

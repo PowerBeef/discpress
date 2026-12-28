@@ -7,18 +7,9 @@ import { test, expect, fixture, hasOpfs } from '../support/app.js';
 import { FIXTURES } from '../support/paths.js';
 import { nativeChdman, reference } from '../support/native.js';
 import { makeZip } from '../support/zip.js';
+import { rom, xmlDat } from '../support/dat.js';
 
 const dir = path.join(FIXTURES, 'gen', 'dat');
-const rom = (name, file) => {
-  const b = fs.readFileSync(path.join(FIXTURES, file));
-  return { name, size: b.length, crc: zlib.crc32(b).toString(16).padStart(8, '0') };
-};
-function xmlDat(name, games) {
-  return '<?xml version="1.0"?>\n<!DOCTYPE datafile PUBLIC "-//Logiqx//DTD ROM Management Datafile//EN" "http://www.logiqx.com/dtds/datafile.dtd">\n' +
-    `<datafile>\n\t<header>\n\t\t<name>${name}</name>\n\t\t<description>${name} - Datfile</description>\n\t\t<version>2026-09-30</version>\n\t</header>\n` +
-    games.map(g => `\t<game name="${g.name}">\n\t\t<category>Games</category>\n\t\t<description>${g.name}</description>\n` +
-      g.roms.map(r => `\t\t<rom name="${r.name}" size="${r.size}" crc="${r.crc}" md5="00" sha1="00"/>\n`).join('') + '\t</game>\n').join('') + '</datafile>\n';
-}
 function writeDat(file, text) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, file), text);
