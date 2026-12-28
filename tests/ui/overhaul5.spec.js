@@ -200,6 +200,60 @@ test('Milestone 7 Saturn PREGAP/POSTGAP repair & Dreamcast CD-R pregap absorptio
   expect(sha1File(dcBin2.path)).toBe(sha1File(path.join(FIXTURES, 'dc cdr (Track 2).bin')));
 });
 
+// A pregap in sectors of another size than the track before it (audio, then MODE2/2336, as CD-R rips have it): its
+// bytes in the track before made that track two frames short and moved everything after it.
+for (const [what, fill] of [['empty', 0], ['with data in it', 0x5a]]) {
+  test(`Dreamcast pregap absorption with mixed sector sizes, a pregap that is ${what}`, async ({ app }) => {
+    test.skip(!nativeChdman(), 'needs native chdman to read the track list');
+    const sub = `gen/p5-dc-mixed-${fill}`, dir = path.join(FIXTURES, sub);
+    fs.mkdirSync(dir, { recursive: true });
+    const raw = fs.readFileSync(path.join(FIXTURES, 'dc cdr (Track 2).bin')); // 150 frames of pregap, then the data
+    const sectors = raw.length / 2352, t2 = Buffer.alloc(sectors * 2336, fill);
+    for (let i = 150; i < sectors; i++) {
+      t2.fill(0, i * 2336, i * 2336 + 8);
+      t2[i * 2336 + 2] = t2[i * 2336 + 6] = 8; // the subheader of a data sector
+      raw.copy(t2, i * 2336 + 8, i * 2352 + 16, i * 2352 + 16 + 2048);
+      t2.fill(0, i * 2336 + 2056, (i + 1) * 2336);
+    }
+    fs.copyFileSync(path.join(FIXTURES, 'dc cdr (Track 1).bin'), path.join(dir, 'mixed (Track 1).bin'));
+    fs.writeFileSync(path.join(dir, 'mixed (Track 2).bin'), t2);
+    fs.writeFileSync(path.join(dir, 'mixed.cue'), 'FILE "mixed (Track 1).bin" BINARY\r\n  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n' +
+      'FILE "mixed (Track 2).bin" BINARY\r\n  TRACK 02 MODE2/2336\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n');
+    const files = ['mixed.cue', 'mixed (Track 1).bin', 'mixed (Track 2).bin'];
+    await app.open({ settings: { rename: false, threads: 1 } });
+    await app.add(files.map(n => `${sub}/${n}`));
+    const card = app.job('mixed');
+    await app.settled(card);
+    await expect(card.locator('.badge')).toContainText('DC');
+    const note = card.locator('[data-quirk="dc-cd-gaps"]'), bar = card.locator('.repair-bar[data-repair="dcgaps"]');
+    if (fill) {
+      await expect(note).toContainText('The pregap of track 2 can’t be absorbed: it holds data');
+      await expect(bar).toHaveCount(0);
+      // nor is it with a target that turns repairs on
+      await app.page.locator('#targetSelect').selectOption('legacy');
+      await expect(card.locator('code.cmd')).not.toContainText('--trailer');
+      return;
+    }
+    await expect(note).not.toContainText('can’t be absorbed');
+    await bar.locator('button').click();
+    await app.run(card);
+    const [chd] = await app.downloads(card);
+    const tracks = [...info(chd.path).raw.matchAll(/TYPE:(\S+) SUBTYPE:\S+ FRAMES:(\d+) PREGAP:(\d+)/g)].map(m => [m[1], +m[2], +m[3]]);
+    expect(tracks).toEqual([['AUDIO', 450, 0], ['MODE2', sectors - 150, 0]]);
+    // and extracting gives back the files
+    fs.copyFileSync(chd.path, path.join(dir, 'made.chd'));
+    await app.open({ settings: { rename: false, threads: 1 } });
+    await app.add([`${sub}/made.chd`]);
+    const made = app.job('made');
+    await app.settled(made);
+    await made.locator('label.field', { hasText: 'Output name' }).locator('input').fill('mixed');
+    await app.run(made);
+    const outs = await app.downloads(made);
+    expect(outs.map(o => o.name).sort()).toEqual([...files].sort());
+    for (const o of outs) expect(sha1File(o.path), o.name).toBe(sha1File(path.join(dir, o.name)));
+  });
+}
+
 test('CHD Health Auditor detects issues, filters cards, and repairs via copy --stripmeta and -hs 2048', async ({ app, page }) => {
   const localChdman = path.join(ROOT, 'build', 'chdman-native');
   test.skip(!nativeChdman() || !fs.existsSync(localChdman), 'needs build/chdman-native to craft test CHDs');

@@ -396,7 +396,7 @@ The CHD's SHA-1 then differs from chdman's for the same input, which MAME's soft
    - Engine work: `createcd --sessions` writes checksummed `CHSE` metadata (`cdrom.cpp`) where MAME expects it; the page passes it only for Jaguar CD (never for Saturn, Sega CD or PC Engine CD, where Kronos, Yabause and jgenesis reject unknown tags).
    - Virtual Jaguar requires `CHSE` to load Jaguar CD CHDs; BigPEmu still takes no CHDs.
 3. **An opt-in mode for Flycast 2.7 and earlier** (`REPAIR_INFO.mode2` & `REPAIR_INFO.dcgaps`, **done in 2.0.0**).
-   - MODE2/2048 tracks are written as MODE1 (same data SHA-1), and a MIL-CD's pregaps are absorbed into the previous track (`PREGAP:0`). Never enabled by default because it changes track layout (and Flycast master/2.8 reads chdman's layout).
+   - MODE2/2048 tracks are written as MODE1 (same data SHA-1), and a MIL-CD's pregaps are absorbed into the previous track (`PREGAP:0`). A pregap in sectors of another size than that track's (audio, then MODE2/2336) becomes silence there, and only if it is all zeros (`findEmptyGaps`); one that holds data stays, and the card says so. Never enabled by default because it changes track layout (and Flycast master/2.8 reads chdman's layout).
 4. **Session gaps stored as silent frames for PC Enhanced CDs** (`REPAIR_INFO.pcsession`, **done in 2.0.0**; 161 Redump discs).
    - The gap of 11,400 frames becomes zero frames (`ZeroStore`) at the end of the first session's last track so single-session readers (DOSBox-X, 86Box, MAME) locate session 2 at its expected LBA.
 5. **A lossless record of each change inside the CHD** (`createcd --trailer`, **done in 2.0.0**).

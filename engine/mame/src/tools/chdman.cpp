@@ -4142,6 +4142,16 @@ static chdman_task do_extract_cd(parameters_map &params)
 					progress(false, "Extracting, %.1f%% complete... \r", 100.0 * double(totaloutputoffs + outputoffs) / double(total_bytes));
 
 				int trk, frameofs;
+				if (frame < dpr_pull_prev[tracknum] && toc.tracks[tracknum - 1].datasize != trackinfo.datasize)
+				{
+					// a pregap of another sector size than the track before it: only an empty one is absorbed, as zeros
+					if (bufferoffs + trackinfo.datasize > buffer.size())
+						flush_buffer(frame);
+					memset(&buffer[bufferoffs], 0, trackinfo.datasize);
+					bufferoffs += trackinfo.datasize;
+					discoffs++;
+					continue;
+				}
 				if (tracknum > 0 && frame < eff_split)
 				{
 					// pull data from previous track (GD-ROM splitframes or DPRC0001 pregap un-absorption)

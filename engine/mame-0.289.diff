@@ -9726,8 +9726,8 @@
 +		// Discpress: with no tracks, 0.289 went on and never finished
 +		if (toc.numtrks == 0)
 +			report_error(1, "Error parsing input file (%s): no tracks found\n", *input_file_str->second);
- 	}
- 
++	}
++
 +	// Discpress: --keepcue, the cue sheet as it is, for extractcd --redump to write back
 +	std::vector<uint8_t> cue_sheet;
 +	if (params.find(OPTION_KEEPCUE) != params.end())
@@ -9750,9 +9750,9 @@
 +			report_error(1, "Unable to read trailer file (%s): %s", *tr_it->second, err.message());
 +		if (trailer_payload.size() < 10 || trailer_payload.size() > 1024 * 1024 || memcmp(trailer_payload.data(), "DPR1", 4) != 0)
 +			report_error(1, "Invalid DPRC trailer payload (%s)", *tr_it->second);
-+	}
+ 	}
 +	bool const write_sessions = params.find(OPTION_SESSIONS) != params.end();
-+
+ 
  	// process output CHD
  	chd_file output_parent;
  	const auto output_chd_str = parse_output_chd_parameters(params, output_parent);
@@ -10435,7 +10435,7 @@
  
  			// If this is bin/cue output and the CHD contains subdata, warn the user and don't include
  			// the subdata size in the buffer calculation.
-@@ -2964,67 +4116,96 @@
+@@ -2964,67 +4116,106 @@
  				output_frame_size = trackinfo.datasize;
  			}
  
@@ -10470,6 +10470,16 @@
  
  				int trk, frameofs;
 -				if (tracknum > 0 && frame < trackinfo.splitframes)
++				if (frame < dpr_pull_prev[tracknum] && toc.tracks[tracknum - 1].datasize != trackinfo.datasize)
++				{
++					// a pregap of another sector size than the track before it: only an empty one is absorbed, as zeros
++					if (bufferoffs + trackinfo.datasize > buffer.size())
++						flush_buffer(frame);
++					memset(&buffer[bufferoffs], 0, trackinfo.datasize);
++					bufferoffs += trackinfo.datasize;
++					discoffs++;
++					continue;
++				}
 +				if (tracknum > 0 && frame < eff_split)
  				{
 -					// pull data from previous track, the reverse of how splitframes is used when making the GD-ROM CHDs
@@ -10558,7 +10568,7 @@
  		output_bin_file.reset();
  		output_toc_file.reset();
  		util::stream_format(std::cout, "Extraction complete                                    \n");
-@@ -3387,7 +4568,8 @@
+@@ -3387,7 +4578,8 @@
  	{
  		// delete the output file
  		output_file.reset();
@@ -10568,7 +10578,7 @@
  		throw;
  	}
  }
-@@ -3425,14 +4607,42 @@
+@@ -3425,14 +4617,42 @@
  //  main - entry point
  //-------------------------------------------------
  
@@ -10615,7 +10625,7 @@
  
  	// handle help specially
  	if (args.size() < 2)
-@@ -3459,7 +4669,7 @@
+@@ -3459,7 +4679,7 @@
  				return print_help(args[0], desc);
  
  			// otherwise, verify the parameters
@@ -10624,7 +10634,7 @@
  			while (argnum < args.size())
  			{
  				// should be an option name
-@@ -3519,30 +4729,102 @@
+@@ -3519,30 +4739,102 @@
  					return print_help(args[0], desc, "Required parameters missing");
  			}
  

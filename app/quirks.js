@@ -92,9 +92,14 @@ var QUIRKS = [
   {
     // a GD-ROM (Redump's cue lists its high-density area) is laid out as chdman 0.289 does; a CD-based
     // Dreamcast disc with pregaps is rejected by Flycast up to 2.7 ("Unsupported subtype or pre/postgap")
-    id: 'dc-cd-gaps', sys: ['dc'], repair: 'dcgaps',
+    id: 'dc-cd-gaps', sys: ['dc'],
+    repair: function (c) { return c.disc.tracks.some(function (t) { return (0 in t.index || t.pregap > 0 || t.postgap > 0) && !gapStays(c.job, t.no); }) ? 'dcgaps' : ''; },
     when: function (c) { return c.disc && c.job.disc === 'cd' && !c.disc.gd && c.disc.gaps; },
-    text: 'Flycast 2.7 and earlier can\u2019t load CD-based Dreamcast CHDs whose tracks have pregaps, as this one\u2019s do; newer Flycast builds can. Keep the original files if you use an older one.',
+    text: function (c) {
+      var stay = c.disc.tracks.filter(function (t) { return gapStays(c.job, t.no); }).map(function (t) { return t.no; });
+      return 'Flycast 2.7 and earlier can\u2019t load CD-based Dreamcast CHDs whose tracks have pregaps, as this one\u2019s do; newer Flycast builds can. Keep the original files if you use an older one.' +
+        (stay.length ? ' The pregap of track ' + stay.join(' and ') + ' can\u2019t be absorbed: it holds data, in sectors of another size than the track before.' : '');
+    },
     src: 'docs/chd/ecosystem-sony-dreamcast.md §5.1 (flycast #906)'
   },
   {
@@ -407,15 +412,9 @@ function buildDpr1Trailer(ops, origCueText) {
   buf.set(cueBytes, 10 + ops.length * 8);
   return new Blob([buf], { type: 'application/octet-stream' });
 }
-// Builds repaired virtual cue, ConcatStore/ZeroStore inputs, extra args (--sessions, --trailer)
-function buildRepairedCueJob(job) {
-  var reps = activeRepairs(job);
-  if (!reps.length) return null;
-  var wantSessions = reps.indexOf('sessions') >= 0;
-  var needCueRewrite = reps.some(function (k) { return k !== 'sessions'; });
-  if (!needCueRewrite) return { extraArgs: wantSessions ? ['--sessions'] : [], extraDisp: wantSessions ? ['--sessions'] : [], inputs: null };
-  if (job.src !== 'cue' || !job.descText) return null;
-
+// A cue sheet's tracks, each with the pieces of the files (named __raw_<index> in job.files) that hold it and its INDEX
+// points from its own start (relIdx): {tracks, catalog, inputs}, or null if a file is missing
+function cuePieces(job) {
   var map = {};
   job.files.forEach(function (f) { if (f.ref) map[refKey(f.ref)] = f.name; });
   var normCue = rewriteRefs('cue', job.descText, map);
@@ -492,6 +491,46 @@ function buildRepairedCueJob(job) {
     tr.relIdx = {};
     Object.keys(tr.index).forEach(function (k) { tr.relIdx[k] = Math.max(0, tr.index[k] - (tr.baseFr || 0)); });
   }
+  return { tracks: tracks, catalog: catalog, inputs: rawInputs };
+}
+// the frames of a track's pregap that its file holds
+function storedGap(tr) { return (0 in tr.relIdx) && tr.relIdx[1] > tr.relIdx[0] ? tr.relIdx[1] - tr.relIdx[0] : 0; }
+// Looks into the pregaps whose sectors have another size than the track before them (job.emptyGaps: track number ->
+// whether it is all zeros). Such a gap can become silence at the end of that track, but its bytes can't move there
+async function findEmptyGaps(job) {
+  job.emptyGaps = {};
+  var cue = job.src === 'cue' && job.descText ? cuePieces(job) : null;
+  if (!cue) return;
+  for (var i = 1; i < cue.tracks.length; i++) {
+    var tr = cue.tracks[i], ss = cueSectorSize(tr.mode), gap = storedGap(tr);
+    if (!gap || ss === cueSectorSize(cue.tracks[i - 1].mode)) continue;
+    job.emptyGaps[tr.no] = false; // (also if it can't be read)
+    var empty = true, segs = splitHeadSegs(tr.segs, gap * ss).head;
+    for (var k = 0; k < segs.length && empty; k++) {
+      var f = job.files[+segs[k].ref.slice(6)];
+      if (f.ecm || f.audio || f.stride) { empty = false; break; } // (its bytes aren't the image's)
+      for (var at = 0; at < segs[k].len && empty; at += 1048576) {
+        var from = segs[k].start + at;
+        var bytes = new Uint8Array(await f.file.slice(from, from + Math.min(1048576, segs[k].len - at)).arrayBuffer());
+        empty = bytes.every(function (b) { return b === 0; });
+      }
+    }
+    job.emptyGaps[tr.no] = empty;
+  }
+}
+function gapStays(job, no) { return !!job.emptyGaps && job.emptyGaps[no] === false; }
+
+// Builds repaired virtual cue, ConcatStore/ZeroStore inputs, extra args (--sessions, --trailer)
+function buildRepairedCueJob(job) {
+  var reps = activeRepairs(job);
+  if (!reps.length) return null;
+  var wantSessions = reps.indexOf('sessions') >= 0;
+  var needCueRewrite = reps.some(function (k) { return k !== 'sessions'; });
+  if (!needCueRewrite) return { extraArgs: wantSessions ? ['--sessions'] : [], extraDisp: wantSessions ? ['--sessions'] : [], inputs: null };
+  if (job.src !== 'cue' || !job.descText) return null;
+  var cue = cuePieces(job);
+  if (!cue) return null;
+  var tracks = cue.tracks, catalog = cue.catalog, rawInputs = cue.inputs;
 
   var ops = [];
   var doGaps = reps.indexOf('gaps') >= 0;
@@ -512,12 +551,12 @@ function buildRepairedCueJob(job) {
         tr.pregap = 0;
         ops.push({ kind: 1, trk1: tr.no, frames: pg });
       }
-      if (tr.postgap > 0) {
-        var post = tr.postgap;
-        tr.segs.push({ zero: post * ss });
-        tr.postgap = 0;
-        ops.push({ kind: 2, trk1: tr.no, frames: post });
-      }
+    }
+    if ((doGaps || doDcGaps) && tr.postgap > 0) {
+      var post = tr.postgap;
+      tr.segs.push({ zero: post * ss });
+      tr.postgap = 0;
+      ops.push({ kind: 2, trk1: tr.no, frames: post });
     }
     if (doMode2 && tr.mode === 'MODE2/2048') {
       tr.mode = 'MODE1/2048';
@@ -531,10 +570,12 @@ function buildRepairedCueJob(job) {
         tr.pregap = 0;
         ops.push({ kind: 2, trk1: prev.no, frames: dpg });
       }
-      if ((0 in tr.relIdx) && (1 in tr.relIdx) && tr.relIdx[1] > tr.relIdx[0]) {
-        var moveFr = tr.relIdx[1] - tr.relIdx[0];
+      var moveFr = storedGap(tr);
+      // (sectors of another size: silence of the same length, for a gap known to be empty; extractcd --redump writes
+      // the zeros back)
+      if (moveFr && (ss === prevSs || (job.emptyGaps && job.emptyGaps[tr.no]))) {
         var sp = splitHeadSegs(tr.segs, moveFr * ss);
-        prev.segs = prev.segs.concat(sp.head);
+        prev.segs = prev.segs.concat(ss === prevSs ? sp.head : [{ zero: moveFr * prevSs }]);
         tr.segs = sp.tail;
         var sh2 = {};
         Object.keys(tr.relIdx).forEach(function (k) { if (+k > 0) sh2[k] = Math.max(0, tr.relIdx[k] - moveFr); });

@@ -1361,6 +1361,7 @@ async function identifyJob(job, onStatus, onProvisional) {
       }
       if (chd) { chd.close(); chd = null; }
       if (ecm) { ecm.close(); ecm = null; }
+      try { await findEmptyGaps(job); } catch (e) { /* unreadable: the conversion says so */ }
       // exact match: size + CRC-32 of a data file against the Redump database
       var toHash = [];
       plan.hashes.forEach(function (hsh) {
