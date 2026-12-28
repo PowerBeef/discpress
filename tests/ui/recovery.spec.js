@@ -108,6 +108,44 @@ test('a conversion stopped by a reload is reported', async ({ app, page }) => {
   await expect(page.locator('#earlier')).toBeHidden();
 });
 
+// Once a reload has begun, WebKit fails the job worker's reads before the page is gone. The job then ended as an
+// error, which deleted its checkpoint and its record: the next visit neither said that it didn't finish nor could go
+// on with it. (Here the job worker reports such a read by itself, in every browser that has private storage.)
+for (const stays of [false, true]) {
+  test(`a read that fails as the page is left ${stays ? 'deletes the checkpoint once the visitor has stayed' : 'keeps the checkpoint'}`, async ({ app, page, browserName }) => {
+    test.skip(browserName === 'webkit', 'Playwright\'s WebKit has no navigator.storage');
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (msg, transfer) {
+        if (msg && msg.type === 'run') {
+          this.addEventListener('message', e => { if (e.data.type === 'ckpt' && !window.checkpoint) window.checkpoint = this; });
+        }
+        return post.call(this, msg, transfer);
+      };
+      window.failRead = () => window.checkpoint.dispatchEvent(new MessageEvent('message', { data: { type: 'done', code: -1, readFail: true, error: 'The I/O read operation failed.', outputs: [] } }));
+    });
+    await app.open({ settings: { threads: 1 }, debug: { ckptStride: 64 } });
+    await app.add(fixture('ps2-dvd').add);
+    const card = app.jobs().first();
+    await app.settled(card);
+    await card.locator('.job-foot button.primary').click();
+    await page.waitForFunction(() => window.checkpoint);
+    await page.evaluate(() => { window.dispatchEvent(new Event('beforeunload', { cancelable: true })); window.failRead(); });
+    await app.waitState(card, 'error');
+    const record = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('chdman-web-sessions') || '{}')).map(r => [r.running, !!r.ckpt]));
+    expect(await record()).toEqual([[expect.any(String), true]]);
+    if (stays) { await expect.poll(record).toEqual([]); return; }
+    await page.reload();
+    await expect(page.locator('#chipEngine')).toContainText(/ready/i, { timeout: 60_000 });
+    await expect(page.locator('#earlier')).toContainText(/Resum|resum/);
+    await app.add(fixture('ps2-dvd').add);
+    await app.settled(card);
+    await expect(card.locator('.job-foot button.primary')).toHaveText('Resume CHD');
+    await app.run(card);
+    await expect(card.locator('pre.logtext')).toContainText('Resumed from checkpoint');
+  });
+}
+
 test('where results live in memory, a reload says which were lost and how to keep them', async ({ app, page }, testInfo) => {
   // a page opened as a file in Chrome gets no private storage; over http, take it away
   await app.open(testInfo.project.name === 'file-url' ? {} : { noOpfs: true });

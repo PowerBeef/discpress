@@ -1499,7 +1499,28 @@ var Recovery = {
     this.write(all);
   },
   running: function (job) {
+    this.runs++;
     this.update(function (rec) { rec.running = job ? job.title : null; });
+  },
+  // The running job failed. Once a reload or close has begun, WebKit fails the job worker's reads before the page
+  // is gone. Such a job keeps its record and its checkpoint, so that the next visit says it didn't finish and can
+  // go on with it. They go when the page is still here 3 s later (the visitor stayed), unless the job runs again.
+  leaving: false,
+  leave: function () {
+    var self = this;
+    this.leaving = true;
+    clearTimeout(this.leaveTimer);
+    this.leaveTimer = setTimeout(function () { self.leaving = false; }, 5000); // (still here: the visitor stayed)
+  },
+  runs: 0,
+  failed: function (r, forget) {
+    var self = this, at = this.runs, run = Store.runs[r.storeId];
+    function clean() {
+      if (self.runs === at) self.running(null);
+      if (forget && Store.runs[r.storeId] === run) forgetStore(r);
+    }
+    if (this.leaving) setTimeout(clean, 3000);
+    else clean();
   },
   checkpoint: function (meta, session) {
     this.update(function (rec) { rec.ckpt = meta || null; }, session);
@@ -5375,9 +5396,8 @@ async function keepResults(job, r, res) {
 }
 // chdman ended with an error: what to tell the user. False: nothing more to do
 function chdmanFailed(job, r, res) {
-  Recovery.running(null);
   job.state = 'error';
-  if (res.readFail) { job.resumeFrom = null; job.errorText = readFailHint(res.error); forgetStore(r); refreshJob(job, true); return false; }
+  if (res.readFail) { job.resumeFrom = null; job.errorText = readFailHint(res.error); Recovery.failed(r, true); refreshJob(job, true); return false; }
   // (a helper that stopped, whose work the others did, isn't why)
   var errs = job.log.filter(function (l) { return /error|failed|invalid|unsupported|missing|not /i.test(l) && !/^\$ |^A helper thread stopped/.test(l); });
   job.errorText = errs.slice(-3).join('\n') || res.error || 'chdman exited with code ' + res.code;
@@ -5388,16 +5408,17 @@ function chdmanFailed(job, r, res) {
   if (res.prefixKept && r.saved) {
     job.resumeFrom = r.saved;
     job.errorText += ' The previous checkpoint is still available. Free some space before retrying.';
+    Recovery.failed(r, false);
   } else {
     job.resumeFrom = null;
-    if (!engineFailure(job.errorText)) forgetStore(r);
+    Recovery.failed(r, !engineFailure(job.errorText));
   }
   return true;
 }
 // the run was canceled, or its worker or storage failed
 function runBroke(job, r, e) {
-  Recovery.running(null);
-  r.startOver = !!(e.changed && r.resume && !job.aborted && jobs.indexOf(job) >= 0);
+  if (e.canceled || e.changed) Recovery.running(null);
+  r.startOver = !!(e.changed && !Recovery.leaving && r.resume && !job.aborted && jobs.indexOf(job) >= 0);
   if (r.startOver) dropCheckpoint(job, r);
   else if (e.canceled && job.stalled) { job.state = 'error'; job.errorText = STALLED; }
   else if (e.canceled && job.storageRefused) { job.state = 'error'; job.errorText = 'The browser\u2019s storage wasn\u2019t available for this job, so it stopped rather than keep its results in memory. Try again in a moment.'; }
@@ -5407,9 +5428,11 @@ function runBroke(job, r, e) {
   if (r.startOver) { /* the checkpoint keeps its files */ }
   else if (!e.canceled && !r.suspect && r.saved && /^Multi-core compression failed \(no result/.test(e.message)) {
     job.resumeFrom = r.saved;
+    Recovery.failed(r, false);
   } else {
     r.saved = job.resumeFrom = null;
-    if (!engineFailure(job.errorText)) forgetStore(r);
+    if (e.canceled) forgetStore(r);
+    else Recovery.failed(r, !engineFailure(job.errorText));
   }
 }
 
@@ -6368,6 +6391,7 @@ function onBeforeUnload(e) {
   var busy = jobs.some(function (j) { return j.state === 'running' || j.state === 'queued'; }) || !!cli.run;
   var left = jobs.some(unsaved) || (cli.last && unsaved(cli.last));
   if (busy || left) { e.preventDefault(); e.returnValue = ''; }
+  Recovery.leave();
 }
 function syncUnloadGuard() {
   var need = jobs.some(function (j) { return j.state === 'running' || j.state === 'queued' || unsaved(j); }) || !!cli.run || (cli.last && unsaved(cli.last));
@@ -7521,6 +7545,7 @@ function init() {
 
   // Flush active OPFS buffers, request an urgent checkpoint, and reap idle pooled workers on pagehide
   window.addEventListener('pagehide', function () {
+    Recovery.leave();
     if (current && current.run && current.run.postVisibility) current.run.postVisibility(true);
     Engine.reapPools();
   });
