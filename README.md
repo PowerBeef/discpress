@@ -259,7 +259,7 @@ Drop existing CHDs to inspect their headers, metadata and track layouts against 
 | **Redump** | Compares size and CRC-32 with the built-in catalog. On a multi-track disc, this release can confirm only the listed track. |
 | **Your DAT** | Compares track sizes and CRC-32 values with your catalog. A partial match doesn’t change the game title. |
 
-The bundled Redump catalog contains **33,312 entries** in 17 system groups (2026.08.01). A serial number can suggest a title even when the disc’s checksums differ.
+The bundled Redump catalog contains **34,456 entries** in 18 system groups (2026.11.14). A serial number can suggest a title even when the disc’s checksums differ.
 
 **To check every track**, add a matching Redump or No-Intro catalog (`.dat`, `.xml` or a ZIP containing either) under **Settings → Your DAT files**. Discpress compares supported source images before conversion and checks existing optical CHDs when you run **Verify**.
 
