@@ -6,7 +6,16 @@ function BlobStore(blob) {
   this.cache = new Map();
   this.readonly = true;
 }
+// The files read last, newest at the end. Only these keep their blocks: the job reads a disc's files one after
+// another, with a look into a neighbour, and a disc in 60 files would otherwise keep 6 MB of each until the end.
+var blobRecent = [], BLOBS_KEPT = 3;
 BlobStore.prototype.block = function (bi) {
+  if (blobRecent[blobRecent.length - 1] !== this) {
+    var at = blobRecent.indexOf(this);
+    if (at >= 0) blobRecent.splice(at, 1);
+    blobRecent.push(this);
+    if (blobRecent.length > BLOBS_KEPT) blobRecent.shift().cache.clear();
+  }
   var b = this.cache.get(bi);
   if (b) {
     this.cache.delete(bi);
