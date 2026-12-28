@@ -2,11 +2,17 @@
 # Fetch the MAME release the engine (engine/mame) was forked from, unmodified: the upstream
 # side of engine/mame-0.289.diff (scripts/engine-diff.sh) and the source of the reference
 # chdman the tests prefer (scripts/build-upstream.sh). Building Discpress doesn't need it.
-# Usage: scripts/fetch-mame.sh [destination]   (default: third_party/mame)
+# Usage: scripts/fetch-mame.sh [destination [version]]   (default: third_party/mame 0.289)
+# 0.290 is only for the tests of the CHDs its chdman makes (scripts/build-upstream.sh 0.290).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="${1:-$ROOT/third_party/mame}"
-COMMIT=f34f02505e32c1993c6a782b6814232cbfc74e36   # MAME 0.289 (release tag mame0289)
+VERSION="${2:-0.289}"
+case "$VERSION" in
+  0.289) COMMIT=f34f02505e32c1993c6a782b6814232cbfc74e36 ;; # release tag mame0289
+  0.290) COMMIT=5929f68b95c1638efe920c44fd560f9b07ef57bd ;; # branch release0290, not tagged yet on 2026-12-28
+  *) echo "no commit known for MAME $VERSION" >&2; exit 1 ;;
+esac
 
 fresh=
 if [ ! -d "$DEST/.git" ]; then
@@ -31,4 +37,4 @@ if ! git cat-file -e "$COMMIT^{commit}" 2>/dev/null; then
   git fetch --filter=blob:none origin "$COMMIT"
 fi
 git checkout -q "$COMMIT"
-echo "MAME $COMMIT (0.289) ready: $DEST"
+echo "MAME $COMMIT ($VERSION) ready: $DEST"

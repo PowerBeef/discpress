@@ -1,0 +1,69 @@
+# Random disc layouts (tests/layouts/random_layouts.py): Discpress's native engine against unmodified chdman 0.289,
+# and on the Dreamcast CHDs of MAME 0.290's chdman. ci.yml makes the same few discs on every push; this makes many
+# more, others each week, and as many as asked on demand. A failure names its seed and the disc's number.
+name: Layouts
+
+on:
+  push:
+    branches: [main]
+    paths: ['tests/layouts/**', '.github/workflows/layouts.yml']
+  schedule:
+    - cron: '7 3 * * 5'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed (the same seed makes the same discs; empty for new ones)
+        default: ''
+      cds:
+        description: CDs
+        default: '2000'
+      gds:
+        description: Dreamcast discs
+        default: '100'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: layouts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  layouts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SEED: ${{ inputs.seed || github.run_number }}
+      CDS: ${{ inputs.cds || '2000' }}
+      GDS: ${{ inputs.gds || '100' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # the same caches as ci.yml
+      - name: Cache MAME 0.289 and its chdman
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            third_party/mame
+            build/chdman-0.289
+          key: mame-0.289-ubuntu-24.04-${{ hashFiles('scripts/fetch-mame.sh', 'scripts/build-upstream.sh', 'wasm/Makefile', 'wasm/sources.mk', 'wasm/shim/**') }}
+      - name: Cache MAME 0.290's chdman
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/chdman-0.290
+          key: mame-0.290-ubuntu-24.04-${{ hashFiles('scripts/fetch-mame.sh', 'scripts/build-upstream.sh', 'wasm/Makefile', 'wasm/sources.mk', 'wasm/shim/**') }}
+      - name: The chdmans of MAME 0.289 and 0.290
+        run: |
+          [ -x build/chdman-0.289 ] || ./scripts/build-upstream.sh
+          [ -x build/chdman-0.290 ] || ./scripts/build-upstream.sh 0.290
+      - name: The engine built natively
+        run: ./scripts/build-native.sh
+      - name: CDs
+        run: python3 tests/layouts/random_layouts.py cd --seed "$SEED" --count "$CDS"
+      - name: Dreamcast discs
+        if: always()
+        run: python3 tests/layouts/random_layouts.py gd --seed "$SEED" --count "$GDS" --newer build/chdman-0.290

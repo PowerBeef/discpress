@@ -8,9 +8,9 @@ name: Sanitizers
 on:
   push:
     branches: [main]
-    paths: ['engine/**', 'wasm/**', 'scripts/build-sanitized.sh', 'scripts/build-upstream.sh', 'scripts/fetch-mame.sh', 'tests/ui/engine.spec.js', 'tests/support/cdprobe.cpp', 'tests/support/lsan.supp', 'tests/support/native.js', 'tests/support/paths.js', 'tests/fixtures/**', '.github/workflows/sanitizers.yml']
+    paths: ['engine/**', 'wasm/**', 'scripts/build-sanitized.sh', 'scripts/build-upstream.sh', 'scripts/fetch-mame.sh', 'tests/ui/engine.spec.js', 'tests/support/cdprobe.cpp', 'tests/support/lsan.supp', 'tests/support/native.js', 'tests/support/gdrom.js', 'tests/support/paths.js', 'tests/fixtures/**', '.github/workflows/sanitizers.yml']
   pull_request:
-    paths: ['engine/**', 'wasm/**', 'scripts/build-sanitized.sh', 'scripts/build-upstream.sh', 'scripts/fetch-mame.sh', 'tests/ui/engine.spec.js', 'tests/support/cdprobe.cpp', 'tests/support/lsan.supp', 'tests/support/native.js', 'tests/support/paths.js', 'tests/fixtures/**', '.github/workflows/sanitizers.yml']
+    paths: ['engine/**', 'wasm/**', 'scripts/build-sanitized.sh', 'scripts/build-upstream.sh', 'scripts/fetch-mame.sh', 'tests/ui/engine.spec.js', 'tests/support/cdprobe.cpp', 'tests/support/lsan.supp', 'tests/support/native.js', 'tests/support/gdrom.js', 'tests/support/paths.js', 'tests/fixtures/**', '.github/workflows/sanitizers.yml']
   schedule:
     - cron: '41 5 * * 1'
   workflow_dispatch:

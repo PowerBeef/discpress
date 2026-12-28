@@ -69,6 +69,9 @@ it serves, and the run stops if that isn't the page `DISCPRESS_HTML` picks (stop
 checks skip. Set it locally too to be sure a run compared everything. The same workflow runs
 `scripts/check-dist.sh`, `scripts/engine-diff.sh --check` and `scripts/check-licenses.sh`.
 
+The same job then runs [random disc layouts](#random-disc-layouts), 60 CDs and 10 Dreamcast discs, always the same.
+`.github/workflows/layouts.yml` makes 2,000 and 100, other ones every week.
+
 `.github/workflows/browsers.yml` runs the `firefox`, `webkit` and `iphone-webkit` projects the same way, when
 the page or the tests change, and weekly. A release doesn't wait for it, so look at it before one.
 
@@ -171,6 +174,22 @@ test passes while the bug exists and Playwright reports it when a fix lands, so 
 
 Emulated phones use Chromium with phone viewports, touch and user agents; they catch layout and
 logic problems but not WebKit-specific rendering.
+
+## Random disc layouts
+
+`layouts/random_layouts.py` makes discs with random track lists (1 to 6 tracks, one file or several, gaps in the
+file and outside it, every sector size) and checks the native engine on them: its CHD must be chdman 0.289's byte
+for byte, and extracting must give the tracks back. Dreamcast discs come as a `.gdi` and as a Redump cue sheet. With
+`--newer build/chdman-0.290`, MAME 0.290's CHDs of them must give the same files and checksums too, and the page's
+repair must make 0.289's CHD.
+
+```sh
+./scripts/build-native.sh && ./scripts/build-upstream.sh && ./scripts/build-upstream.sh 0.290
+python3 tests/layouts/random_layouts.py cd --seed 1 --count 60
+python3 tests/layouts/random_layouts.py gd --seed 1 --count 10 --newer build/chdman-0.290
+```
+
+A failure names the seed and the disc's number; the same seed makes the same discs.
 
 ## Fault tests
 

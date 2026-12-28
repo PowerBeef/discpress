@@ -4,7 +4,8 @@
 # - tests: the whole UI suite (tests/README.md) on dist/discpress.html, against unmodified chdman
 #   0.289 built from the MAME release and the engine built natively, after checking that
 #   engine/mame-0.289.diff lists every change (scripts/engine-diff.sh --check). REQUIRE_NATIVE makes the
-#   run fail if either build is missing, rather than skip the byte-for-byte checks.
+#   run fail if either build is missing, rather than skip the byte-for-byte checks. Then random disc
+#   layouts (tests/layouts/), also as MAME 0.290's chdman writes them.
 name: CI
 
 on:
@@ -69,6 +70,14 @@ jobs:
         run: ./scripts/engine-diff.sh --check
       - name: The engine built natively
         run: ./scripts/build-native.sh
+      # MAME 0.290's chdman, whose Dreamcast CHDs the engine must read right
+      - name: Cache MAME 0.290's chdman
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/chdman-0.290
+          key: mame-0.290-ubuntu-24.04-${{ hashFiles('scripts/fetch-mame.sh', 'scripts/build-upstream.sh', 'wasm/Makefile', 'wasm/sources.mk', 'wasm/shim/**') }}
+      - name: chdman of MAME 0.290
+        run: '[ -x build/chdman-0.290 ] || ./scripts/build-upstream.sh 0.290'
 
       # the browser Playwright downloads, kept between runs (its version is in the lock file)
       - name: Cache Playwright's Chromium
@@ -91,6 +100,11 @@ jobs:
         env:
           REQUIRE_NATIVE: '1'
         run: npm test
+      # the same discs each time; layouts.yml makes more, others every week
+      - name: Random CD layouts
+        run: python3 tests/layouts/random_layouts.py cd --seed 1 --count 60
+      - name: Random Dreamcast layouts
+        run: python3 tests/layouts/random_layouts.py gd --seed 1 --count 10 --newer build/chdman-0.290
       # random faults in random runs: 60 of them here, the same each time (tests/README.md, Fault tests)
       - name: Fault tests
         working-directory: tests

@@ -76,7 +76,8 @@ export function relist(chd, list) {
  * The CHD MAME 0.290's chdman makes of `disc` (gdDisc), made with 0.289's: the same frames in the same order, then the
  * track list MAME 0.290 writes. From a GDI, a gap that no file holds is only a number there, counted on top of those
  * before it from track 4 on (`counted`: as they would be without that mistake); from a cue sheet each pregap stays at
- * the start of its track. tests/layouts/ compares these with MAME's own.
+ * the start of its track. engine.spec.js
+ * compares them with MAME's own where build/chdman-0.290 is there (scripts/build-upstream.sh 0.290), as in CI.
  */
 export function newerChd(bin, disc, source, out, { counted = false } = {}) {
   const work = fs.mkdtempSync(`${out}-`);

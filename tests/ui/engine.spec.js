@@ -15,6 +15,7 @@ import { gdDisc as makeGdDisc, newerChd } from '../support/gdrom.js';
 // CHDMAN_ENGINE: another build of the engine, such as the sanitized one (scripts/build-sanitized.sh)
 const ENGINE = process.env.CHDMAN_ENGINE ? path.resolve(process.env.CHDMAN_ENGINE) : path.join(ROOT, 'build', 'chdman-native');
 const UPSTREAM = path.join(ROOT, 'build', 'chdman-0.289');
+const NEWER = path.join(ROOT, 'build', 'chdman-0.290'); // (optional: scripts/build-upstream.sh 0.290)
 
 const missing = !fs.existsSync(ENGINE) || !fs.existsSync(UPSTREAM);
 const stale = !missing && fs.statSync(ENGINE).mtimeMs < engineSourcesNewest();
@@ -1265,6 +1266,12 @@ test('a GD-ROM CHD in the layout of MAME 0.290 gives the files of 0.289\'s CHD',
         const chd = newerChd(UPSTREAM, disc, src, tmp(`${name}-${src}-new.chd`), { counted });
         const what = `${name} from a ${src}${counted ? ', gaps counted once' : ''}`;
         expect(outputs(chd), what).toEqual(want);
+        if (!counted && fs.existsSync(NEWER)) {
+          // these are the CHDs that MAME 0.290's chdman makes: the SHA-1 covers the data and the track list
+          const own = tmp(`${name}-${src}-0290.chd`), sha1 = file => /^SHA1:\s+(\w+)/m.exec(run(ENGINE, ['info', '-i', file]).out.toString())[1];
+          expect(run(NEWER, ['createcd', '-i', disc[src], '-o', own, '-f']).code, what).toBe(0);
+          expect(sha1(chd), what).toBe(sha1(own));
+        }
         // each track starts where it does on the disc
         files(chd, 'x.gdi', []);
         const starts = fs.readFileSync(path.join(tmp('x'), 'x.gdi'), 'utf8').trim().split('\n').slice(1).map(l => +l.split(' ')[1]);
