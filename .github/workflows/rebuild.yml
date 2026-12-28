@@ -2,15 +2,16 @@
 # page comes out byte for byte the dist/discpress.html in the repository, the file releases ship.
 # scripts/check-dist.sh (run by CI and by every release) checks that the page records the sources it
 # was built from, a hash build.sh writes itself; this checks the build itself, on another machine.
+# It also has the Emscripten that tests/loops/check.sh needs to compare the engine's loops with MAME's.
 # Runs when the engine, its build or the committed page changes, weekly, and on demand.
 name: Rebuild
 
 on:
   push:
     branches: [main]
-    paths: ['engine/**', 'wasm/**', 'build.sh', 'dist/**', 'scripts/engine-sources.py', 'scripts/assemble.py', '.github/workflows/rebuild.yml']
+    paths: ['engine/**', 'wasm/**', 'build.sh', 'dist/**', 'scripts/engine-sources.py', 'scripts/assemble.py', 'tests/loops/**', '.github/workflows/rebuild.yml']
   pull_request:
-    paths: ['engine/**', 'wasm/**', 'build.sh', 'dist/**', 'scripts/engine-sources.py', 'scripts/assemble.py', '.github/workflows/rebuild.yml']
+    paths: ['engine/**', 'wasm/**', 'build.sh', 'dist/**', 'scripts/engine-sources.py', 'scripts/assemble.py', 'tests/loops/**', '.github/workflows/rebuild.yml']
   schedule:
     - cron: '17 5 * * 1'
   workflow_dispatch:
@@ -51,6 +52,10 @@ jobs:
         run: |
           source ~/emsdk/emsdk_env.sh
           ./build.sh
+      - name: The engine's rewritten loops give what MAME's do
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          REQUIRE_WASM=1 ./tests/loops/check.sh 5
       - name: The page is the one in the repository, byte for byte
         run: |
           if git diff --quiet -- dist/discpress.html; then
