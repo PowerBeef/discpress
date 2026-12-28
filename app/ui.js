@@ -5177,7 +5177,7 @@ async function rebuildChd(job, r) {
     if (rMode === 'gdi-to-cd' && made.length) {
       var onDisk = made[0].kind === 'disk';
       var newFile = onDisk ? await (await runDir.getFileHandle(made[0].name)).getFile() : made[0].kind === 'blob' ? made[0].blob : await Store.file(job.id, made[0].slot);
-      if (!await sameTracks(job, newFile)) {
+      if (!await sameTracks(job, newFile).catch(function () { return false; })) {
         if (onDisk) await runDir.removeEntry(made[0].name);
         throw new Error('The rebuilt CHD doesn\u2019t have every track where this one has it, so it was not kept. Make the CHD again from the original disc image.');
       }
