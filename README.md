@@ -32,7 +32,7 @@
 
 **Discpress packs a disc image and its audio tracks into one compressed CHD file.** You can also extract and verify CHDs or prepare CSO, ZSO and Xbox XISO files. Your games stay on your device. Discpress is free and [open source](LICENSE).
 
-**[New in v2.4.1](https://github.com/PowerBeef/discpress/releases/tag/v2.4.1)** · Fixes a bug in Firefox that could put zeros into a CHD when its source file got shorter after you added it. Since [v2.4.0](https://github.com/PowerBeef/discpress/releases/tag/v2.4.0), creating, verifying and extracting are faster. Versions 2.0.0 to 2.3.0 could also make a wrong CHD from some discs. [See which ones to convert again](https://github.com/PowerBeef/discpress/releases/tag/v2.3.1).
+**[New in v2.4.2](https://github.com/PowerBeef/discpress/releases/tag/v2.4.2)** · Reads and repairs Dreamcast CHDs with their gaps stored either way, and recognizes more games. Repaired a Dreamcast CHD with an earlier version? [See which files to check](https://github.com/PowerBeef/discpress/releases/tag/v2.4.2). Older versions could also make a wrong CHD [in Firefox](https://github.com/PowerBeef/discpress/releases/tag/v2.4.1) (before 2.4.1) and [from some discs](https://github.com/PowerBeef/discpress/releases/tag/v2.3.1) (2.0.0 to 2.3.0).
 
 > **Upgrading from a version before 2.3.0?** Discpress can now pick compression for each disc, but it keeps your saved target. Choose **Settings → Target environment → Automatic** once to enable per-disc selection. Open **Options → Compression** to override a single disc.
 
