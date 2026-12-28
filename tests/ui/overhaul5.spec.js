@@ -413,7 +413,7 @@ test('clean stock discs have no subcode findings', async ({app}) => {
     await app.add([rel(f)]);
     const c = app.job(n.split('.')[0]);
     await app.settled(c);
-    await expect(c.locator('[data-audit="chd-subcode"], [data-audit="chd-gdrom-flycast"]')).toHaveCount(0);
+    await expect(c.locator('[data-audit="chd-subcode"], [data-audit^="chd-gdrom"]')).toHaveCount(0);
   }
 });
 for (const failStorage of [false, 'other']) {

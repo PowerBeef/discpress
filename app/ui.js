@@ -5096,6 +5096,19 @@ function storageGuard(job, planned, bytes) {
   };
 }
 
+// Whether a GD-ROM made again has every track of its source, where that has it
+async function sameTracks(job, file) {
+  var made = await chdReader(file), was = job.chdTracks || [];
+  made.close();
+  var length = function (t) { return t.frames - (t.pgdatasize ? t.pregap : 0); };
+  return made.tracks.length === was.length && made.tracks.every(function (t, i) {
+    var s = was[i];
+    // (a gap may have moved to the end of the track before it, so only the last track's length is compared)
+    return (t.type === 7) === (s.type === 7) && t.datasize === s.datasize && t.logframeofs === s.logframeofs &&
+      (i + 1 < was.length || length(t) === length(s));
+  });
+}
+
 // A CHD's layout repaired in two steps: extracted to temporary files, then created again from them
 async function rebuildChd(job, r) {
   var spec = r.spec, runRootDir = r.rootDir, runSegs = r.segs, runDir = r.dir, runBase = r.base, agreed = r.agreed;
@@ -5149,10 +5162,19 @@ async function rebuildChd(job, r) {
     var r2 = await job.run.promise;
     if (r2.code !== 0) throw new Error(r2.error || 'Step 2 create failed (code ' + r2.code + ').');
     if (job.aborted) throw { canceled: true };
+    var made = (r2.outputs || []).filter(function (o) { return o.name; });
+    if (rMode === 'gdi-to-cd' && made.length) {
+      var onDisk = made[0].kind === 'disk';
+      var newFile = onDisk ? await (await runDir.getFileHandle(made[0].name)).getFile() : made[0].kind === 'blob' ? made[0].blob : await Store.file(job.id, made[0].slot);
+      if (!await sameTracks(job, newFile)) {
+        if (onDisk) await runDir.removeEntry(made[0].name);
+        throw new Error('The rebuilt CHD doesn\u2019t have every track where this one has it, so it was not kept. Make the CHD again from the original disc image.');
+      }
+    }
     job.elapsed = performance.now() - t0r;
     job.state = 'done';
     job.folderName = spec.outMode === 'stream' && runDir ? (runSegs.length ? runRootDir.name + '/' + runSegs.join('/') : runDir.name) : '';
-    job.outputs = (r2.outputs || []).filter(function (o) { return o.name; });
+    job.outputs = made;
     job.outputs.forEach(function (o) { if (o.kind === 'disk') { o.dir = runDir; o.rootDir = runRootDir; o.segs = runSegs; } });
     if (job.sbi) await addSbi(job, spec, runDir, runBase, agreed);
     if (spec.outMode === 'stream') await autoWriteM3u(job, runRootDir);

@@ -76,6 +76,7 @@ These rules come from the emulator survey (D1 §8, D2 §15, G §1). A Discpress 
 | Aspect | Rule | Evidence |
 |---|---|---|
 | Layout | chdman 0.264–0.289 layout: `PREGAP:0` everywhere, pregap frames absorbed into the previous track, `PAD` only before LBA 45000. It is the only layout every Flycast release and MAME place correctly | D1 §1.5, C §5 |
+| CHDs in another layout | Gaps kept as numbers or at the start of their track (MAME 0.262, 0.263 and 0.290, Discpress up to 1.2): read as the disc they were made from (`count_gdrom_gaps`), and the card offers a rebuild (`chd-gdrom-gaps`), which gives the CHD of the row above | D1 §1.3, §1.5 |
 
 **DVD (PS2, PSP)**
 

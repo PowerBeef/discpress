@@ -599,17 +599,24 @@ function auditChd(job) {
   var findings = [];
   var CD_ONLY = /^(ps1|saturn|segacd|dc|pcecd|pcfx|ngcd|3do|cdi|cd32|cdtv|amigacd|jagcd)$/;
 
-  // 1. Broken GD-ROM (MAME #15870: Track 3 logical offset != 45000)
-  if (info.type === 'gdrom' && tracks.length >= 3 && tracks[2].logframeofs && tracks[2].logframeofs !== 45000) {
+  // 1. The game's tracks elsewhere on the disc: extracting would give the same places, so a rebuild doesn't help
+  if (info.type === 'gdrom' && tracks.length >= 3 && tracks[2].logframeofs !== 45000) {
     findings.push({ id: 'chd-gdrom-broken', sev: 'err',
-      text: 'Broken Dreamcast GD-ROM layout: Track 3 starts at LBA ' + tracks[2].logframeofs + ' instead of 45000 (caused by a buggy chdman build). Rebuilding restores the exact GD-ROM layout.',
-      fix: { kind: 'rebuild', mode: 'gdi-to-cd', label: 'Rebuild GD-ROM CHD' } });
-  }
-  // 2. Flycast <= 2.7 unloadable GD-ROM (#15808: pregap or subcode on GD-ROM)
-  if (info.type === 'gdrom' && tracks.some(function (t) { return t.pregap > 0 || t.hasSubcode; })) {
-    findings.push({ id: 'chd-gdrom-flycast', sev: 'warn',
-      text: 'This GD-ROM CHD contains track pregaps or subcode metadata, which Flycast 2.7 and earlier refuse to load.',
-      fix: { kind: 'rebuild', mode: 'gdi-to-cd', label: 'Rebuild clean GD-ROM' } });
+      text: 'Track 3 starts at sector ' + tracks[2].logframeofs + ' instead of 45000, where every Dreamcast disc has it, so emulators may not find the game. Make this CHD again from the original disc image.' });
+  // 2. A GD-ROM whose gaps are kept as chdman of MAME 0.290 does (#15808, #15870), or with subcode: Flycast 2.7 and
+  // earlier refuse both. From a .gdi, that chdman only counts the gaps (t.stored: the engine reads them right, see
+  // count_gdrom_gaps in cdrom.cpp), and track 2's twice, so MAME's own reader and newer Flycast put track 3 past 45000
+  } else if (info.type === 'gdrom') {
+    var counted = tracks.some(function (t) { return t.stored > 0; });
+    var twice = counted && tracks[0].stored + tracks[1].stored === 45000;
+    var why = counted || tracks.some(function (t) { return t.pregap > 0; })
+      ? 'The gaps between the tracks are kept the way chdman of MAME 0.290 (and Discpress up to 1.2) does it: Flycast 2.7 and earlier refuse this file' +
+        (twice ? ', and MAME and newer Flycast versions look for the game in the wrong place.' : '.')
+      : tracks.some(function (t) { return t.hasSubcode; }) ? 'This GD-ROM CHD holds subcode data, which Flycast 2.7 and earlier refuse to load.' : '';
+    if (why) {
+      findings.push({ id: 'chd-gdrom-gaps', sev: twice ? 'err' : 'warn', text: why + ' Rebuilding gives the layout that every emulator reads, with the same tracks.',
+        fix: { kind: 'rebuild', mode: 'gdi-to-cd', label: 'Rebuild GD-ROM CHD' } });
+    }
   }
   // 3. Pre-0.227 Dreamcast GD-ROM packed as plain CD CHD
   if (sys === 'dc' && info.type === 'cd' && info.logical > 750 * 1048576) {

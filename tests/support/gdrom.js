@@ -54,7 +54,7 @@ export function gdDisc(dir, name, hd, { gaps = 'tosec', ip = null } = {}) {
 }
 
 /** Replaces the track list of a CHD (its CHGD entries), and the SHA-1 that covers it. */
-function relist(chd, list) {
+export function relist(chd, list) {
   const file = fs.readFileSync(chd), sha1 = data => crypto.createHash('sha1').update(data).digest();
   const texts = list.map(text => Buffer.from(text + '\0')), hashes = [];
   let at = file.length;

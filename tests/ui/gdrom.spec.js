@@ -3,13 +3,14 @@
 // - no pregap, postgap or subcode on any track: every Flycast release up to 2.7 refuses the image otherwise;
 // - the high-density area (track 3) at LBA 45000 when its start is computed the way MAME and Flycast do.
 // MAME 0.290 changed both (gaps kept as numbers for .gdi input, pregaps kept in their track for Redump cues).
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect, fixture } from '../support/app.js';
-import { chdman, nativeChdman, sha1File } from '../support/native.js';
+import { chdman, engineChdman, nativeChdman, sha1File } from '../support/native.js';
 import { FIXTURES } from '../support/paths.js';
 import { rom, xmlDat } from '../support/dat.js';
-import { gdDisc, newerChd } from '../support/gdrom.js';
+import { gdDisc, newerChd, relist } from '../support/gdrom.js';
 
 const CHGD = /TRACK:(\d+) TYPE:(\S+) SUBTYPE:(\S+) FRAMES:(\d+) PAD:(\d+) PREGAP:(\d+) PGTYPE:(\S+) PGSUB:(\S+) POSTGAP:(\d+)/g;
 
@@ -38,10 +39,10 @@ for (const key of ['dreamcast-gdi', 'dreamcast-cue']) {
 }
 
 /** A six-track disc (music after the data, then a last data track) and MAME 0.290's CHD of it, in the fixtures dir. */
-function newerDisc(source) {
+function newerDisc(source, options) {
   const sub = `gen/gdrom-${source}-${test.info().workerIndex}`, dir = path.join(FIXTURES, sub);
   const disc = gdDisc(dir, 'disc', [true, false, false, true], { gaps: 'out' });
-  newerChd(nativeChdman().bin, disc, source, path.join(dir, 'disc.chd'));
+  newerChd(nativeChdman().bin, disc, source, path.join(dir, 'disc.chd'), options);
   return { dir, disc, chd: `${sub}/disc.chd` };
 }
 
@@ -91,3 +92,72 @@ for (const source of ['gdi', 'cue']) {
     });
   }
 }
+
+// The repair gives the CHD that Discpress makes of the disc itself, with the same codecs' settings.
+for (const [source, counted, sev, text] of [
+  ['gdi', false, 'Broken', 'MAME and newer Flycast versions look for the game in the wrong place'],
+  ['gdi', true, 'Compatibility issue', 'Flycast 2.7 and earlier refuse this file.'],
+  ['cue', false, 'Compatibility issue', 'Flycast 2.7 and earlier refuse this file.'],
+]) {
+  test(`the repair of a GD-ROM CHD that MAME 0.290 made from a .${source}${counted ? ' (gaps counted once)' : ''}`, async ({ app }) => {
+    test.skip(!engineChdman(), 'needs the engine\'s native build');
+    const { disc, chd } = newerDisc(source, { counted });
+    await app.open({ settings: { rename: false } });
+    await app.add([chd]);
+    const card = app.job('disc');
+    await app.settled(card);
+    const finding = card.locator('[data-audit^="chd-gdrom"]');
+    await expect(finding).toHaveCount(1);
+    await expect(finding).toContainText(sev);
+    await expect(finding).toContainText(text);
+    await finding.locator('button').click();
+    await app.waitState(card, 'done');
+    await expect(card.locator('.result')).toContainText('Repaired CHD ready.');
+    const [out] = await app.downloads(card);
+    const want = path.join(path.dirname(disc.gdi), 'want.chd');
+    execFileSync(engineChdman(), ['createcd', '-i', disc[source], '-o', want, '-f', '--codecplan', '--libdeflate'], { stdio: 'ignore' });
+    expect(sha1File(out.path)).toBe(sha1File(want));
+
+    // the new file has nothing left to repair
+    fs.copyFileSync(out.path, path.join(path.dirname(disc.gdi), 'fixed.chd'));
+    await app.add([chd.replace('disc.chd', 'fixed.chd')]);
+    const fixed = app.job('fixed');
+    await app.settled(fixed);
+    await expect(fixed.locator('.sub')).toContainText('6 tracks');
+    await expect(fixed.locator('[data-audit]')).toHaveCount(0);
+  });
+}
+
+test('a GD-ROM CHD whose track 3 is elsewhere says so, without a repair that can\'t help', async ({ app }) => {
+  test.skip(!nativeChdman(), 'needs native chdman to make the CHD');
+  const { dir, disc, chd } = newerDisc('gdi');
+  const gdi = fs.readFileSync(disc.gdi, 'utf8').replace(/^([3-9]) (\d+)/gm, (m, no, at) => `${no} ${+at + 100}`);
+  fs.writeFileSync(path.join(dir, 'late.gdi'), gdi);
+  chdman(['createcd', '-i', path.join(dir, 'late.gdi'), '-o', path.join(dir, 'disc.chd'), '-f']);
+  await app.open({ settings: { rename: false } });
+  await app.add([chd]);
+  const card = app.job('disc');
+  await app.settled(card);
+  await expect(card.locator('[data-audit]')).toHaveCount(1);
+  await expect(card.locator('[data-audit="chd-gdrom-broken"]')).toContainText('Track 3 starts at sector 45100 instead of 45000');
+  await expect(card.locator('[data-audit] button')).toHaveCount(0);
+});
+
+// A track of 2,048-byte sectors after one of 2,352: its gap can't go into the file before, so the .gdi would have it start
+// too early. The repair sees that in the new CHD's track list.
+test('a repair that would move a track is not kept', async ({ app }) => {
+  test.skip(!nativeChdman(), 'needs native chdman to make the CHD');
+  const { dir, chd } = newerDisc('cue');
+  const file = path.join(dir, 'disc.chd');
+  const list = chdman(['info', '-v', '-i', file]).match(/TRACK:\d+ .* POSTGAP:\d+/g);
+  expect(list).toHaveLength(6);
+  relist(file, [...list.slice(0, 5), list[5].replace(/MODE1_RAW/g, 'MODE1')]);
+  await app.open({ settings: { rename: false } });
+  await app.add([chd]);
+  const card = app.job('disc');
+  await app.settled(card);
+  await card.locator('[data-audit="chd-gdrom-gaps"] button').click();
+  await app.waitState(card, 'error');
+  await expect(card).toContainText('doesn’t have every track where this one has it, so it was not kept');
+  await expect(card.locator('.result .out')).toHaveCount(0);
+});
