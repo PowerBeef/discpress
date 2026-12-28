@@ -1,7 +1,7 @@
 // Writes the fuzzers' seed inputs (scripts/fuzz.sh runs it; tests/fuzz/README.md): small files of
 // every kind each fuzzer reads, made with the engine itself, so that fuzzing starts from valid ones.
 //
-//   seeds <folder>    writes <folder>/chd, desc, codec and ecm
+//   seeds <folder>    writes <folder>/chd, desc, codec, ecm and deflate
 
 #include "host.h"
 
@@ -351,6 +351,36 @@ void ecm_seeds()
 	put("end", 0, 2352, 0, cat({ bytes{ 0xfc, 0xff, 0xff, 0xff, 0x3f }, bytes(4, 0) }));
 }
 
+void deflate_seeds()
+{
+	// fuzz_deflate.cpp's program for data of about the size: strings of a few bytes, and copies of what came before
+	auto const program = [](size_t size, unsigned few, unsigned furthest, unsigned longest) {
+		bytes const random = noise(60000, few * 31 + longest);
+		bytes v;
+		size_t made = 0;
+		for (size_t i = 0; (made < size) && (i + 12 < random.size()); i += 12)
+		{
+			unsigned const literals = 1 + random[i] % 6;
+			v.push_back(uint8_t(literals - 1));
+			for (unsigned k = 0; k < literals; k++)
+				v.push_back(uint8_t(random[i + 1 + k] % few));
+			unsigned const length = random[i + 8] % longest, back = (random[i + 9] | (random[i + 10] << 8)) % furthest;
+			v.insert(v.end(), { uint8_t(0x80 | length), uint8_t(back), uint8_t(back >> 8) });
+			made += literals + length + 3;
+		}
+		return v;
+	};
+	auto const put = [](std::string const &name, bytes const &how, bytes const &data) { seed("deflate", name, cat({ how, data })); };
+	put("dvd-hunks", { 0xc0, 0xc0, 0, 128, 0x10 | 3, 0 }, program(40000, 4, 4000, 20));
+	put("cd-hunks", { 0xc0, 0xc0, 0, 147, 0x10 | 5, 0 }, program(60000, 6, 18000, 40));
+	put("few-bytes", { 0xc0, 0xc0, 0, 255, 5, 0 }, program(33000, 2, 300, 4));
+	put("two-windows", { 0xc0, 0xc0, 0, 255, 7, 0 }, program(140000, 8, 65000, 128));
+	put("small-window", { 0xc0, 0x03, 0x05, 40, 2, 0x64 }, program(30000, 3, 2000, 30));
+	put("dictionary", { 0xc0, 0xc0, 0, 255, 0x08 | 3, 0x10 }, program(30000, 4, 30000, 30));
+	put("changes", { 0xc0, 0xc0, 0, 100, 0x60 | 2, 0x1b }, program(30000, 4, 30000, 30));
+	put("level-8", { 0x47, 0xc0, 0, 255, 5, 0 }, program(33000, 3, 9000, 12));
+}
+
 } // anonymous namespace
 
 int main(int argc, char **argv)
@@ -361,13 +391,14 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	s_out = argv[1];
-	for (char const *d : { "", "/chd", "/desc", "/codec", "/ecm" })
+	for (char const *d : { "", "/chd", "/desc", "/codec", "/ecm", "/deflate" })
 		mkdir((s_out + d).c_str(), 0755);
 	s_tmp = fuzzhost::make_dir("seeds");
 	chd_seeds();
 	desc_seeds();
 	codec_seeds();
 	ecm_seeds();
+	deflate_seeds();
 	std::printf("%d seeds in %s\n", s_count, s_out.c_str());
 	return 0;
 }

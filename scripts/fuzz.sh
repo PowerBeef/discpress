@@ -4,13 +4,13 @@
 #
 #   scripts/fuzz.sh build                     the fuzzers (build/fuzz/<name>) and their seeds (build/fuzz/seeds/<name>)
 #   scripts/fuzz.sh run <name|all> [seconds]  fuzz (default 300 s each); new inputs go to build/fuzz/corpus/<name>,
-#                                             findings to build/fuzz/findings/; with "all", the four run at once
+#                                             findings to build/fuzz/findings/; with "all", the five run at once
 #   scripts/fuzz.sh check <name|all>          every seed, past finding (tests/fuzz/regressions) and corpus input
 #                                             once: fails on any finding (CI)
 #   scripts/fuzz.sh repro <name> <file>       one input, with the engine's output
 #   scripts/fuzz.sh prune <name|all>          the corpus without the inputs that add no coverage
 #
-# The fuzzers are chd, desc, codec and ecm. The engine is built with __EMSCRIPTEN__ defined, so that its
+# The fuzzers are chd, desc, codec, ecm and deflate. The engine is built with __EMSCRIPTEN__ defined, so that its
 # browser-only code is in, with tests/fuzz/host.cpp doing what the page's JavaScript does for it.
 # Needs clang with its libFuzzer runtime (Debian and Ubuntu: clang and libclang-rt-<version>-dev) and make.
 set -euo pipefail
@@ -19,7 +19,7 @@ JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
 CC="${CC:-clang}"
 CXX="${CXX:-clang++}"
 OUT="${FUZZ_OUT:-$ROOT/build/fuzz}"
-FUZZERS=(chd desc codec ecm)
+FUZZERS=(chd desc codec ecm deflate)
 
 # (without clang's check of calls through a pointer to another function type, which gcc's UBSan, as in
 # scripts/build-sanitized.sh, doesn't have: the LZMA SDK calls its match finder's functions through
@@ -42,27 +42,35 @@ build() {
   # objects built with other flags are built again (the Makefile only tracks sources and headers)
   if [ "$(cat "$OUT/obj/flags" 2>/dev/null)" != "$OPT $CC $CXX" ]; then rm -rf "$OUT/obj"; mkdir -p "$OUT/obj"; echo "$OPT $CC $CXX" > "$OUT/obj/flags"; fi
   make -s -C "$ROOT/wasm" -j"$JOBS" "${MAKEVARS[@]}" objs
-  local cxxflags
+  local cxxflags f
   # (the engine's flags, but for the main rename: seeds.cpp has its own)
   cxxflags="$(make -s -C "$ROOT/wasm" "${MAKEVARS[@]}" --eval 'print-cxxflags: ; @echo $(CXXFLAGS)' print-cxxflags)"
   cxxflags="${cxxflags//-Dmain=chdman_native_main/}"
   # (its include paths are relative to wasm/)
   cd "$ROOT/wasm"
+  # deflate's fuzzer compares the engine's zlib with the one it was forked from, its names with z_ in front
+  local zlib="$OUT/original/mame/3rdparty/zlib"
+  "$ROOT/scripts/original-files.sh" "$OUT/original"
+  for f in adler32 crc32 deflate trees zutil; do
+    # shellcheck disable=SC2086
+    $CC -O1 -g $SAN -DZ_PREFIX -Ddeflate_copyright=z_deflate_copyright -Dz_errmsg=z_z_errmsg "-I$zlib" -c "$zlib/$f.c" -o "$OUT/obj/zlib_$f.o" &
+  done
   local objs
   mapfile -t objs < "$OUT/obj/objs.rsp"
-  local f
   for f in host "${FUZZERS[@]/#/fuzz_}" seeds; do
     # shellcheck disable=SC2086
     $CXX $cxxflags -c "$ROOT/tests/fuzz/$f.cpp" -o "$OUT/obj/$f.o" &
   done
   wait
+  rm -f "${FUZZERS[@]/#/$OUT/}" "$OUT/seeds-tool"
   for f in "${FUZZERS[@]}"; do
     # shellcheck disable=SC2086
-    $CXX $SAN -fsanitize=fuzzer "$OUT/obj/fuzz_$f.o" "$OUT/obj/host.o" "${objs[@]}" -o "$OUT/$f" -lpthread &
+    $CXX $SAN -fsanitize=fuzzer "$OUT/obj/fuzz_$f.o" "$OUT/obj/host.o" "${objs[@]}" $([ "$f" = deflate ] && echo "$OUT"/obj/zlib_*.o) -o "$OUT/$f" -lpthread &
   done
   # shellcheck disable=SC2086
   $CXX $SAN "$OUT/obj/seeds.o" "$OUT/obj/host.o" "${objs[@]}" -o "$OUT/seeds-tool" -lpthread &
   wait
+  need_build "${FUZZERS[@]}" seeds-tool
   rm -rf "$OUT/seeds"
   ASAN_OPTIONS="$ASAN_OPTIONS:detect_leaks=0" "$OUT/seeds-tool" "$OUT/seeds" > /dev/null 2> "$OUT/seeds.log" || { cat "$OUT/seeds.log" >&2; exit 1; }
   echo "fuzzers: ${FUZZERS[*]/#/$OUT/}; seeds: $(find "$OUT/seeds" -type f | wc -l) in $OUT/seeds"
@@ -78,7 +86,7 @@ names() {
 
 need_build() {
   local f
-  for f in "$@"; do [ -x "$OUT/$f" ] || { echo "no $OUT/$f: scripts/fuzz.sh build first" >&2; exit 1; }; done
+  for f in "$@"; do [ -x "$OUT/$f" ] || { echo "no $OUT/$f: scripts/fuzz.sh build" >&2; exit 1; }; done
 }
 
 # libFuzzer writes new inputs into the first folder; the seeds are only read

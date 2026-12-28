@@ -285,6 +285,16 @@ typedef struct internal_state {
     int slid;
     /* True if the hash table has been slid since it was cleared. */
 
+    Posf *order;
+    /* Discpress: for each window index, a number that is one more than that of
+     * the string before it on its hash chain. See longest_match_deep().
+     */
+
+    int counted;
+    /* Discpress: true if every string since the hash table was cleared has
+     * been inserted, and counted in order.
+     */
+
 } FAR deflate_state;
 
 /* Output a byte on the stream.

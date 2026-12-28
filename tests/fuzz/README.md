@@ -6,8 +6,8 @@ hang, or leak. Each finding becomes an input in `regressions/`, and the fix goes
 other change (`scripts/engine-diff.sh`, `./build.sh`).
 
 ```sh
-./scripts/fuzz.sh build          # build/fuzz/{chd,desc,codec,ecm}, and their seeds in build/fuzz/seeds/
-./scripts/fuzz.sh run all 600    # the four at once, 10 minutes each; new inputs go to build/fuzz/corpus/
+./scripts/fuzz.sh build          # build/fuzz/{chd,desc,codec,ecm,deflate}, and their seeds in build/fuzz/seeds/
+./scripts/fuzz.sh run all 600    # the five at once, 10 minutes each; new inputs go to build/fuzz/corpus/
 ./scripts/fuzz.sh check all      # every seed, regression and corpus input once (CI)
 ./scripts/fuzz.sh repro chd build/fuzz/findings/chd-crash-…   # one input, with the engine's messages
 ./scripts/fuzz.sh prune all      # the corpus without inputs that add nothing (CI, after a run)
@@ -33,6 +33,10 @@ a finding with the run.
   helper worker does (`wasm_helper_dinit`, `wasm_helper_decompress_batch`).
 - **`ecm`** (`fuzz_ecm.cpp`): an ECM image's stored bytes, rebuilt into sectors a window at a time as the
   job worker asks for them (`wasm/ecm.cpp`'s `wasm_ecm_decode`), in buffers of exactly their size.
+- **`deflate`** (`fuzz_deflate.cpp`): data to compress, not to read: the engine's zlib has a faster match
+  search (`longest_match_deep`), and must give the bytes of the unmodified zlib it was forked with, which
+  `scripts/fuzz.sh` builds beside it. The input is a small LZ77 program, so that it reaches the long hash
+  chains the search is for, with the level, window, flushes, dictionary, changes of level and copies.
 
 The engine is built with `__EMSCRIPTEN__` defined, so the browser-only code is fuzzed too: the read-ahead of
 extract and verify (`chd_file::wasm_read_ahead`), the probe and helper functions, the ECM decoder.

@@ -7,15 +7,15 @@ name: Fuzz
 on:
   push:
     branches: [main]
-    paths: ['engine/**', 'wasm/**', 'tests/fuzz/**', 'tests/support/lsan.supp', 'scripts/fuzz.sh', '.github/workflows/fuzz.yml']
+    paths: ['engine/**', 'wasm/**', 'tests/fuzz/**', 'tests/support/lsan.supp', 'scripts/fuzz.sh', 'scripts/original-files.sh', '.github/workflows/fuzz.yml']
   pull_request:
-    paths: ['engine/**', 'wasm/**', 'tests/fuzz/**', 'tests/support/lsan.supp', 'scripts/fuzz.sh', '.github/workflows/fuzz.yml']
+    paths: ['engine/**', 'wasm/**', 'tests/fuzz/**', 'tests/support/lsan.supp', 'scripts/fuzz.sh', 'scripts/original-files.sh', '.github/workflows/fuzz.yml']
   schedule:
     - cron: '23 4 * * 3'
   workflow_dispatch:
     inputs:
       seconds:
-        description: Seconds each fuzzer runs (the four run at once)
+        description: Seconds each fuzzer runs (the five run at once)
         default: '1800'
 
 permissions:

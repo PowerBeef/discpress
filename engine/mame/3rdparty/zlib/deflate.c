@@ -5,7 +5,9 @@
 
 /* Modified by Discpress (2026): add WebAssembly SIMD128 hash-table slide
  * (slide_hash) and 64-bit little-endian match extension (longest_match) for
- * __wasm__. See engine/mame-0.289.diff for the exact diff against zlib 1.3.2.
+ * __wasm__, and a faster search with the same results for the two highest
+ * levels (longest_match_deep). See engine/mame-0.289.diff for the exact diff
+ * against zlib 1.3.2.
  */
 
 /*
@@ -55,7 +57,11 @@
 /* @(#) $Id$ */
 
 #include "deflate.h"
-#ifdef __wasm__
+#if !defined(FASTEST) && defined(__GNUC__) && defined(__BYTE_ORDER__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#  define DEEP_SEARCH           /* Discpress: longest_match_deep() */
+#endif
+#if defined(DEEP_SEARCH) || defined(__wasm__)
 #include <stdint.h>
 #include <string.h>
 #endif
@@ -173,6 +179,17 @@ local const config configuration_table[10] = {
    (UPDATE_HASH(s, s->ins_h, s->window[(str) + (MIN_MATCH-1)]), \
     match_head = s->prev[(str) & s->w_mask] = s->head[s->ins_h], \
     s->head[s->ins_h] = (Pos)(str))
+#endif
+
+/* ===========================================================================
+ * Discpress: number the strings on a hash chain, string str one higher than
+ * the former head. (Once the window slides, the numbers mean nothing.)
+ */
+#ifdef DEEP_SEARCH
+#define COUNT_STRING(s, str, match_head) \
+    (s->order[str] = (Pos)(s->order[match_head] + 1))
+#else
+#define COUNT_STRING(s, str, match_head)
 #endif
 
 /* ===========================================================================
@@ -361,6 +378,7 @@ local void fill_window(deflate_state *s) {
                 UPDATE_HASH(s, s->ins_h, s->window[str + MIN_MATCH-1]);
 #ifndef FASTEST
                 s->prev[str & s->w_mask] = s->head[s->ins_h];
+                COUNT_STRING(s, str, s->head[s->ins_h]);
 #endif
                 s->head[s->ins_h] = (Pos)str;
                 str++;
@@ -496,6 +514,7 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
     s->window = (Bytef *) ZALLOC(strm, s->w_size, 2*sizeof(Byte));
     s->prev   = (Posf *)  ZALLOC(strm, s->w_size, sizeof(Pos));
     s->head   = (Posf *)  ZALLOC(strm, s->hash_size, sizeof(Pos));
+    s->order  = (Posf *)  ZALLOC(strm, s->w_size, 2*sizeof(Pos));
 
     s->high_water = 0;      /* nothing written to s->window yet */
 
@@ -544,7 +563,7 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
     s->pending_buf_size = (ulg)s->lit_bufsize * 4;
 
     if (s->window == Z_NULL || s->prev == Z_NULL || s->head == Z_NULL ||
-        s->pending_buf == Z_NULL) {
+        s->order == Z_NULL || s->pending_buf == Z_NULL) {
         s->status = FINISH_STATE;
         strm->msg = ERR_MSG(Z_MEM_ERROR);
         deflateEnd (strm);
@@ -563,6 +582,7 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
      * 64K-1 bytes.
      */
 
+    zmemzero(s->order, s->w_size * 2*sizeof(Pos));
     s->level = level;
     s->strategy = strategy;
     s->method = (Byte)method;
@@ -627,6 +647,7 @@ int ZEXPORT deflateSetDictionary(z_streamp strm, const Bytef *dictionary,
     }
 
     /* insert dictionary into window and hash */
+    s->counted = 0;
     avail = strm->avail_in;
     next = strm->next_in;
     strm->avail_in = dictLength;
@@ -721,6 +742,8 @@ local void lm_init(deflate_state *s) {
     s->window_size = (ulg)2L*s->w_size;
 
     CLEAR_HASH(s);
+    s->order[0] = 0;
+    s->counted = configuration_table[s->level].func == deflate_slow;
 
     /* Set the default configuration parameters:
      */
@@ -835,6 +858,8 @@ int ZEXPORT deflateParams(z_streamp strm, int level, int strategy) {
         if (strm->avail_in || (s->strstart - s->block_start) + s->lookahead)
             return Z_BUF_ERROR;
     }
+    if (s->level != level || s->strategy != strategy)
+        s->counted = 0;         /* not every way inserts and counts strings */
     if (s->level != level) {
         if (s->level == 0 && s->matches != 0) {
             if (s->matches == 1)
@@ -1337,6 +1362,7 @@ int ZEXPORT deflateEnd(z_streamp strm) {
 
     /* Deallocate in reverse order of allocations: */
     TRY_FREE(strm, strm->state->pending_buf);
+    TRY_FREE(strm, strm->state->order);
     TRY_FREE(strm, strm->state->head);
     TRY_FREE(strm, strm->state->prev);
     TRY_FREE(strm, strm->state->window);
@@ -1380,10 +1406,11 @@ int ZEXPORT deflateCopy(z_streamp dest, z_streamp source) {
     ds->window = (Bytef *) ZALLOC(dest, ds->w_size, 2*sizeof(Byte));
     ds->prev   = (Posf *)  ZALLOC(dest, ds->w_size, sizeof(Pos));
     ds->head   = (Posf *)  ZALLOC(dest, ds->hash_size, sizeof(Pos));
+    ds->order  = (Posf *)  ZALLOC(dest, ds->w_size, 2*sizeof(Pos));
     ds->pending_buf = (uchf *) ZALLOC(dest, ds->lit_bufsize, LIT_BUFS);
 
     if (ds->window == Z_NULL || ds->prev == Z_NULL || ds->head == Z_NULL ||
-        ds->pending_buf == Z_NULL) {
+        ds->order == Z_NULL || ds->pending_buf == Z_NULL) {
         deflateEnd (dest);
         return Z_MEM_ERROR;
     }
@@ -1393,6 +1420,8 @@ int ZEXPORT deflateCopy(z_streamp dest, z_streamp source) {
             (ss->slid || ss->strstart - ss->insert > ds->w_size ? ds->w_size :
                 ss->strstart - ss->insert) * sizeof(Pos));
     zmemcpy(ds->head, ss->head, ds->hash_size * sizeof(Pos));
+    zmemzero(ds->order, ds->w_size * 2*sizeof(Pos));
+    ds->counted = 0;            /* the numbers aren't copied */
 
     ds->pending_out = ds->pending_buf + (ss->pending_out - ss->pending_buf);
     zmemcpy(ds->pending_out, ss->pending_out, ss->pending);
@@ -1413,6 +1442,115 @@ int ZEXPORT deflateCopy(z_streamp dest, z_streamp source) {
     return Z_OK;
 #endif /* MAXSEG_64K */
 }
+
+#ifdef DEEP_SEARCH
+/* ===========================================================================
+ * Discpress: longest_match() for long chains, with the same result.
+ *
+ * longest_match() goes through the strings with the hash of the current one,
+ * most recent first, at most max_chain_length of them, and takes the first of
+ * the longest ones. A string longer than the best so far has the bytes of the
+ * current one, and so its hash, at every offset up to best_len - 2. So the
+ * chain at any of these offsets leads to every string that can still win, and
+ * this follows the one whose first string is the furthest back, unless there
+ * are too few strings for that to pay. The strings that match are on the first
+ * chain as well, and order tells how many of that longest_match() would have
+ * gone through before.
+ *
+ * IN assertions: those of longest_match(), counted, and no string is further
+ *   back than MAX_DIST or gone from prev (not slid, strstart <= MAX_DIST).
+ */
+#define DEEP_OFFSETS 32         /* chains to choose from */
+#define DEEP_FEW 16             /* fewer strings than this: no choosing */
+
+local inline uint32_t load32(const Bytef *p) {
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+local inline uint64_t load64(const Bytef *p) {
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+local uInt longest_match_deep(deflate_state *s, IPos cur_match) {
+    int chain_length = (int)s->max_chain_length;
+    const Bytef *const window = s->window;
+    const Bytef *const scan = window + s->strstart;
+    const Posf *const prev = s->prev;
+    int const strstart = (int)s->strstart;
+    int best_len = (int)s->prev_length;
+    int nice_match = s->nice_match;
+    uint32_t const start = load32(scan) << 8;   /* the first three bytes */
+    int match = (int)cur_match; /* start of the string looked at */
+    int offset = 0;             /* the chain followed is that of match + offset */
+    int first;                  /* lowest order longest_match() gets to */
+    int n, last;
+
+    if (s->prev_length >= s->good_match) chain_length >>= 2;
+    if ((uInt)nice_match > s->lookahead) nice_match = (int)s->lookahead;
+    first = (int)s->order[cur_match] - chain_length + 1;
+
+    /* Only the strings up to strstart are on chains yet: a chain further along
+     * has all that can win if it has the one that starts at cur_match.
+     */
+    last = s->order[cur_match] < DEEP_FEW ? 0 : best_len - 2;
+    if (last > DEEP_OFFSETS) last = DEEP_OFFSETS;
+    if (last > strstart - (int)cur_match) last = strstart - (int)cur_match;
+    for (n = 1; n <= last; n++) {
+        const Bytef *const p = scan + n;
+        uInt const hash = (((uInt)p[0] << (2 * s->hash_shift)) ^
+                           ((uInt)p[1] << s->hash_shift) ^ p[2]) & s->hash_mask;
+        int const m = (int)s->head[hash] - n;
+        if (m < match) match = m, offset = n;
+    }
+
+    while (match > 0) {
+        const Bytef *const p = window + match;
+        int longer;
+        if (best_len >= 7)
+            longer = load64(p + best_len - 7) == load64(scan + best_len - 7);
+        else if (best_len >= 3)
+            longer = load32(p + best_len - 3) == load32(scan + best_len - 3);
+        else
+            longer = p[best_len] == scan[best_len];
+        if (longer && load32(p) << 8 == start) {
+            int len = 2;
+            if ((int)s->order[match] < first) break;
+            do {                /* MAX_MATCH - 2 is 32 * 8 */
+                uint64_t const diff = load64(scan + len) ^ load64(p + len);
+                if (diff) {
+                    len += __builtin_ctzll(diff) >> 3;
+                    break;
+                }
+                len += 8;
+            } while (len < MAX_MATCH);
+            if (len > best_len) {
+                int const at = match;
+                s->match_start = (IPos)at;
+                best_len = len;
+                if (len >= nice_match) break;
+                /* The string at match has the bytes of the current one, so go
+                 * on from it, along the chain that goes furthest back.
+                 */
+                last = s->order[at] < DEEP_FEW ? 0 : best_len - 3;
+                if (last > DEEP_OFFSETS) last = DEEP_OFFSETS;
+                if (last > strstart - at) last = strstart - at;
+                match = (int)prev[at], offset = 0;
+                for (n = 1; n <= last; n++) {
+                    int const m = (int)prev[at + n] - n;
+                    if (m < match) match = m, offset = n;
+                }
+                continue;
+            }
+        }
+        match = (int)prev[match + offset] - offset;
+    }
+    if ((uInt)best_len <= s->lookahead) return (uInt)best_len;
+    return s->lookahead;
+}
+#endif
 
 #ifndef FASTEST
 /* ===========================================================================
@@ -1468,6 +1606,11 @@ local uInt longest_match(deflate_state *s, IPos cur_match) {
 
     Assert((ulg)s->strstart <= s->window_size - MIN_LOOKAHEAD,
            "need lookahead");
+
+#ifdef DEEP_SEARCH
+    if (s->max_chain_length >= 1024 && s->counted && !s->slid && limit == NIL)
+        return longest_match_deep(s, cur_match);
+#endif
 
     do {
         Assert(cur_match < s->strstart, "no future");
@@ -2032,6 +2175,7 @@ local block_state deflate_slow(deflate_state *s, int flush) {
         hash_head = NIL;
         if (s->lookahead >= MIN_MATCH) {
             INSERT_STRING(s, s->strstart, hash_head);
+            COUNT_STRING(s, s->strstart, hash_head);
         }
 
         /* Find the longest match, discarding those <= prev_length.
@@ -2083,6 +2227,7 @@ local block_state deflate_slow(deflate_state *s, int flush) {
             do {
                 if (++s->strstart <= max_insert) {
                     INSERT_STRING(s, s->strstart, hash_head);
+                    COUNT_STRING(s, s->strstart, hash_head);
                 }
             } while (--s->prev_length != 0);
             s->match_available = 0;

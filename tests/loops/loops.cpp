@@ -2,10 +2,14 @@
 // with each tree's own sources, and prints a digest of what the loops give for the same inputs; check.sh compares them.
 #include "hashing.h"
 
+#include <zlib.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -61,7 +65,7 @@ void sha1(unsigned scale)
 			b = uint8_t(rng() >> 11);
 		for (unsigned length = 0; length <= 1000; length++, cases++)
 		{
-			uint8_t const *const from = &data[rng() % 16 + rng() % 3000];
+			uint8_t const *const from = &data[rng() % 3016];
 			util::sha1_t const whole = util::sha1_creator::simple(from, length);
 			util::sha1_creator pieces;
 			for (unsigned at = 0, n; at < length; at += n)
@@ -77,11 +81,165 @@ void sha1(unsigned scale)
 	report("sha1", cases, d);
 }
 
+// (the compilers must draw the random numbers in the same order: one call of rng() to an expression, or in an order C++ sets)
+
+// data with something to find: noise, few different bytes, text, records with counters, runs, and copies of what
+// came before at any distance and length, with bytes changed here and there
+void fill(bytes &data, size_t size, std::mt19937 &rng)
+{
+	static char const *const words[] = { "the ", "disc ", "sector ", "of ", "and ", "a ", "track ", "0123", "\r\n", "data ", "PLAYSTATION ", "\0\0\0\0" };
+	data.resize(size);
+	unsigned const kind = rng() % 8, few = 2 + rng() % 14, stride = 3 + rng() % 60, longest = 4 << (rng() % 8), odd = 20 + rng() % 400;
+	uint32_t counter = rng();
+	for (size_t at = 0; at < size; )
+	{
+		unsigned const now = kind < 7 ? kind : rng() % 7;
+		size_t length = std::min<size_t>(size - at, 1 + rng() % 600);
+		if (now == 0)
+			for (size_t i = 0; i < length; i++)
+				data[at + i] = uint8_t(rng() >> 9);
+		else if (now == 1)
+			for (size_t i = 0; i < length; i++)
+				data[at + i] = uint8_t((rng() >> 9) % few);
+		else if (now == 2)
+		{
+			unsigned const w = rng() % std::size(words);
+			length = std::min(length, w == std::size(words) - 1 ? 4 : std::strlen(words[w]));
+			std::memcpy(&data[at], words[w], length);
+		}
+		else if (now == 3)
+			for (size_t i = 0; i < length; i++)
+				data[at + i] = (at + i) % stride < 4 ? uint8_t((counter += (at + i) % stride == 0) >> (8 * ((at + i) % stride))) : uint8_t((at + i) % stride);
+		else if (now == 4)
+			std::memset(&data[at], (rng() % 3) ? 0 : int(rng() % 256), length);
+		else if (at == 0)
+			data[at] = uint8_t(rng()), length = 1;
+		else
+		{
+			unsigned const furthest = (rng() % 2) ? 300 : 40000;
+			size_t const back = 1 + rng() % std::min<size_t>(at, furthest);
+			length = std::min<size_t>(size - at, 3 + rng() % longest);
+			for (size_t i = 0; i < length; i++)
+				data[at + i] = (now == 6 && rng() % odd == 0) ? uint8_t(rng() >> 7) : data[at + i - back];
+		}
+		at += length;
+	}
+}
+
+void check(int const result, int const wanted, char const *what)
+{
+	if (result != wanted)
+	{
+		std::printf("%s gave %d\n", what, result);
+		std::exit(3);
+	}
+}
+
+// zlib's deflate as the CHD codecs use it (one stream, reset for each hunk, level 9), then in every way its
+// interface allows: levels, windows, strategies, input and output in pieces, flushes, dictionaries, copies and changes
+// of the parameters on the way
+void deflate_hunks(unsigned count)
+{
+	std::mt19937 rng(2);
+	digest d;
+	bytes data, out;
+	z_stream strm{};
+	check(deflateInit2(&strm, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY), Z_OK, "deflateInit2");
+	// thousands of tiny ones in between, so that the stream is reset 65,536 times while it does the second half of the
+	// others: nothing may add up over resets
+	unsigned const half = count / 2, tiny = 65536 - half * 3 / 2 % 65536;
+	for (unsigned i = 0; i < count + tiny; i++)
+	{
+		static unsigned const sizes[] = { 768, 2048, 2048, 4096, 4096, 4096, 16384, 18816, 18816, 32768, 65536 };
+		unsigned const most = (rng() % 50) ? 40000 : 200000;
+		if (i >= half && i < half + tiny)
+			data.assign(5, uint8_t(i));
+		else
+			fill(data, (rng() % 4) ? sizes[rng() % std::size(sizes)] : 1 + rng() % most, rng);
+		out.resize(deflateBound(&strm, data.size()));
+		strm.next_in = data.data(); strm.avail_in = uInt(data.size());
+		strm.next_out = out.data(); strm.avail_out = uInt(out.size());
+		check(deflate(&strm, Z_FINISH), Z_STREAM_END, "deflate");
+		d.add(out.data(), strm.total_out);
+		check(deflateReset(&strm), Z_OK, "deflateReset");
+	}
+	deflateEnd(&strm);
+	report("deflate, as for hunks", count, d);
+}
+
+void deflate_streams(unsigned count)
+{
+	std::mt19937 rng(3);
+	digest d;
+	bytes data, dictionary, out(1 << 20);
+	for (unsigned i = 0; i < count; i++)
+	{
+		z_stream strm{};
+		int level = (rng() % 3) ? 8 + rng() % 2 : 1 + rng() % 9, strategy = (rng() % 4) ? Z_DEFAULT_STRATEGY : rng() % (Z_FIXED + 1);
+		int const window = (rng() % 2) ? 15 : 9 + rng() % 7;
+		check(deflateInit2(&strm, level, Z_DEFLATED, -window, (rng() % 2) ? 8 : 1 + rng() % 9, strategy), Z_OK, "deflateInit2");
+		if (rng() % 8 == 0)
+		{
+			int const good = 4 + rng() % 30, lazy = 4 + rng() % 254, nice = 8 + rng() % 250, chain = 4 + rng() % 5000;
+			deflateTune(&strm, good, lazy, nice, chain);
+		}
+		if (rng() % 4 == 0)
+		{
+			fill(dictionary, 1 + rng() % 40000, rng);
+			check(deflateSetDictionary(&strm, dictionary.data(), uInt(dictionary.size())), Z_OK, "deflateSetDictionary");
+		}
+		unsigned const most = (rng() % 4) ? 30000 : 150000;
+		fill(data, 1 + rng() % most, rng);
+		unsigned const pieces = 1 + rng() % 6, largest = (rng() % 4) ? 1 + data.size() : 1 + rng() % 20;
+		bool const whole = rng() % 3 == 0;
+		size_t given = 0;
+		for (int result = Z_OK; result != Z_STREAM_END; )
+		{
+			size_t const n = whole ? data.size() - given : std::min<size_t>(data.size() - given, rng() % (1 + std::max<size_t>(largest, data.size() / (pieces * 400))));
+			strm.next_in = data.data() + given; strm.avail_in = uInt(n);
+			given += n;
+			static int const flushes[] = { Z_NO_FLUSH, Z_NO_FLUSH, Z_NO_FLUSH, Z_PARTIAL_FLUSH, Z_SYNC_FLUSH, Z_FULL_FLUSH, Z_BLOCK };
+			int const flush = (given == data.size()) ? Z_FINISH : flushes[rng() % std::size(flushes)];
+			do
+			{
+				strm.next_out = out.data(); strm.avail_out = (rng() % 8) ? uInt(out.size()) : 7 + rng() % 500;
+				result = deflate(&strm, flush);
+				if (result != Z_OK && result != Z_STREAM_END && result != Z_BUF_ERROR)
+					check(result, Z_OK, "deflate");
+				d.add(out.data(), strm.next_out - out.data());
+			}
+			while (result != Z_STREAM_END && (strm.avail_out == 0 || flush == Z_FINISH));
+			if (result != Z_STREAM_END && rng() % 20 == 0)
+			{
+				level = rng() % 10; strategy = (rng() % 2) ? Z_DEFAULT_STRATEGY : rng() % (Z_FIXED + 1);
+				strm.next_in = nullptr; strm.avail_in = 0;
+				strm.next_out = out.data(); strm.avail_out = uInt(out.size());
+				result = deflateParams(&strm, level, strategy);
+				d.add(out.data(), strm.next_out - out.data());
+			}
+			if (result != Z_STREAM_END && rng() % 20 == 0)
+			{
+				z_stream copy{};
+				check(deflateCopy(&copy, &strm), Z_OK, "deflateCopy");
+				deflateEnd(&strm);
+				strm = copy;
+				// the copy's state points back at its z_stream
+				check(deflateCopy(&strm, &copy), Z_OK, "deflateCopy");
+				deflateEnd(&copy);
+			}
+		}
+		deflateEnd(&strm);
+	}
+	report("deflate, as streams", count, d);
+}
+
 } // anonymous namespace
 
 int main(int argc, char **argv)
 {
 	unsigned const scale = argc > 1 ? std::strtoul(argv[1], nullptr, 10) : 1;
 	sha1(8 * scale);
+	deflate_hunks(3000 * scale);
+	deflate_streams(1500 * scale);
 	return std::fflush(stdout) != 0;
 }

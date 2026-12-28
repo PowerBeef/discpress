@@ -9,9 +9,9 @@ name: Rebuild
 on:
   push:
     branches: [main]
-    paths: ['engine/**', 'wasm/**', 'build.sh', 'dist/**', 'scripts/engine-sources.py', 'scripts/assemble.py', 'tests/loops/**', '.github/workflows/rebuild.yml']
+    paths: ['engine/**', 'wasm/**', 'build.sh', 'dist/**', 'scripts/engine-sources.py', 'scripts/assemble.py', 'tests/loops/**', 'scripts/original-files.sh', '.github/workflows/rebuild.yml']
   pull_request:
-    paths: ['engine/**', 'wasm/**', 'build.sh', 'dist/**', 'scripts/engine-sources.py', 'scripts/assemble.py', 'tests/loops/**', '.github/workflows/rebuild.yml']
+    paths: ['engine/**', 'wasm/**', 'build.sh', 'dist/**', 'scripts/engine-sources.py', 'scripts/assemble.py', 'tests/loops/**', 'scripts/original-files.sh', '.github/workflows/rebuild.yml']
   schedule:
     - cron: '17 5 * * 1'
   workflow_dispatch:

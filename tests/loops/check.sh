@@ -2,7 +2,6 @@
 # Runs the engine's rewritten inner loops beside those of unmodified MAME 0.289 on the same inputs, and fails if a
 # single result differs. The engine's are compiled for this machine and, if Emscripten is on the PATH, for WebAssembly
 # with and without SIMD, as the page has them: some of these loops only exist there.
-# MAME's files come from third_party/mame (scripts/fetch-mame.sh), or else from engine/mame less engine/mame-0.289.diff.
 # Usage: tests/loops/check.sh [scale]   (default 1; 10 takes ten times the inputs)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -19,7 +18,7 @@ build() {
   shift 4
   mkdir -p "$obj"
   local inc="-I$m/src/osd -I$m/src/lib/util -I$m/3rdparty -I$m/3rdparty/zlib"
-  for src in adler32 crc32 zutil; do
+  for src in adler32 crc32 deflate trees zutil; do
     # shellcheck disable=SC2086
     "$cc" $FLAGS "$@" $inc -std=gnu11 -c "$m/3rdparty/zlib/$src.c" -o "$obj/z_$src.o" &
   done
@@ -37,14 +36,8 @@ build() {
   fi
 }
 
-upstream=third_party
-if [ ! -f third_party/mame/src/tools/chdman.cpp ]; then
-  upstream="$out/upstream"
-  mkdir "$upstream"
-  cp -R engine/mame "$upstream/mame"
-  patch -s -R -p1 -d "$upstream/mame" < engine/mame-0.289.diff
-fi
-build reference "$upstream" "${CXX:-c++}" "${CC:-cc}"
+./scripts/original-files.sh "$out/original"
+build reference "$out/original" "${CXX:-c++}" "${CC:-cc}"
 "$out/reference" "$SCALE" > "$out/reference.txt"
 build native engine "${CXX:-c++}" "${CC:-cc}"
 "$out/native" "$SCALE" > "$out/native.txt"
