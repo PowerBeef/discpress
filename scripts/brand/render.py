@@ -4,8 +4,10 @@
 Needs Playwright with Chromium (pip install playwright && playwright install chromium)
 and internet access for the Nunito / JetBrains Mono web fonts.
 Screenshots of the app itself live in docs/screenshots/ (screenshots.py takes them).
+
+Pass --screenshots-only to render just the graphics that show one: the hero, the showcase and the social preview.
 """
-import os, pathlib, urllib.request
+import os, pathlib, sys, urllib.request
 from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -13,6 +15,7 @@ OUT = os.path.join(HERE, '..', '..', 'docs', 'brand')
 URL = pathlib.Path(HERE, 'brand.html').as_uri()
 JOBS = [(s, t) for s in ('hero', 'download', 'open', 'steps', 'features', 'formats', 'emulators', 'systems', 'showcase') for t in ('light', 'dark')]
 JOBS += [('divider', 'light'), ('mark', 'light')]
+ONLY = ('hero', 'showcase') if '--screenshots-only' in sys.argv else None
 
 os.makedirs(OUT, exist_ok=True)
 with sync_playwright() as p:
@@ -32,10 +35,14 @@ with sync_playwright() as p:
         pg.locator('#' + scene).screenshot(path=os.path.join(OUT, name), omit_background=True)
         print(name)
     for scene, theme in JOBS:
+        if ONLY and scene not in ONLY:
+            continue
         name = {'divider': 'divider.png', 'mark': 'logo.png'}.get(scene, '%s-%s.png' % (scene, theme))
         shot(scene, theme, name)
     # narrow layouts shown on phones (README <picture> sources with max-width)
     for scene in ('hero', 'steps', 'features', 'formats', 'emulators', 'systems'):
+        if ONLY and scene not in ONLY:
+            continue
         for theme in ('light', 'dark'):
             shot(scene, theme, '%s-mobile-%s.png' % (scene, theme), m=True)
     # 1280x640 image for GitHub's social preview (Settings > General > Social preview)

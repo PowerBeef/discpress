@@ -62,4 +62,5 @@ For routine layout review use `ui/layout.spec.js` and inspect the ignored screen
    ```sh
    .venv/bin/python3 scripts/brand/render.py
    ```
+   After new screenshots alone, `render.py --screenshots-only` renders the graphics that show one (hero, showcase, social preview) and leaves the others' bytes alone.
 4. Visually inspect the updated PNGs before committing.

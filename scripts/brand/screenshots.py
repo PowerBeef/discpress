@@ -11,6 +11,10 @@ synthetic test discs (python3 tests/fixtures/make_fixtures.py). Then run render.
 - phone-queue-<theme>.png: 390x876 at 3x, one ready, one missing a track and one to save
 - phone-psp-<theme>.png and phone-auto-<theme>.png: 390x790 at 3x, PSP compression and device settings
 
+The page is told that the device has eight cores, so the captures don't depend on the machine that takes them.
+Install the Nunito font where the system has no rounded one (Linux): the app asks for it by name, after
+Apple's, and its headings look as they do on an iPhone.
+
 Pass --controls-only to refresh just the PSP and device screenshots.
 """
 import functools, http.server, os, sys, threading
@@ -41,6 +45,7 @@ def open_page(browser, theme, phone, agent=None):
                               device_scale_factor=3 if phone else 2, is_mobile=phone, has_touch=phone, color_scheme=theme,
                               user_agent=(agent or phone_agent) if phone else None)
     pg = ctx.new_page()
+    ctx.new_cdp_session(pg).send('Emulation.setHardwareConcurrencyOverride', {'hardwareConcurrency': 8})
     pg.goto(PAGE)
     pg.wait_for_function("/ready/i.test(document.querySelector('#chipEngine').textContent)", timeout=60000)
     return ctx, pg
