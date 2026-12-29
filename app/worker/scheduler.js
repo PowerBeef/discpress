@@ -140,11 +140,11 @@ function makeTuner(tune, done) {
   return self;
 }
 
-// opts: hashPort, noPlan, tune (makeTuner), selfCheck: helpers decompress what they compressed and compare. That
+// opts: hashPort, noPlan, sums (stretches of the source whose CRC-32 the page wants: planSums), tune (makeTuner), selfCheck: helpers decompress what they compressed and compare. That
 // takes them about a tenth longer, so it is for browsers whose WebAssembly has gone wrong before (Safari), and
 // for the rest of a run in which a helper failed
 function setupParallel(M, ports, opts) {
-  var hashPort = opts.hashPort || null, noPlan = !!opts.noPlan, tune = opts.tune || null, selfCheck = !!opts.selfCheck;
+  var hashPort = opts.hashPort || null, noPlan = !!opts.noPlan, sums = null, wantSums = opts.sums && opts.sums.length ? opts.sums : null, tune = opts.tune || null, selfCheck = !!opts.selfCheck;
   // sent/dsent: the batches a helper has and hasn't answered yet, kept until it does. A helper that fails
   // (a WebAssembly trap: some Safari versions' optimizing compiler miscompiles now and then) is dropped,
   // and the others do its batches: compression is deterministic, so the CHD is the same
@@ -464,22 +464,34 @@ function setupParallel(M, ports, opts) {
       try { return storeParts(M.FS.lookupPath(name, { follow: true }).node.store); }
       catch (e) { return null; }
     });
+    if (wantSums && (plan || hashPort)) sums = planSums(runs, logical, wantSums);
+    if (!sums) noSums();
     runs = [];
     metrics.planned = !!plan;
     if (plan) liveHelpers().forEach(function (h) { h.port.postMessage({ type: 'source', plan: plan }); });
     return !!plan;
   };
+  // the page gets its checksums some other way, and needn't wait
+  function noSums() {
+    if (wantSums) postMessage({ type: 'sums', crcs: null });
+    sums = wantSums = null;
+  }
   M.parHashBegin = function (state, first, count, logical, planned) {
+    if ((!hashPort && !planned) || first) noSums(); // (a resumed conversion doesn't hash its first part)
     if (!hashPort && !planned) return false;
     image = { count: count, logical: logical };
     nextRaw = first;
     hasher = makeHasher(M, hashPort, function (end, sum, data) {
       if (sum) states.set(end, sum.state);
+      if (sums && end === count && sum) {
+        postMessage({ type: 'sums', crcs: sumStretches(sums, sum.tracks).map(function (c) { return c === null ? null : crcHex(c); }) });
+        sums = wantSums = null;
+      }
       giveBuf(data);
       if (hashPort) { dispatch(); maybeWake(); }
     }, function (message) { failed = message; maybeWake(); });
     hasher.hashed = hasher.sent = first;
-    hasher.begin(M.HEAPU8.slice(state, state + 92));
+    hasher.begin(M.HEAPU8.slice(state, state + 92), sums && sums.segs, sums ? sums.count : 0, sums && sums.whole);
     return true;
   };
   M.parHashState = function (hunk, to) {

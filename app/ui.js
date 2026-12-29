@@ -814,6 +814,7 @@ var Engine = {
         else if (m.type === 'tuned') { active = m.threads; o.onTuned && o.onTuned(m); }
         else if (m.type === 'stage-request') feedStage(m);
         else if (m.type === 'stage-ack') { var a = ackWait; ackWait = null; if (a) a(); }
+        else if (m.type === 'sums') o.onSums && o.onSums(m.crcs);
         else if (m.type === 'line') o.onLine && o.onLine(m.stream, m.text);
         else if (m.type === 'progress') o.onProgress && o.onProgress(m.text);
         else if (m.type === 'prog-bin') o.onBinProgress && o.onBinProgress(m);
@@ -856,7 +857,7 @@ var Engine = {
           writable: o.writable || [], slots: o.slots || 0, outMode: o.outMode || 'mem', ports: ports, hashPort: hashPort,
           noPlan: !!o.plain || DEBUG.sourcePlan === false, selfCheck: DEBUG.selfCheck != null ? !!DEBUG.selfCheck : isWebKit || !!o.plain,
           tune: o.tune && helpers.length >= o.tune.start ? Object.assign({}, o.tune, { counts: o.tune.counts.filter(function (n) { return n <= helpers.length; }) }) : null,
-          ckpt: o.ckpt || null, resume: !!o.resume,
+          ckpt: o.ckpt || null, resume: !!o.resume, sums: o.sums || null,
           debugStage: DEBUG.stage, debugSinkMax: DEBUG.sinkMax, debugStorage: DEBUG.failStorage,
           debugStorageFull: DEBUG.storageFull, debugDeadline: DEBUG.helperDeadline
         }, o.extraMsg || {}), hashPort ? ports.concat(hashPort) : ports);
@@ -1955,6 +1956,12 @@ async function pumpIdentify() {
   var it = identQueue.shift();
   if (!it) return;
   identBusy = true;
+  // (a card whose checksum comes from its conversion doesn't hold up the next ones: crcWaits)
+  await Promise.race([identifyNext(it), new Promise(function (go) { it.job.identFree = go; })]);
+  identBusy = false;
+  pumpIdentify();
+}
+async function identifyNext(it) {
   // whatever happens to this job, the queue moves on
   var job = it.job, identifyingAt = performance.now();
   job.selectionMs = identifyingAt - job.identQueuedAt;
@@ -1972,9 +1979,25 @@ async function pumpIdentify() {
     if (job.identKnownResolve) job.identKnownResolve();
     job.identMs = performance.now() - identifyingAt;
     it.resolve();
-    identBusy = false;
-    pumpIdentify();
   }
+}
+// whether a queued job's checksums can wait for its conversion, which has helpers and makes a compressed CHD of its
+// files. Not when it writes into a folder: its files are named when they are created
+function sumsWait(job) {
+  return (job.state === 'queued' || (job.state === 'running' && job.starting)) && !job.engineRetried && !job.resumeFrom && !job.opts.outFmt && !folderRun() && job.disc !== 'ld' && job.opts.preset !== 'none' &&
+    threadCount() > 1 && DEBUG.sourcePlan !== false;
+}
+function folderRun() { return settings.storage === 'folder' && !!outDir; }
+// the checksums that this card waits for, or will, lent to its conversion: [{ sum: its entry, file, start, end }]
+function lendSums(job, spec) {
+  if (job.kind !== 'create' || !/^create/.test(spec.args[0] || '') || !spec.helpers || job.engineRetried || job.resumeFrom || DEBUG.sourcePlan === false) return [];
+  if (job.identState === 'done' && job.datState !== 'checking') return [];
+  var names = new Map();
+  spec.inputs.forEach(function (i) { if (i.blob && !i.ecm && !i.pbp && !i.audio) names.set(i.blob, { file: '/in/' + i.name, how: i.ciso ? 'ciso' : '' }); });
+  var ranges = (job.hashRanges || []).concat(Dats.list.length ? datItems(job).filter(function (it) { return !it.descriptor && Dats.size(it.size).length; }) : []);
+  return lendChecksums(job, ranges.filter(function (r) { return names.has(r.file) && names.get(r.file).how === (r.how || ''); })).map(function (c) {
+    return { sum: c, file: names.get(c.blob).file, start: c.start, end: c.end };
+  });
 }
 async function identifyOne(job) {
   job.identState = 'running';
@@ -2009,7 +2032,7 @@ async function identifyOne(job) {
   if (job.subScan) await job.subScan;
   // a start waiting for the checksum goes on: the DAT check renames the results when it's done
   job.identKnownResolve();
-  await datCheck(job);
+  await datCheck(job, true);
   if (jobs.indexOf(job) < 0) return;
   // the checksum finished after the conversion started: name the results after the confirmed release
   if (job.state === 'done') renameOutputs(job);
@@ -3785,6 +3808,7 @@ function discLabel(job) {
 }
 
 function refreshJob(job, full) {
+  if (job.state !== 'queued' && job.state !== 'running') returnChecksums(job);
   var ui = job.ui;
   if (!ui) return;
   job.el.setAttribute('data-state', job.state);
@@ -4964,6 +4988,7 @@ async function prepareRun(job) {
   job.approval = null;
   var identifying = job.identPromise && job.identState !== 'done';
   job.state = 'running';
+  job.starting = true; // (until chdman runs)
   job.aborted = false;
   updateDock();
   var aborted = new Promise(function (resolve) { job.abortResolve = resolve; });
@@ -4993,7 +5018,8 @@ async function prepareRun(job) {
     // start as soon as the game is known; the checksum confirming the exact release can finish
     // meanwhile (results are renamed if needed). Files written straight into a folder are named
     // when created, so that mode waits for the checksum.
-    if (await stopped(settings.storage === 'folder' && outDir ? job.identPromise : job.identKnown)) return null;
+    if (folderRun()) returnChecksums(job);
+    if (await stopped(folderRun() ? job.identPromise : job.identKnown)) return null;
     if (job.state !== 'running') return null;
     applyIdent(job, true);
   }
@@ -5308,7 +5334,8 @@ function startEngine(job, r) {
     : spec.cdiExtract ? Object.assign({ blob: job.files[0].file }, spec.cdiExtract)
     : null;
   job.xisoMeta = null;
-  var tuneOver = r.tuneOver = r.tune ? Tuning.during() : null, binary = false;
+  var tuneOver = r.tuneOver = r.tune ? Tuning.during() : null, binary = false, sums = customWorker ? [] : lendSums(job, spec);
+  job.starting = false;
   job.run = Engine.run({
     tune: r.tune,
     onTuned: function (m) {
@@ -5320,6 +5347,8 @@ function startEngine(job, r) {
     jobId: r.storeId, dirPath: r.path, args: spec.args, inputs: spec.inputs, writable: spec.writable,
     slots: spec.slots, helpers: spec.helpers, outMode: spec.outMode, outDir: r.dir, agreed: r.agreed,
     ckpt: r.ckpt, resume: !!r.resume,
+    sums: sums.map(function (s) { return { file: s.file, start: s.start, end: s.end }; }),
+    onSums: function (crcs) { sums.forEach(function (s, i) { giveChecksum(s.sum, crcs && crcs[i]); }); },
     outputBudget: memoryNeed(Object.assign({}, spec, { outMode: 'mem' })),
     // tests: 'one' or 'all' helpers fail on the first run, 'always' (all) on every run
     debugFail: DEBUG.failHelpers === 'hash' ? null : DEBUG.failHelpers === 'always' ? 'all' : job.engineRetried ? null : DEBUG.failHelpers,
@@ -5873,7 +5902,8 @@ function datItems(job) {
   if (job.descFile) items.push({ descriptor: true, file: job.descFile, start: 0, end: job.descFile.size, size: job.descFile.size, how: '' });
   return items;
 }
-async function datCheck(job) {
+// identifying: its checksums may come from the conversion
+async function datCheck(job, identifying) {
   if (!Dats.list.length || job.kind !== 'create' || job.invalid || job.missing.length || job.needCue) return;
   var all = datItems(job), items = all.filter(function (it) { return Dats.size(it.size).length; });
   if (!items.length) {
@@ -5889,7 +5919,7 @@ async function datCheck(job) {
       it.crc = await crcCached(it.file, it.start || 0, it.end != null ? it.end : it.size, function (p) {
         var n = job.ui && job.ui.datLine;
         if (n) n.textContent = 'Checking against your DAT files\u2026 ' + Math.round(100 * (before + p * it.size) / total) + '%';
-      }, it.how);
+      }, it.how, identifying && job);
       before += it.size;
     }
   } catch (e) {

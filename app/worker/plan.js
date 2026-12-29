@@ -107,6 +107,81 @@ function planHunks(plan, first, count, out, read) {
   }
 }
 
+// The CRC-32s of stretches of the source's files, made of the image as it is hashed: the page needs them to find
+// the disc in its database and DAT files, and would read all of it again. wanted: [{ file, start, end }]. chdman's
+// runs say where in the image each stretch is, if all of it is there and in order. Returns what wasm_hash_begin
+// takes (segs, count, whole) and, per stretch, the sums it is made of: [[number, bytes], ...], or null when it
+// can't be had. Null when none can.
+var CD_FRAME = 2448;
+function planSums(runs, logical, wanted) {
+  var numbers = Object.create(null), segs = [], count = 0, whole = false;
+  // the pieces of a stretch: [first byte, end, first frame, chdman's run], cut at the runs' borders and at cuts
+  function pieces(w, cuts) {
+    var list = [], at = w.start, frame = 0;
+    for (var i = 0; i < runs.length && at < w.end; i++) {
+      var r = runs[i], size = r.units * r.srcUnit;
+      if (r.file !== w.file || r.src + size <= at) continue;
+      // (audio with subcode next to it isn't swapped as a whole)
+      if (r.src > at || r.dstUnit !== CD_FRAME || r.dst % CD_FRAME || r.dst < frame || (r.swap && r.srcUnit !== 2352)) return null;
+      while (at < w.end && at < r.src + size) {
+        var to = Math.min(r.src + size, w.end);
+        cuts.forEach(function (c) { if (c > at && c < to) to = c; });
+        if ((at - r.src) % r.srcUnit || (to - r.src) % r.srcUnit) return null;
+        list.push([at, to, r.dst / CD_FRAME + (at - r.src) / r.srcUnit, r]);
+        at = to;
+      }
+      frame = r.dst + r.units * CD_FRAME;
+    }
+    return at < w.end || !list.length ? null : list;
+  }
+  var parts = wanted.map(function (w) {
+    var mine = runs.filter(function (r) { return r.file === w.file; });
+    if (mine.length === 1 && mine[0].dstUnit === 1 && mine[0].srcUnit === 1) {
+      if (mine[0].dst || w.start !== mine[0].src || w.end - w.start !== mine[0].units || mine[0].units !== logical) return null;
+      whole = true;
+      return [[0, logical]];
+    }
+    return pieces(w, []);
+  });
+  // one stretch can hold others, as a .bin does its tracks: cut where any of them starts or ends
+  if (!whole) parts = parts.map(function (had, i) {
+    if (!had) return null;
+    var cuts = [];
+    wanted.forEach(function (o, k) { if (parts[k] && o.file === wanted[i].file) cuts.push(o.start, o.end); });
+    return pieces(wanted[i], cuts).map(function (p) {
+      var k = wanted[i].file + ' ' + p[0];
+      if (!(k in numbers)) {
+        numbers[k] = count;
+        segs.push([p[2], p[2] + (p[1] - p[0]) / p[3].srcUnit, count++, p[3].srcUnit, p[3].swap ? 1 : 0]);
+      }
+      return [numbers[k], p[1] - p[0]];
+    });
+  });
+  if (!whole && !count) return null;
+  segs.sort(function (a, b) { return a[0] - b[0]; });
+  for (var s = 1; s < segs.length; s++) if (segs[s][0] < segs[s - 1][1]) return null;
+  return { segs: whole ? null : [].concat.apply([], segs), count: whole ? 0 : count, whole: whole, parts: parts };
+}
+// sums: [[CRC-32, bytes], ...] by number. Returns the CRC-32 of each stretch, or null
+function sumStretches(plan, sums) {
+  return plan.parts.map(function (list) {
+    if (!list || !list.every(function (p) { return sums[p[0]] && sums[p[0]][1] === p[1]; })) return null;
+    return list.reduce(function (crc, p) { return crcCombine(crc, sums[p[0]][0], p[1]); }, 0);
+  });
+}
+// the CRC-32 of two pieces of data, one after the other, from theirs and the length of the second (as zlib's
+// crc32_combine: the first is moved on by that many zero bytes, squaring the step for one zero bit)
+function crcCombine(first, second, length) {
+  function times(matrix, v) { for (var sum = 0, i = 0; v; v >>>= 1, i++) if (v & 1) sum ^= matrix[i]; return sum; }
+  function square(m) { return m.map(function (v) { return times(m, v); }); }
+  if (!length) return first;
+  var step = [0xEDB88320 | 0], i;
+  for (i = 0; i < 31; i++) step.push(1 << i);
+  for (i = 0; i < 3; i++) step = square(step); // one zero byte
+  for (; length; length = Math.floor(length / 2), step = square(step)) if (length % 2) first = times(step, first);
+  return (first ^ second) >>> 0;
+}
+
 function swapPairs(bytes, at, len) {
   if (!((bytes.byteOffset + at) & 1)) {
     var words = new Uint16Array(bytes.buffer, bytes.byteOffset + at, len >> 1);

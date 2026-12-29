@@ -436,11 +436,13 @@ async function crcHere(blob, start, end, onProgress) {
 }
 // how: 'ciso', the checksum of the ISO inside a CSO/ZSO image, or 'ecm', of the image inside an ECM
 // file, which only a worker can unpack
-function crcOf(blob, start, end, onProgress, how) {
+// given: says when it isn't needed any more, as a conversion gives it
+function crcOf(blob, start, end, onProgress, how, given) {
   // a checksum stopped for the device's speed test (pauseChecksums) starts over once the test is done
   var run = function () {
     // not while the speed test measures (one that starts meanwhile is stopped by pauseChecksums)
     var w = Promise.resolve(Tuning.running).catch(function () {}).then(function () {
+      if (given && given()) throw Object.assign(new Error('stopped'), { aborted: true });
       return DEBUG.stage && !how ? Promise.reject(new Error('debug')) : crcWorker(blob, start, end, onProgress, how);
     });
     return w.catch(function (e) {
@@ -454,18 +456,75 @@ function crcOf(blob, start, end, onProgress, how) {
   // DEBUG.crcDelay (ms): a slow checksum, for testing that conversions don't wait for it
   return DEBUG.crcDelay ? p.then(function (c) { return sleep(DEBUG.crcDelay).then(function () { return c; }); }) : p;
 }
-// the same checksum asked for twice (identification, then the DAT check) is computed once
-var crcCache = new WeakMap();
-function crcCached(blob, start, end, onProgress, how) {
-  var m = crcCache.get(blob);
+// The same checksum asked for twice (identification, then the DAT check) is computed once: crcCache has its promise.
+// A conversion reads the whole disc anyway, so a checksum that its card waits for can come from there. Then it is
+// lent to the job, and given by its conversion (planSums in app/worker/plan.js) or taken back and computed here.
+var crcCache = new WeakMap(), crcOpen = new Set(); // crcOpen: those not known yet
+function crcKey(blob, start, end, how) { return (start || 0) + ':' + (end == null ? blob.size : end) + ':' + (how || ''); }
+function crcEntry(blob, start, end, how) {
+  var m = crcCache.get(blob), c = { blob: blob, start: start || 0, end: end == null ? blob.size : end, how: how || '', key: crcKey(blob, start, end, how), asked: false, lent: null, done: 0, tries: 0, tell: null };
   if (!m) crcCache.set(blob, m = new Map());
-  var k = (start || 0) + ':' + (end == null ? blob.size : end) + ':' + (how || '');
-  if (!m.has(k)) {
-    var p = crcOf(blob, start, end, onProgress, how);
-    m.set(k, p);
-    p.catch(function () { m.delete(k); });
-  }
-  return m.get(k);
+  c.promise = new Promise(function (resolve, reject) { c.resolve = resolve; c.reject = reject; });
+  crcOpen.add(c);
+  m.set(c.key, c.promise);
+  c.promise.then(function () { crcOpen.delete(c); }, function () { crcOpen.delete(c); m.delete(c.key); });
+  return c;
+}
+function crcFind(blob, key) {
+  var found = null;
+  crcOpen.forEach(function (c) { if (c.blob === blob && c.key === key) found = c; });
+  return found;
+}
+function crcCompute(c) {
+  var n = ++c.tries, mine = function () { return c.tries === n && !c.lent; };
+  c.lent = null;
+  c.done = 0;
+  crcOf(c.blob, c.start, c.end, function (p) { if (mine()) { c.done = p; if (c.tell) c.tell(p); } }, c.how, function () { return !mine(); })
+    .then(function (crc) { if (mine()) c.resolve(crc); }, function (e) { if (mine()) c.reject(e); });
+}
+// job: the card that asks, if the checksum may come from its conversion
+function crcCached(blob, start, end, onProgress, how, job) {
+  var m = crcCache.get(blob), key = crcKey(blob, start, end, how), c = crcFind(blob, key);
+  if (!c && m && m.has(key)) return m.get(key);
+  var fresh = !c;
+  if (fresh) c = crcEntry(blob, start, end, how);
+  c.asked = true;
+  if (!c.tell) c.tell = onProgress;
+  if (fresh && job && sumsWait(job) && (!how || how === 'ciso')) c.lent = job;
+  else if (fresh) crcCompute(c);
+  if (c.lent) crcWaits(c.lent);
+  return c.promise;
+}
+// says so on the card, and lets the next one be identified
+function crcWaits(job) {
+  job.identStatus = 'The exact release is confirmed while it converts.';
+  if (job.ui && job.ui.identLine && job.ui.identLine.isConnected) job.ui.identLine.textContent = job.identStatus;
+  if (job.identFree) job.identFree();
+}
+// ranges: [{ file, start, end, how }] that the job's conversion will read. Returns those it is to give, in entries
+// for giveChecksum: all but the ones known, or half done
+function lendChecksums(job, ranges) {
+  var list = [];
+  ranges.forEach(function (r) {
+    var key = crcKey(r.file, r.start, r.end, r.how), c = crcFind(r.file, key), m = crcCache.get(r.file);
+    if ((!c && m && m.has(key)) || (c && !c.lent && c.done > 0.5) || list.indexOf(c) >= 0) return;
+    if (!c) c = crcEntry(r.file, r.start, r.end, r.how);
+    if (!c.lent) crcRunning.forEach(function (w) { if (w.blob === c.blob && w.key === c.key) w.abort(); });
+    c.lent = job;
+    list.push(c);
+  });
+  if (list.some(function (c) { return c.asked; })) crcWaits(job);
+  return list;
+}
+function giveChecksum(c, crc) {
+  if (!c.lent) return;
+  if (crc) (DEBUG.crcDelay ? sleep(DEBUG.crcDelay) : Promise.resolve()).then(function () { c.resolve(crc); });
+  else if (c.asked) crcCompute(c);
+  else { crcOpen.delete(c); crcCache.get(c.blob).delete(c.key); }
+}
+// those lent to a job that doesn't convert, or didn't give them
+function returnChecksums(job) {
+  crcOpen.forEach(function (c) { if (c.lent === job) giveChecksum(c, null); });
 }
 // checksum workers running now, which the speed test stops so that it measures an idle device
 var crcRunning = new Set();
@@ -475,13 +534,14 @@ function pauseChecksums() {
 // the checksums of these files stop: their card was removed, and the next card's identification goes on
 function abortChecksums(blobs) {
   crcRunning.forEach(function (c) { if (blobs.indexOf(c.blob) >= 0) c.abort(); });
+  crcOpen.forEach(function (c) { if (c.lent && blobs.indexOf(c.blob) >= 0) c.reject(Object.assign(new Error('stopped'), { aborted: true })); });
 }
 function crcWorker(blob, start, end, onProgress, how) {
   return Engine.ready().then(function () {
     return new Promise(function (resolveRaw, rejectRaw) {
       var w = new Worker(Engine.url);
       var entry = {
-        blob: blob,
+        blob: blob, key: crcKey(blob, start, end, how),
         stop: function () { Engine.stop(w); var e = new Error('paused'); e.paused = true; reject(e); },
         abort: function () { Engine.stop(w); var e = new Error('stopped'); e.aborted = true; reject(e); }
       };
@@ -1385,12 +1445,13 @@ async function identifyJob(job, onStatus, onProvisional) {
         var pk = hsh.file.pack;
         if (bySize.length) toHash.push({ track: hsh.track || 0, file: pk ? pk.file : hsh.file, start: hsh.start || 0, end: hsh.end != null ? hsh.end : size, size: size, how: hsh.ciso ? 'ciso' : pk ? pk.how : '', bySize: bySize });
       });
+      job.hashRanges = toHash;
       if (toHash.length && onProvisional) onProvisional(result(null, true));
       for (var k = 0; k < toHash.length && !exact; k++) {
         var th = toHash[k];
         onStatus && onStatus('Checking against the game database…', 0);
         var crc = null;
-        try { crc = await crcCached(th.file, th.start, th.end, function (p) { onStatus && onStatus('Checking against the game database…', p); }, th.how); }
+        try { crc = await crcCached(th.file, th.start, th.end, function (p) { onStatus && onStatus('Checking against the game database…', p); }, th.how, job); }
         catch (e) { if ((e && e.aborted) || !th.how) throw e; damaged = e.message; } // a damaged compressed ISO or ECM image: no exact match, and the card says why
         var hits = th.bySize.filter(function (e) { return e.crc === crc; });
         if (hits.length) {

@@ -5,9 +5,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const source = fs.readFileSync(fileURLToPath(new URL('../../app/worker/plan.js', import.meta.url)), 'utf8');
-const { planSource, planHunks, planStretch } = new Function(source + '\nreturn { planSource, planHunks, planStretch };')();
+const { planSource, planHunks, planStretch, planSums, sumStretches, crcCombine } = new Function(source + '\nreturn { planSource, planHunks, planStretch, planSums, sumStretches, crcCombine };')();
 const FRAME = 2448;
 
 function random(seed) { // mulberry32
@@ -147,4 +148,69 @@ test('what chdman would read wrong or not at all has no plan', () => {
   assert.equal(plan([run({ dst: 1 })]), null, 'between frames');
   assert.equal(plan([run({ srcUnit: 2449, units: 1 })]), null, 'units that overlap');
   assert.equal(plan([run({ units: 0 })]), null, 'an empty run');
+});
+
+/* ---------- checksums of the source, from the image (planSums) ---------- */
+
+// what wasm_hash_append (wasm/wasm_helper.cpp) makes of an image
+function hashImage(plan, image) {
+  if (plan.whole) return [[zlib.crc32(image), image.length]];
+  const sums = Array.from({ length: plan.count }, () => [0, 0]);
+  for (let i = 0; i < plan.segs.length; i += 5) {
+    const [start, end, track, bytes, swap] = plan.segs.slice(i, i + 5);
+    for (let f = start; f < end; f++) {
+      const data = Buffer.from(image.subarray(f * FRAME, f * FRAME + bytes));
+      if (swap) for (let k = 0; k + 1 < bytes; k += 2) [data[k], data[k + 1]] = [data[k + 1], data[k]];
+      sums[track] = [zlib.crc32(data, sums[track][0]), sums[track][1] + bytes];
+    }
+  }
+  return sums;
+}
+
+test('two CRC-32s make the one of both pieces', () => {
+  const rnd = random(5);
+  for (const [a, b] of [[10, 0], [0, 10], [1, 1], [100, 4095], [70000, 65536], [3, 1000003]]) {
+    const first = noise(rnd, a), second = noise(rnd, b);
+    assert.equal(crcCombine(zlib.crc32(first), zlib.crc32(second), b), zlib.crc32(Buffer.concat([first, second])), `${a} + ${b}`);
+  }
+});
+
+test('files and their tracks get the checksums they have, or none', () => {
+  let had = 0, none = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const rnd = random(1000 + seed), disc = randomDisc(rnd), wanted = [], want = [];
+    for (const [file, list] of Object.entries(disc.parts)) {
+      const bytes = Buffer.concat(list.map(p => p.blob ? p.blob.bytes.subarray(p.at, p.at + p.len) : new Uint8Array(p.len)));
+      const run = disc.runs.find(r => r.file === file), last = disc.runs.filter(r => r.file === file).at(-1);
+      if (!run) continue;
+      // what chdman reads of the file, in one piece, in two, and a stretch that ends between sectors or past it
+      const start = run.src, end = last.src + last.units * last.srcUnit, middle = start + int(rnd, 0, (end - start) / run.srcUnit) * run.srcUnit;
+      for (const [from, to] of [[start, end], [start, middle], [middle, end], [start, end - 1], [start, bytes.length + 1], [start + 1, end]]) {
+        if (from >= to || !rnd || rnd() < 0.2) continue;
+        wanted.push({ file, start: from, end: to });
+        want.push((to - from) % run.srcUnit || (from - start) % run.srcUnit || to > bytes.length ? null : zlib.crc32(bytes.subarray(from, to)));
+      }
+    }
+    wanted.push({ file: '/in/other.bin', start: 0, end: 10 });
+    want.push(null);
+    const plan = planSums(disc.runs, disc.image.length, wanted);
+    if (!plan) continue;
+    const got = sumStretches(plan, hashImage(plan, disc.image));
+    got.forEach((v, i) => {
+      if (v === null) none++; else had++;
+      // (a stretch with unread frames in the middle can't be had, which is no error)
+      if (v !== null || want[i] === null) assert.equal(v, want[i], `seed ${seed}: ${JSON.stringify(wanted[i])}`);
+    });
+  }
+  assert.ok(had > 1000 && none > 300, `${had} had, ${none} not`);
+});
+
+test('a plain image has one checksum, of all of it', () => {
+  const blob = noise(random(8), 8192), run = { file: 'a', dst: 0, src: 0, units: 8192, srcUnit: 1, dstUnit: 1, swap: false };
+  const plan = planSums([run], 8192, [{ file: 'a', start: 0, end: 8192 }, { file: 'a', start: 0, end: 4096 }]);
+  assert.deepEqual(plan, { segs: null, count: 0, whole: true, parts: [[[0, 8192]], null] });
+  assert.deepEqual(sumStretches(plan, hashImage(plan, blob)), [zlib.crc32(blob), null]);
+  assert.deepEqual(sumStretches(plan, [[1, 8000]]), [null, null], 'of another size: not that file');
+  assert.equal(planSums([{ ...run, src: 512, units: 7680 }], 7680, [{ file: 'a', start: 0, end: 8192 }]), null, 'only part of the file is in the image');
+  assert.equal(planSums([run], 8192, [{ file: 'b', start: 0, end: 8192 }]), null);
 });
