@@ -73,7 +73,7 @@ async function exercise(app, files, expected) {
   const cards = app.jobs();
   if (expected === undefined) {
     await expect.poll(async () => cards.count(), { timeout: 60_000 }).toBeGreaterThanOrEqual(1);
-    await expect.poll(async () => app.page.locator('#chipUnzip').count(), { timeout: 90_000 }).toBe(0);
+    await expect.poll(async () => app.page.locator('#opening').count(), { timeout: 90_000 }).toBe(0);
     expected = await cards.count();
   }
   await expect(cards).toHaveCount(expected, { timeout: 60_000 });

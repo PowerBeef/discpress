@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect, fixture } from '../support/app.js';
-import { CACHE } from '../support/paths.js';
+import { CACHE, FIXTURES } from '../support/paths.js';
+import { make7z } from '../support/sevenzip.js';
 
 // Known issues still to fix in the app: [rule id, CSS selector substring, why].
 // Anything else that is serious or critical fails. Remove entries as they are fixed.
@@ -21,10 +22,26 @@ async function audit(page, name) {
 }
 
 for (const theme of ['light', 'dark']) {
-  test(`${theme}: no serious accessibility problems`, async ({ app, page }) => {
+  test(`${theme}: no serious accessibility problems`, async ({ app, page }, testInfo) => {
+    // an archive that takes until its card has been looked at
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (m, ...rest) {
+        const send = () => window.__opened || m.op !== 'unpack' ? post.call(this, m, ...rest) : setTimeout(send, 20);
+        return m && m.type === 'un7z' ? send() : post.call(this, m, ...rest);
+      };
+    });
     await app.open({ theme });
     const found = {};
     found.start = await audit(page, `${theme}-start`);
+    const archive = testInfo.outputPath('lone.7z');
+    fs.writeFileSync(archive, make7z([['twine.bin', 'twine.cue'].map(name => ({ name, data: fs.readFileSync(path.join(FIXTURES, name)) }))]));
+    await app.add([archive]);
+    await expect(page.locator('#opening')).toBeVisible();
+    found.opening = await audit(page, `${theme}-opening`);
+    await page.evaluate(() => { window.__opened = true; });
+    await app.settled(app.job('twine'));
+    await app.job('twine').locator('.job-head button[aria-label^="Remove "]').click();
     await app.add([...fixture('ps1-single').add, ...fixture('ps1-multitrack').add, 'ax101.cue', 'ax101.bin']);
     await app.settled(app.job('twine'));
     await app.settled(app.job('mgs disc1'));
@@ -39,6 +56,6 @@ for (const theme of ['light', 'dark']) {
     found.help = await audit(page, `${theme}-help`);
     await page.click('#settingsBtn');
     found.settings = await audit(page, `${theme}-settings`);
-    expect(found).toEqual({ start: [], jobs: [], advanced: [], advancedText: [], help: [], settings: [] });
+    expect(found).toEqual({ start: [], opening: [], jobs: [], advanced: [], advancedText: [], help: [], settings: [] });
   });
 }

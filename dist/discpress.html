@@ -407,6 +407,7 @@ details.opts[open] > .fields { margin-top: 10px; }
    property the browser works out the page again sixty times a second, which with hundreds of cards in the list took
    half the time of a queue of small games. So the bar fills in steps, a few each second */
 .prog { display: grid; gap: 8px; }
+.opening-hint { margin: 0; font-size: .875rem; color: var(--muted); }
 .bar { height: 16px; border-radius: 6px; background: var(--surface-2); border: 2px solid var(--edge); overflow: hidden; position: relative; }
 .bar i {
   position: absolute; left: 2px; top: 2px; bottom: 2px; width: 0; max-width: calc(100% - 4px); border-radius: 2px;
@@ -10153,20 +10154,109 @@ function archiveFilter(names) {
     return /^\._/.test(nm) || /(^|\/)__MACOSX\//.test(n) || (IGNORE.test(x) && !/^(dat|xml)$/.test(x) && !(/^sub(code)?$/.test(x) && stems.has(bare(n).toLowerCase())));
   };
 }
-function unpackChip(what, e, f) { setChip('chipUnzip', what + ' ' + base(e.path) + ', ' + Math.floor(100 * f) + '%', ''); }
-function unpackChipOff() {
-  var chip = document.getElementById('chipUnzip');
-  if (chip) chip.remove();
-}
+// Archives picked and not read yet. A card stands for them, in place of the start screen: a .7z with a cue sheet can
+// take minutes on a phone, and a page that looks as before says that nothing was added
+var Opening = {
+  total: 0, done: 0, batches: [], el: null, timer: 0, ctl: null, name: '', at: 0,
+  isArchive: function (path) { return /^(zip|7z)$/.test(ext(path)); },
+  // files are added: what addEntriesNow is to pass to next(), and to give to over() once it is done with them
+  expect: function (entries) {
+    var batch = { left: entries.filter(function (e) { return Opening.isArchive(e.path); }).length, stopped: false, missed: [] };
+    this.total += batch.left;
+    this.batches.push(batch);
+    this.draw();
+    return batch;
+  },
+  // the next archive of a batch: what stops it ({ cancel, dirs }, see Engine.unpack), or null if the user stopped them all
+  next: function (batch, e) {
+    batch.left--;
+    this.done++;
+    this.ctl = null;
+    if (batch.stopped) { batch.missed.push(base(e.path)); return null; }
+    this.name = base(e.path);
+    this.size = e.file.size;
+    this.seven = ext(e.path) === '7z';
+    this.at = performance.now();
+    this.part = 0;
+    this.what = 'Opening';
+    var written = [];
+    this.ctl = { cancel: null, batch: batch, written: written, dirs: { push: function (d) { written.push(d); Unzip.fresh.add(d); } } };
+    if (!this.el && !this.timer) this.timer = setTimeout(function () { Opening.timer = 0; Opening.show(); }, 150); // (most take less)
+    this.draw();
+    return this.ctl;
+  },
+  // f: how much of the archive that is read now, of n bytes
+  progress: function (what, f, n) {
+    if (what !== this.what) { this.what = what; this.at = performance.now(); }
+    this.part = Math.min(1, f);
+    this.bytes = n;
+    this.draw();
+  },
+  stopped: function (ctl) { return !!(ctl && ctl.batch.stopped); },
+  cancel: function () {
+    this.batches.forEach(function (b) { b.stopped = true; });
+    var ctl = this.ctl;
+    if (!ctl) return;
+    if (ctl.cancel) ctl.cancel();
+    if (ctl.file) abortChecksums([ctl.file]);
+  },
+  over: function (batch) {
+    this.done += batch.left; // (it failed)
+    this.batches = this.batches.filter(function (b) { return b !== batch; });
+    this.ctl = null;
+    if (batch.missed.length) toast('Stopped. \u201c' + batch.missed[0] + '\u201d' + (batch.missed.length > 1 ? ' and ' + plural(batch.missed.length - 1, 'more archive', 'more archives') + ' weren\u2019t added.' : ' wasn\u2019t added.'));
+    if (this.done < this.total) return;
+    this.total = this.done = 0;
+    clearTimeout(this.timer);
+    this.timer = 0;
+    if (this.el) {
+      this.el.remove();
+      this.el = null;
+      updateTabCount();
+      releaseWake();
+    }
+  },
+  show: function () {
+    var self = this;
+    this.el = el('section', { class: 'job', id: 'opening', 'data-state': 'running', 'aria-label': 'Opening archives' },
+      el('div', { class: 'job-head' }, el('div', { class: 'badge' }), el('div', { class: 'job-title' }, el('h3'), el('p', { class: 'sub' }))),
+      el('div', { class: 'job-body' },
+        el('div', { class: 'prog' }, el('div', { class: 'bar', role: 'progressbar', 'aria-label': 'Progress', 'aria-valuemin': '0', 'aria-valuemax': '100' }, el('i')), el('div', { class: 'ptext' })),
+        el('p', { class: 'opening-hint' })),
+      el('div', { class: 'job-foot' }, el('button', { class: 'btn danger sm fit', onclick: function () { self.cancel(); } }, 'Cancel')));
+    $('#queueTools').before(this.el);
+    updateTabCount();
+    acquireWake(); // (a phone that turns its screen off stops the page)
+    this.draw();
+    announce('Opening ' + this.name);
+    if (this.el.scrollIntoView) this.el.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
+  },
+  draw: function () {
+    if (!this.el || !this.name) return;
+    var card = this.el, bar = card.querySelector('.bar'), text = card.querySelector('.ptext'), f = this.part, s = (performance.now() - this.at) / 1000;
+    var pct = Math.floor(100 * f), label = f ? this.what + ' ' + pct + '%' : 'Opening\u2026';
+    card.querySelector('.badge').textContent = this.seven ? '7z' : 'ZIP';
+    card.querySelector('h3').textContent = this.name;
+    card.querySelector('.sub').textContent = (this.total > 1 ? 'Archive ' + this.done + ' of ' + this.total : this.seven ? '7z archive' : 'Zip archive') + ' \u00b7 ' + fmtBytes(this.size);
+    card.querySelector('.opening-hint').textContent = (this.total > 1 ? 'The games appear here once every archive is open.' : 'The game appears here once this is done.') + ' Keep this page open.';
+    bar.classList.toggle('indet', !f);
+    bar.firstChild.style.width = f ? 100 * f + '%' : '';
+    if (f) bar.setAttribute('aria-valuenow', pct); else bar.removeAttribute('aria-valuenow');
+    bar.setAttribute('aria-valuetext', label);
+    text.replaceChildren(el('b', null, label));
+    if (f && this.bytes) text.append(el('span', null, fmtBytes(f * this.bytes) + ' of ' + fmtBytes(this.bytes)));
+    if (f > 0.01 && f < 1 && s > 2) text.append(el('span', null, fmtDur(s * (1 - f) / f) + ' left'));
+  }
+};
 // a picked .zip's files as picked files ({file, path}), and the reasons some couldn't be read
-async function zipEntries(e) {
+async function zipEntries(e, ctl) {
   var zip = e.file, out = [], problems = [], skipped = [], list, total = 0, before = 0;
   await Store.ready;
   try { list = await zipDirectory(zip); }
   catch (err) { return { entries: [], problems: ['This zip can\u2019t be read: ' + err.message + '.'], skipped: [] }; }
   var ignored = archiveFilter(list.map(function (z) { return z.name; }));
   list.forEach(function (z) { if (UNPACK_FIRST.test(ext(z.name)) && !ignored(z.name)) total += z.usize; });
-  for (var i = 0; i < list.length; i++) {
+  for (var i = 0; i < list.length && !Opening.stopped(ctl); i++) {
     var z = list[i], nm = z.name.replace(/^.*\//, ''), first = UNPACK_FIRST.test(ext(nm)), file;
     if (ignored(z.name)) { skipped.push(nm); continue; }
     if (z.encrypted) { problems.push(nm + ' is encrypted.'); continue; }
@@ -10175,11 +10265,12 @@ async function zipEntries(e) {
     try { head = await zipBytes(zip, z.local, 30); } catch (err) { problems.push(nm + ' can\u2019t be read.'); continue; }
     if (le32(head, 0) !== 0x04034b50) { problems.push(nm + ' is damaged in the zip.'); continue; }
     var ent = { at: z.local + 30 + le16(head, 26) + le16(head, 28), csize: z.csize, size: z.usize, crc: crcHex(z.crc), time: z.time };
-    var progress = function (f) { if (first) unpackChip(z.method ? 'Unpacking' : 'Checking', e, total ? (before + f * z.usize) / total : 1); };
+    var progress = function (f) { if (first && total) Opening.progress('Unpacking', (before + f * z.usize) / total, total); };
     if (ent.at + z.csize > zip.size) { problems.push(nm + ' is cut short in the zip.'); continue; }
     if (z.method === 0) {
       file = new File([zip.slice(ent.at, ent.at + z.usize)], nm, { lastModified: z.time });
       if (first) {
+        ctl.file = file;
         try {
           if (await crcCached(file, 0, file.size, progress) !== ent.crc) { problems.push(nm + ' is damaged in the zip: its checksum doesn\u2019t match.'); continue; }
         } catch (err) { problems.push(nm + ' can\u2019t be read.'); continue; }
@@ -10190,24 +10281,24 @@ async function zipEntries(e) {
       }
     } else if (typeof DecompressionStream !== 'function') { problems.push(nm + ' is compressed, and this browser can\u2019t unpack it. Unzip it first.'); continue; }
     else if (first) {
-      try { file = await Unzip.unpack(zip, nm, ent, function (n) { progress(z.usize ? n / z.usize : 1); }); }
+      try { file = await Unzip.unpack(zip, nm, ent, function (n) { progress(z.usize ? n / z.usize : 1); }, ctl); }
       catch (err) { problems.push(err.message); continue; }
       finally { before += z.usize; }
     } else if (!Store.available && z.usize > UNZIP_MEM_MAX) { problems.push(nm + ' is too large (' + fmtBytes(z.usize) + ') to unpack in this browser. Unzip it first, or use a browser with private storage (Discpress online).'); continue; }
     else file = new PackedFile(zip, nm, ent);
     out.push({ file: file, path: e.path + '/' + z.name });
   }
-  unpackChipOff();
   return { entries: out, problems: problems, skipped: skipped };
 }
 
 // the same for a .7z
 var KEEP_FROM = 32 << 20; // bytes of images on the way
-async function un7zEntries(e) {
+async function un7zEntries(e, ctl) {
   var archive = e.file, out = [], skipped = [], keep = null;
   await Store.ready;
   try {
-    var list = (await Engine.unpack('un7z', Object.assign({ op: 'list' }, about7z(archive)))).entries;
+    var list = (await Engine.unpack('un7z', Object.assign({ op: 'list' }, about7z(archive)), null, ctl)).entries;
+    if (Opening.stopped(ctl)) throw new Error('stopped');
     var ignored = archiveFilter(list.map(function (z) { return z.name; })), first = [], packed = [], upTo = new Map(), passed = 0;
     if (!Store.available && list.reduce(function (n, z) { return n + z.size; }, 0) > UNZIP_MEM_MAX) throw new Error(base(e.path) + ' is too large to unpack without private storage. Extract it externally first, or use Discpress online.');
     list.forEach(function (z) {
@@ -10229,7 +10320,7 @@ async function un7zEntries(e) {
     if (first.length) {
       var kept = keep ? Array.from(keep.want) : [];
       var got = await from7z(archive, first.concat(kept.map(function (f) { return f.ent.z7; })), rest.map(function (f) { return { idx: f.ent.z7.idx, at: 0, len: headLen }; }),
-        function (done, of) { unpackChip('Unpacking', e, of ? done / of : 1); });
+        function (done, of) { if (of) Opening.progress('Unpacking', done / of, of); }, ctl);
       kept.forEach(function (f, i) {
         var file = got.files[first.length + i];
         keep.files.set(f, file);
@@ -10245,7 +10336,7 @@ async function un7zEntries(e) {
   } catch (err) {
     if (keep) Unpacked.remove(keep);
     return { entries: [], problems: [err && err.message || 'This 7z archive can\u2019t be unpacked.'], skipped: skipped };
-  } finally { unpackChipOff(); }
+  }
   return { entries: out, problems: [], skipped: skipped };
 }
 
@@ -10927,13 +11018,17 @@ async function parseCdi(file) {
 }
 
 function addEntries(entries) {
-  var p = addChain.then(function () { return addEntriesNow(entries); }).catch(function (e) {
+  var opening = Opening.expect(entries);
+  var p = addChain.then(function () { return addEntriesNow(entries, opening); }).catch(function (e) {
     toast('Could not add files: ' + (e && e.message || e), 'err');
-  }).then(function () { Unpacked.added(); });
+  }).then(function () {
+    Opening.over(opening);
+    Unpacked.added();
+  });
   addChain = p;
   return p;
 }
-async function addEntriesNow(entries) {
+async function addEntriesNow(entries, opening) {
   // zips & 7z archives: their files join the list, unpacked if they need it (once per archive)
   var zipCards = [], zipSkipped = [], zipSeen = 0, zipSeen7z = 0, addedZips = [];
   if (entries.some(function (e) { return /^(zip|7z)$/.test(ext(e.path)); })) {
@@ -10941,12 +11036,19 @@ async function addEntriesNow(entries) {
     for (var zi = 0; zi < entries.length; zi++) {
       var ze = entries[zi], zext = ext(ze.path);
       if (zext !== 'zip' && zext !== '7z') { flat.push(ze); continue; }
-      var zkey = fileKey(ze.file, ze.path);
+      var zkey = fileKey(ze.file, ze.path), ctl = Opening.next(opening, ze);
+      if (!ctl) continue;
       if (seen.has(zkey)) { zipSeen++; if (zext === '7z') zipSeen7z++; continue; }
       seen.add(zkey);
       seenKeys.set(ze.file, zkey);
       addedZips.push(ze.file);
-      var zr = zext === '7z' ? await un7zEntries(ze) : await zipEntries(ze);
+      var zr = zext === '7z' ? await un7zEntries(ze, ctl) : await zipEntries(ze, ctl);
+      if (Opening.stopped(ctl)) {
+        opening.missed.push(base(ze.path));
+        forgetFile(ze.file);
+        Unpacked.erase(ctl.written);
+        continue;
+      }
       zr.entries.forEach(function (x) { x.file.fromZip = ze.file; });
       flat = flat.concat(zr.entries);
       zipSkipped = zipSkipped.concat(zr.skipped);
@@ -10959,6 +11061,7 @@ async function addEntriesNow(entries) {
     entries = flat;
     if (!entries.length && !zipCards.length) {
       addedZips.forEach(forgetFile);
+      if (opening.stopped) return;
       var seenWord = zipSeen7z ? (zipSeen > 1 ? 'archives' : 'archive') : (zipSeen > 1 ? 'zips' : 'zip');
       if (zipSeen && !zipSkipped.length) toast((zipSeen > 1 ? 'Those ' : 'That ') + seenWord + (zipSeen > 1 ? ' are' : ' is') + ' already in the list.');
       else toast('Nothing to convert in ' + plural(zipSkipped.length, 'file') + ' of the ' + (zipSeen7z ? 'archive' : 'zip') + '.', 'err');
@@ -12749,17 +12852,17 @@ function updateTabCount() {
   if (!c) return;
   c.textContent = jobs.length;
   c.hidden = !jobs.length;
-  var d = $('#drop');
+  var d = $('#drop'), some = jobs.length > 0 || !!Opening.el;
   if (d) {
-    d.classList.toggle('compact', jobs.length > 0);
-    $('#tab-convert').classList.toggle('has-jobs', jobs.length > 0);
+    d.classList.toggle('compact', some);
+    $('#tab-convert').classList.toggle('has-jobs', some);
     // touch screens have nothing to drop from
     var touch = window.matchMedia && matchMedia('(hover: none) and (pointer: coarse)').matches;
-    d.querySelector('h2').textContent = jobs.length ? 'Add more games' : touch ? 'Choose your games' : 'Drop your games here';
-    $('#addFiles').classList.toggle('primary', !jobs.length);
-    $('#addFiles').lastChild.textContent = jobs.length ? 'Add files' : 'Choose files';
-    $('#addFolder').setAttribute('aria-label', jobs.length ? 'Add folder' : 'Choose folder');
-    $('#addFolder').querySelector('span').textContent = jobs.length ? 'Add folder' : 'Choose folder';
+    d.querySelector('h2').textContent = some ? 'Add more games' : touch ? 'Choose your games' : 'Drop your games here';
+    $('#addFiles').classList.toggle('primary', !some);
+    $('#addFiles').lastChild.textContent = some ? 'Add files' : 'Choose files';
+    $('#addFolder').setAttribute('aria-label', some ? 'Add folder' : 'Choose folder');
+    $('#addFolder').querySelector('span').textContent = some ? 'Add folder' : 'Choose folder';
   }
 }
 
@@ -14210,23 +14313,26 @@ function redumpMatch(job, files) {
   if (f) job.redump = { match: false, entry: e, track: whole ? '' : trackOf(f.name), otherSize: f.size !== e.size };
 }
 
+// what the screen stays on for: a conversion, a command, or archives being opened
+function busy() { return !!(current || cli.run || Opening.el); }
 async function acquireWake() {
   if (!settings.wake || !('wakeLock' in navigator) || wakeLock || wakeAsking) return;
   wakeAsking = true;
   try {
     var lock = await navigator.wakeLock.request('screen');
-    // the jobs ended while the browser was asking: no lock to keep
-    if (!current && !cli.run) { lock.release().catch(function () {}); return; }
+    // the work ended while the browser was asking: no lock to keep
+    if (!busy()) { lock.release().catch(function () {}); return; }
     wakeLock = lock;
     lock.addEventListener('release', function () { if (wakeLock === lock) wakeLock = null; });
   } catch (e) { wakeLock = null; }
   finally { wakeAsking = false; }
 }
 function releaseWake() {
+  if (settings.wake && busy()) return;
   if (wakeLock) { try { wakeLock.release(); } catch (e) { /* ignore */ } wakeLock = null; }
 }
 document.addEventListener('visibilitychange', function () {
-  if (document.visibilityState === 'visible' && (current || cli.run)) acquireWake();
+  if (document.visibilityState === 'visible' && busy()) acquireWake();
 });
 // Settings: "Notify me when all jobs are done" (asks the browser's permission when turned on). Android's
 // Chrome only shows notifications through a service worker: the online version's, when it has one
@@ -15073,7 +15179,7 @@ async function cliRun() {
     if (cliTuneOver) cliTuneOver();
     cli.run = null;
     cli.abortResolve = null;
-    if (!current) releaseWake();
+    releaseWake();
     syncUnloadGuard();
     $('#cliRun').disabled = false;
     $('#cliCancel').hidden = true;

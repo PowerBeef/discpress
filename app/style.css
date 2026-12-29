@@ -359,6 +359,7 @@ details.opts[open] > .fields { margin-top: 10px; }
    property the browser works out the page again sixty times a second, which with hundreds of cards in the list took
    half the time of a queue of small games. So the bar fills in steps, a few each second */
 .prog { display: grid; gap: 8px; }
+.opening-hint { margin: 0; font-size: .875rem; color: var(--muted); }
 .bar { height: 16px; border-radius: 6px; background: var(--surface-2); border: 2px solid var(--edge); overflow: hidden; position: relative; }
 .bar i {
   position: absolute; left: 2px; top: 2px; bottom: 2px; width: 0; max-width: calc(100% - 4px); border-radius: 2px;

@@ -24,7 +24,7 @@ test('a zipped cue sheet and its tracks (deflated) convert to the CHD of the fil
   const card = app.job('mgs disc1');
   await app.settled(card);
   await expect(card.locator('.sub')).toContainText('CUE + 2 track files');
-  await expect(page.locator('#chipUnzip')).toHaveCount(0); // the unpacking progress is gone
+  await expect(page.locator('#opening')).toHaveCount(0); // the unpacking progress is gone
   await app.run(card);
   const [out] = await app.downloads(card);
   if (nativeChdman() && sameVersion()) expect(sha1File(out.path)).toBe(sha1File(reference('createcd', 'mgs disc1.cue')));

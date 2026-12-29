@@ -117,7 +117,7 @@ for (const kind of ['zip', '7z']) {
         await app.add(!packed ? some.flatMap(f => f.add) : some.map((f, i) => write(`${i}.${kind}`,
           kind === '7z' ? make7z([files([...f.add].reverse())]) : makeZip(files(f.add), { level: 1 }))));
         await expect.poll(async () => (await app.jobs().count()) >= some.length).toBe(true);
-        await expect(page.locator('#chipUnzip')).toHaveCount(0);
+        await expect(page.locator('#opening')).toHaveCount(0);
         for (const c of await app.jobs().all()) if (/ready|blocked/.test(await c.getAttribute('data-state'))) await app.settled(c);
         got.push(await cards());
       }
@@ -220,6 +220,74 @@ test('a disc unpacked ahead gives up its space to the one that is started', asyn
   await expect.poll(async () => (await seen.get()).now).toBe(1); // the first card's
   await app.run(app.job('frwl'));
   await same(app, app.job('frwl'), 'createdvd', 'frwl.iso');
+  await app.run(app.job('agent'));
+  await same(app, app.job('agent'), 'createdvd', 'agent.iso');
+  await expect.poll(async () => (await seen.get()).now).toBe(0);
+});
+
+// A .7z with a cue sheet can take minutes on a phone. Its progress was one small line above the start screen, which
+// stayed as it was, as if nothing had been added
+test('an archive that is being opened has a card, in place of the start screen, and can be canceled', async ({ app, page }) => {
+  // the worker that unpacks waits, and says how far it is
+  await page.addInitScript(() => {
+    window.__say = null;
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m && m.type === 'un7z' && m.op === 'unpack' && window.__wait !== false) {
+        window.__say = (done, total) => this.dispatchEvent(new MessageEvent('message', { data: { type: 'un7z-progress', reqId: m.reqId, done, total } }));
+        const send = () => window.__wait === false ? post.call(this, m, ...rest) : setTimeout(send, 20);
+        return send();
+      }
+      return post.call(this, m, ...rest);
+    };
+  });
+  await app.open({ settings: { target: 'universal' } });
+  const start = page.locator('#drop .lead'), card = page.locator('#opening'), bar = card.getByRole('progressbar');
+  await expect(start).toBeVisible();
+  const pack = n => write(`${n}.7z`, make7z([[{ name: `${n}.bin`, data: read('twine.bin') }, { name: `${n}.cue`, data: Buffer.from(read('twine.cue').toString().replace(/twine\.bin/g, `${n}.bin`)) }]]));
+  const [one, two, three] = ['one', 'two', 'three'].map(pack);
+  await app.add([one]);
+  await expect(card).toBeVisible();
+  await expect(start).toBeHidden();
+  await expect(card.locator('h3')).toHaveText('one.7z');
+  await expect(card.locator('.sub')).toContainText('7z archive · 1.41 MB');
+  await expect(card).toContainText('Opening…');
+  await page.evaluate(() => window.__say(300 * 1048576, 400 * 1048576));
+  await expect(card).toContainText('Unpacking 75%');
+  await expect(card).toContainText('300 MB of 400 MB');
+  await expect(bar).toHaveAttribute('aria-valuenow', '75');
+  await expect(card).toContainText('The game appears here once this is done.');
+  // more can be added meanwhile
+  await app.add([two, three]);
+  await expect(card.locator('.sub')).toContainText('Archive 1 of 3');
+  await expect(card).toContainText('The games appear here once every archive is open.');
+  await card.getByRole('button', { name: 'Cancel' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.locator('#toasts')).toContainText('Stopped. “one.7z” wasn’t added.');
+  await expect(page.locator('#toasts')).toContainText('Stopped. “two.7z” and 1 more archive weren’t added.');
+  await expect(start).toBeVisible();
+  await expect(app.jobs()).toHaveCount(0);
+  // and added again
+  await page.evaluate(() => { window.__wait = false; });
+  await app.add([one, two]);
+  await expect(app.jobs()).toHaveCount(2);
+  await expect(card).toHaveCount(0);
+  await app.run(app.job('one'));
+});
+
+test('of several archives, those opened before Cancel are added', async ({ app, page }, testInfo) => {
+  test.skip(testInfo.project.name === 'file-url' || await noOpfs(page), 'no private storage');
+  const seen = await watch(page);
+  await app.open({ settings: { target: 'universal' }, debug: { keepFrom: 1 << 20 } });
+  await seen.hold(true);
+  const add = [zip('agent.zip', ['agent.iso']), write('twine.7z', make7z([files(['twine.bin', 'twine.cue'])])), zip('homebrew.zip', ['homebrew.iso'])];
+  await app.add(add);
+  const card = page.locator('#opening');
+  await expect(card.locator('.sub')).toContainText('Archive 2 of 3');
+  await card.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('#toasts')).toContainText('Stopped. “twine.7z” and 1 more archive weren’t added.');
+  await expect(app.jobs()).toHaveCount(1);
+  await seen.hold(false);
   await app.run(app.job('agent'));
   await same(app, app.job('agent'), 'createdvd', 'agent.iso');
   await expect.poll(async () => (await seen.get()).now).toBe(0);

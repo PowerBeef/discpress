@@ -2617,13 +2617,17 @@ async function parseCdi(file) {
 }
 
 function addEntries(entries) {
-  var p = addChain.then(function () { return addEntriesNow(entries); }).catch(function (e) {
+  var opening = Opening.expect(entries);
+  var p = addChain.then(function () { return addEntriesNow(entries, opening); }).catch(function (e) {
     toast('Could not add files: ' + (e && e.message || e), 'err');
-  }).then(function () { Unpacked.added(); });
+  }).then(function () {
+    Opening.over(opening);
+    Unpacked.added();
+  });
   addChain = p;
   return p;
 }
-async function addEntriesNow(entries) {
+async function addEntriesNow(entries, opening) {
   // zips & 7z archives: their files join the list, unpacked if they need it (once per archive)
   var zipCards = [], zipSkipped = [], zipSeen = 0, zipSeen7z = 0, addedZips = [];
   if (entries.some(function (e) { return /^(zip|7z)$/.test(ext(e.path)); })) {
@@ -2631,12 +2635,19 @@ async function addEntriesNow(entries) {
     for (var zi = 0; zi < entries.length; zi++) {
       var ze = entries[zi], zext = ext(ze.path);
       if (zext !== 'zip' && zext !== '7z') { flat.push(ze); continue; }
-      var zkey = fileKey(ze.file, ze.path);
+      var zkey = fileKey(ze.file, ze.path), ctl = Opening.next(opening, ze);
+      if (!ctl) continue;
       if (seen.has(zkey)) { zipSeen++; if (zext === '7z') zipSeen7z++; continue; }
       seen.add(zkey);
       seenKeys.set(ze.file, zkey);
       addedZips.push(ze.file);
-      var zr = zext === '7z' ? await un7zEntries(ze) : await zipEntries(ze);
+      var zr = zext === '7z' ? await un7zEntries(ze, ctl) : await zipEntries(ze, ctl);
+      if (Opening.stopped(ctl)) {
+        opening.missed.push(base(ze.path));
+        forgetFile(ze.file);
+        Unpacked.erase(ctl.written);
+        continue;
+      }
       zr.entries.forEach(function (x) { x.file.fromZip = ze.file; });
       flat = flat.concat(zr.entries);
       zipSkipped = zipSkipped.concat(zr.skipped);
@@ -2649,6 +2660,7 @@ async function addEntriesNow(entries) {
     entries = flat;
     if (!entries.length && !zipCards.length) {
       addedZips.forEach(forgetFile);
+      if (opening.stopped) return;
       var seenWord = zipSeen7z ? (zipSeen > 1 ? 'archives' : 'archive') : (zipSeen > 1 ? 'zips' : 'zip');
       if (zipSeen && !zipSkipped.length) toast((zipSeen > 1 ? 'Those ' : 'That ') + seenWord + (zipSeen > 1 ? ' are' : ' is') + ' already in the list.');
       else toast('Nothing to convert in ' + plural(zipSkipped.length, 'file') + ' of the ' + (zipSeen7z ? 'archive' : 'zip') + '.', 'err');
@@ -4439,17 +4451,17 @@ function updateTabCount() {
   if (!c) return;
   c.textContent = jobs.length;
   c.hidden = !jobs.length;
-  var d = $('#drop');
+  var d = $('#drop'), some = jobs.length > 0 || !!Opening.el;
   if (d) {
-    d.classList.toggle('compact', jobs.length > 0);
-    $('#tab-convert').classList.toggle('has-jobs', jobs.length > 0);
+    d.classList.toggle('compact', some);
+    $('#tab-convert').classList.toggle('has-jobs', some);
     // touch screens have nothing to drop from
     var touch = window.matchMedia && matchMedia('(hover: none) and (pointer: coarse)').matches;
-    d.querySelector('h2').textContent = jobs.length ? 'Add more games' : touch ? 'Choose your games' : 'Drop your games here';
-    $('#addFiles').classList.toggle('primary', !jobs.length);
-    $('#addFiles').lastChild.textContent = jobs.length ? 'Add files' : 'Choose files';
-    $('#addFolder').setAttribute('aria-label', jobs.length ? 'Add folder' : 'Choose folder');
-    $('#addFolder').querySelector('span').textContent = jobs.length ? 'Add folder' : 'Choose folder';
+    d.querySelector('h2').textContent = some ? 'Add more games' : touch ? 'Choose your games' : 'Drop your games here';
+    $('#addFiles').classList.toggle('primary', !some);
+    $('#addFiles').lastChild.textContent = some ? 'Add files' : 'Choose files';
+    $('#addFolder').setAttribute('aria-label', some ? 'Add folder' : 'Choose folder');
+    $('#addFolder').querySelector('span').textContent = some ? 'Add folder' : 'Choose folder';
   }
 }
 
@@ -5900,23 +5912,26 @@ function redumpMatch(job, files) {
   if (f) job.redump = { match: false, entry: e, track: whole ? '' : trackOf(f.name), otherSize: f.size !== e.size };
 }
 
+// what the screen stays on for: a conversion, a command, or archives being opened
+function busy() { return !!(current || cli.run || Opening.el); }
 async function acquireWake() {
   if (!settings.wake || !('wakeLock' in navigator) || wakeLock || wakeAsking) return;
   wakeAsking = true;
   try {
     var lock = await navigator.wakeLock.request('screen');
-    // the jobs ended while the browser was asking: no lock to keep
-    if (!current && !cli.run) { lock.release().catch(function () {}); return; }
+    // the work ended while the browser was asking: no lock to keep
+    if (!busy()) { lock.release().catch(function () {}); return; }
     wakeLock = lock;
     lock.addEventListener('release', function () { if (wakeLock === lock) wakeLock = null; });
   } catch (e) { wakeLock = null; }
   finally { wakeAsking = false; }
 }
 function releaseWake() {
+  if (settings.wake && busy()) return;
   if (wakeLock) { try { wakeLock.release(); } catch (e) { /* ignore */ } wakeLock = null; }
 }
 document.addEventListener('visibilitychange', function () {
-  if (document.visibilityState === 'visible' && (current || cli.run)) acquireWake();
+  if (document.visibilityState === 'visible' && busy()) acquireWake();
 });
 // Settings: "Notify me when all jobs are done" (asks the browser's permission when turned on). Android's
 // Chrome only shows notifications through a service worker: the online version's, when it has one
@@ -6763,7 +6778,7 @@ async function cliRun() {
     if (cliTuneOver) cliTuneOver();
     cli.run = null;
     cli.abortResolve = null;
-    if (!current) releaseWake();
+    releaseWake();
     syncUnloadGuard();
     $('#cliRun').disabled = false;
     $('#cliCancel').hidden = true;
