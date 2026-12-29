@@ -10,7 +10,7 @@
 #   scripts/fuzz.sh repro <name> <file>       one input, with the engine's output
 #   scripts/fuzz.sh prune <name|all>          the corpus without the inputs that add no coverage
 #
-# The fuzzers are chd, desc, codec, ecm, deflate and inflate. The engine is built with __EMSCRIPTEN__ defined, so that its
+# The fuzzers are chd, desc, codec, ecm, deflate, inflate and ciso. The engine is built with __EMSCRIPTEN__ defined, so that its
 # browser-only code is in, with tests/fuzz/host.cpp doing what the page's JavaScript does for it.
 # Needs clang with its libFuzzer runtime (Debian and Ubuntu: clang and libclang-rt-<version>-dev) and make.
 set -euo pipefail
@@ -19,7 +19,7 @@ JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
 CC="${CC:-clang}"
 CXX="${CXX:-clang++}"
 OUT="${FUZZ_OUT:-$ROOT/build/fuzz}"
-FUZZERS=(chd desc codec ecm deflate inflate)
+FUZZERS=(chd desc codec ecm deflate inflate ciso)
 
 # (without clang's check of calls through a pointer to another function type, which gcc's UBSan, as in
 # scripts/build-sanitized.sh, doesn't have: the LZMA SDK calls its match finder's functions through
@@ -27,8 +27,8 @@ FUZZERS=(chd desc codec ecm deflate inflate)
 SAN="-fsanitize=address,undefined -fno-sanitize=function -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 # -Dmain=...: chdman's main gives way to libFuzzer's (host.cpp runs commands with chdman_begin)
 OPT="-O1 -g $SAN -fsanitize=fuzzer-no-link -D__EMSCRIPTEN__ -Dmain=chdman_native_main -I$ROOT/tests/fuzz/shim"
-# the native build of every engine source, wasm_helper.cpp and ecm.cpp too (not the audio decoders)
-MAKEVARS=(T=native "OPT=$OPT" "CC=$CC" "CXX=$CXX" "O=$OUT/obj" 'CPP_SRC=$(UTIL_SRC) $(OSD_SRC) $(filter-out audio.cpp,$(TOOL_SRC))')
+# the native build of every engine source, the browser-only ones too (not the audio decoders)
+MAKEVARS=(T=native "OPT=$OPT" "CC=$CC" "CXX=$CXX" "O=$OUT/obj" 'CPP_SRC=$(UTIL_SRC) $(OSD_SRC) $(filter-out audio.cpp,$(TOOL_SRC))' 'EXTRA_C=$(LZ4_SRC)')
 
 # failing to allocate more than 1 GB at once (as a phone's browser does) must be an error, not a crash;
 # leaks that unmodified chdman 0.289 has too are suppressed, as for the sanitized build

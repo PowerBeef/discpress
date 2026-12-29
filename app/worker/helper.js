@@ -40,11 +40,11 @@ function hashAdd(M, m) {
   return { state: state, tracks: tracks };
 }
 
-// Decompresses a batch of a CHD's hunks and checks their CRCs. Without data, this helper reads the stored
-// hunks from the file: they mostly lie one after the other, apart from repeats of earlier ones.
-function decompressBatch(hs, m, workAt) {
-  var M = hs.M, n = m.n, hb = hs.dhb, meta = m.meta, at = m.at, ok = new Uint8Array(n), i;
-  var out = m.spare && m.spare.byteLength >= n * hb ? m.spare : new ArrayBuffer(n * hb), entries = 0, used = 0;
+// Decompresses a batch of a CHD's hunks (m: n, meta, at, data) and checks their CRCs: ok[k] is 2 for a good one.
+// Without data, this helper reads the stored hunks from the file: they mostly lie one after the other, apart from
+// repeats of earlier ones. Returns where they are in the engine's memory, or 0.
+function decompressHunks(hs, m, ok) {
+  var M = hs.M, n = m.n, meta = m.meta, at = m.at, entries = 0, used = 0, out = 0, i;
   try {
     if (hs.unread) throw new Error('a test: DEBUG.failHelpers');
     var spans = [], place = new Array(n);
@@ -73,17 +73,67 @@ function decompressBatch(hs, m, workAt) {
       table[i * 4 + 3] = meta[i * 4 + 3];
     }
     M.HEAPU32.set(table, entries >>> 2);
-    var from8 = M._wasm_helper_decompress_batch(n, entries, buf, used, entries + n * 16);
-    if (from8) {
-      new Uint8Array(out).set(M.HEAPU8.subarray(from8, from8 + n * hb));
-      ok.set(M.HEAPU8.subarray(entries + n * 16, entries + n * 17));
-    }
+    out = M._wasm_helper_decompress_batch(n, entries, buf, used, entries + n * 16);
+    if (out) ok.set(M.HEAPU8.subarray(entries + n * 16, entries + n * 17));
   } catch (e) {
     // the job worker reads these hunks itself, and says what is wrong. A trap is this helper's end
     if (e instanceof WebAssembly.RuntimeError) throw e;
     ok.fill(0);
+    out = 0;
   } finally { if (entries) M._free(entries); }
-  return [{ type: 'dresult', id: m.id, gen: m.gen, ms: performance.now() - workAt, meta: meta, ok: ok, out: out }, [meta.buffer, ok.buffer, out]];
+  return out;
+}
+function decompressBatch(hs, m, workAt) {
+  var size = m.n * hs.dhb, ok = new Uint8Array(m.n), from = decompressHunks(hs, m, ok);
+  var out = m.spare && m.spare.byteLength >= size ? m.spare : new ArrayBuffer(size);
+  if (from) new Uint8Array(out).set(hs.M.HEAPU8.subarray(from, from + size));
+  return [{ type: 'dresult', id: m.id, gen: m.gen, ms: performance.now() - workAt, meta: m.meta, ok: ok, out: out }, [m.meta.buffer, ok.buffer, out]];
+}
+
+// a CSO or ZSO as its ISO, without BlobStore's cache: a helper reads a piece here and there, once each
+function openIso(hs, index, blob) {
+  if (hs.isos[index]) return hs.isos[index];
+  var iso = hs.isos[index] = new CisoStore({ sizeV: blob.size, read: function (dst, pos, n) { dst.set(readNow(blob, pos, pos + n)); return n; } });
+  iso.setModule(hs.M);
+  iso.reported = true; // the job worker reads what this helper can't, and says what is wrong
+  return iso;
+}
+
+// Packs count blocks of 2,048 bytes at `from` in the engine's memory for a CSO or ZSO, and checks each.
+// how: fmt ('zso', 'cso1' or 'cso2'), level, align (runCisoWrite). Also the job worker's, without helpers
+function packBlocks(M, how, from, count, spoil) {
+  var out = wasmAlloc(M, count * 2051), lens = out + count * 2048, flags = lens + count * 2;
+  try {
+    var size = M._wasm_ciso_pack(['zso', 'cso1', 'cso2'].indexOf(how.fmt), from, count, how.level, how.align, out, lens, flags, spoil ? 1 : 0);
+    if (size < 0) throw new Error('what it compressed doesn\u2019t decompress to the same');
+    return { lens: new Uint16Array(M.HEAPU8.slice(lens, flags).buffer), flags: M.HEAPU8.slice(flags, flags + count), out: M.HEAPU8.slice(out, out + size) };
+  } finally { M._free(out); }
+}
+// A batch of blocks for a CSO or ZSO. They come along (m.blocks), or this helper reads them from an ISO, a CSO or ZSO,
+// or a CHD (m.meta and m.at: its hunks, as for decompressHunks). Returns the answer and what to transfer
+function cisoBatch(hs, m, workAt) {
+  var M = hs.M, how = hs.pack, size = m.count * 2048, at = 0, mine = 0, packed;
+  try {
+    try {
+      if (m.meta) {
+        var ok = new Uint8Array(m.n);
+        at = decompressHunks(hs, m, ok);
+        if (!at || ok.some(function (v) { return v !== 2; })) throw new Error('unreadable hunks');
+      } else {
+        var from = m.first * 2048, len = Math.min(size, how.size - from), blocks;
+        if (hs.unread && !m.blocks) throw new Error('a test: DEBUG.failHelpers');
+        blocks = m.blocks ? new Uint8Array(m.blocks) : how.packed ? openIso(hs, 0, how.blob).unpack(from, len) : readNow(how.blob, from, from + len);
+        at = mine = wasmAlloc(M, size);
+        M.HEAPU8.set(blocks, at);
+        M.HEAPU8.fill(0, at + blocks.length, at + size);
+      }
+    } catch (e) {
+      if (m.blocks || e instanceof WebAssembly.RuntimeError) throw e;
+      return [{ type: 'unread', id: m.id, message: errText(e) }, []];
+    }
+    packed = packBlocks(M, how, at, m.count, hs.spoil);
+  } finally { if (mine) M._free(mine); }
+  return [{ type: 'ciso-result', id: m.id, ms: performance.now() - workAt, lens: packed.lens, flags: packed.flags, out: packed.out }, [packed.lens.buffer, packed.flags.buffer, packed.out.buffer]];
 }
 
 // A fixed piece of work for the tuner (makeTuner): how many bytes per ms this helper compresses while the
@@ -129,14 +179,7 @@ function attachHelper(msg) {
   function readBlob(index, at, len) {
     var blob = hs.plan.blobs[index];
     if (!hs.plan.packed[index]) return readNow(blob, at, at + len);
-    var iso = hs.isos[index];
-    if (!iso) {
-      // (without BlobStore's cache: this helper reads a piece here and there, once each)
-      iso = hs.isos[index] = new CisoStore({ sizeV: blob.size, read: function (dst, pos, n) { dst.set(readNow(blob, pos, pos + n)); return n; } });
-      iso.setModule(M);
-      iso.reported = true; // the job worker reads what this helper can't, and says what is wrong
-    }
-    return iso.unpack(at, len);
+    return openIso(hs, index, blob).unpack(at, len);
   }
   // the source's hunks from m.first on, in m.data (which comes with the message when there is one to use again)
   function readHunks(m, n) {
@@ -164,7 +207,7 @@ function attachHelper(msg) {
         return;
       }
       var workAt = performance.now();
-      if ((m.type === 'dbatch' || m.type === 'batch' || m.type === 'hash') && hs.fail) throw new Error('Out of bounds memory access (a test: DEBUG.failHelpers)');
+      if ((m.type === 'dbatch' || m.type === 'batch' || m.type === 'hash' || m.type === 'ciso-batch') && hs.fail) throw new Error('Out of bounds memory access (a test: DEBUG.failHelpers)');
       if (m.type === 'dsource') { hs.chd = m.blob; return; }
       if (m.type === 'dbatch') {
         port.postMessage.apply(port, decompressBatch(hs, m, workAt));
@@ -231,42 +274,9 @@ function attachHelper(msg) {
         port.postMessage({ type: 'result', id: m.id, ms: hs.freeAt - workAt, idle: idle, speed: speed, heap: M.HEAPU8.byteLength, items: m.items, meta: meta, out: out, recyc: m.data }, xfer);
         return;
       }
-      if (m.type === 'ciso-batch') {
-        var ccount = m.count | 0, cfmt = m.fmt, cshift = m.shift || 1, clevel = m.level || 6;
-        var cmax = 2048 - cshift;
-        if (!hs.cisoIn) {
-          hs.cisoIn = wasmAlloc(M, 2048);
-          hs.cisoOutA = wasmAlloc(M, 2048);
-          hs.cisoOutB = wasmAlloc(M, 2048);
-        }
-        var csrc = new Uint8Array(m.blocks, 0, ccount * 2048);
-        var clens = new Uint16Array(ccount), cflags = new Uint8Array(ccount);
-        var cout = new Uint8Array(ccount * 2048), cpos = 0;
-        for (var bi = 0; bi < ccount; bi++) {
-          var boff = bi * 2048;
-          M.HEAPU8.set(csrc.subarray(boff, boff + 2048), hs.cisoIn);
-          var bestLen = 2048, bestFlag = (cfmt === 'cso2') ? 0 : 1, bestPtr = 0;
-          if (cfmt === 'zso') {
-            var zl = M._wasm_lz4_compress_block(hs.cisoIn, 2048, hs.cisoOutA, cmax);
-            if (zl > 0 && zl <= cmax) { bestLen = zl; bestFlag = 0; bestPtr = hs.cisoOutA; }
-          } else if (cfmt === 'cso1') {
-            var dl = M._wasm_deflate_raw(hs.cisoIn, 2048, hs.cisoOutA, cmax, clevel);
-            if (dl > 0 && dl <= cmax) { bestLen = dl; bestFlag = 0; bestPtr = hs.cisoOutA; }
-          } else {
-            var l2 = M._wasm_lz4_compress_block(hs.cisoIn, 2048, hs.cisoOutA, cmax);
-            var d2 = M._wasm_deflate_raw(hs.cisoIn, 2048, hs.cisoOutB, cmax, clevel);
-            if (d2 > 0 && d2 <= cmax && (l2 <= 0 || d2 <= l2)) { bestLen = d2; bestFlag = 0; bestPtr = hs.cisoOutB; }
-            else if (l2 > 0 && l2 <= cmax) { bestLen = l2; bestFlag = 1; bestPtr = hs.cisoOutA; }
-          }
-          clens[bi] = bestLen;
-          cflags[bi] = bestFlag;
-          if (bestPtr) cout.set(M.HEAPU8.subarray(bestPtr, bestPtr + bestLen), cpos);
-          else cout.set(csrc.subarray(boff, boff + 2048), cpos);
-          cpos += bestLen;
-        }
-        var ctrim = cout.slice(0, cpos);
-        port.postMessage({ type: 'ciso-result', id: m.id, seq: m.seq, lens: clens, flags: cflags, out: ctrim }, [clens.buffer, cflags.buffer, ctrim.buffer]);
-      }
+      // CSO and ZSO files (runCisoWrite)
+      if (m.type === 'ciso-init') { hs.pack = m; hs.isos = []; return; }
+      if (m.type === 'ciso-batch') port.postMessage.apply(port, cisoBatch(hs, m, workAt));
     } catch (err) {
       port.onmessage = null;
       port.postMessage({ type: 'error', id: m && m.id, message: errText(err) });

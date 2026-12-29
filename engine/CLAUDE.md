@@ -1,17 +1,17 @@
 # Engine & WebAssembly Rules (`engine/CLAUDE.md`)
 
-Applies to `engine/` (`mame/`, `libdeflate/`, `libm/`, `FILES`, `mame-0.289.diff`), `wasm/` (`Makefile`, `sources.mk`, `link.sh`, `par_lib.js`, `wasm_helper.cpp`, `ecm.cpp`, `audio.cpp`, `7z_stream.c`, `lz4_block.c`, `stb_vorbis.c`, `minimp3.h`, `minimp3_ex.h`, `version.cpp`, `shim/`), and `build.sh`.
+Applies to `engine/` (`mame/`, `libdeflate/`, `libm/`, `lz4/`, `FILES`, `mame-0.289.diff`), `wasm/` (`Makefile`, `sources.mk`, `link.sh`, `par_lib.js`, `wasm_helper.cpp`, `ciso.cpp`, `ecm.cpp`, `audio.cpp`, `7z_stream.c`, `stb_vorbis.c`, `minimp3.h`, `minimp3_ex.h`, `version.cpp`, `shim/`), and `build.sh`.
 
 ## Fork Layout & Licensing
 
 - **`engine/mame/`** holds MAME 0.289 (`mame0289`, commit `f34f02505e32c1993c6a782b6814232cbfc74e36`) `chdman` and the MAME source/header/3rdparty files it links (including LZMA SDK 23.01 7z decoder C files for browser `.7z` streaming, all listed in `engine/FILES` sorted in `LC_ALL=C`), at MAME's original paths.
   - Edit forked MAME files in place, keep their paths, and run `./scripts/engine-diff.sh` to update `engine/mame-0.289.diff` (displayed in Help → About; verified in CI via `--check`; see root `CLAUDE.md` for macOS GNU `diffutils`).
-  - **All new code goes outside `engine/mame/`** (e.g., `wasm/`, `engine/libdeflate/`, `engine/libm/`). Browser-only C/C++ helpers live in `wasm/` (`audio.cpp`, `7z_stream.c`, `lz4_block.c`, `stb_vorbis.c`, `minimp3.h`, `minimp3_ex.h`).
+  - **All new code goes outside `engine/mame/`** (e.g., `wasm/`, `engine/libdeflate/`, `engine/libm/`, `engine/lz4/`). Browser-only C/C++ helpers live in `wasm/` (`ciso.cpp`, `audio.cpp`, `7z_stream.c`, `stb_vorbis.c`, `minimp3.h`, `minimp3_ex.h`).
   - Unmodified MAME 0.289 is fetched on demand into `third_party/mame` via `./scripts/fetch-mame.sh` for diffing and building the upstream oracle (`scripts/build-upstream.sh`).
 - **Permissive licensing only (`scripts/check-licenses.sh`):**
   - Every file under `engine/mame/src/` must declare `license:BSD-3-Clause` in its first 3 lines (exception: `engine/mame/src/lib/util/md5.h` is `license:Public Domain`).
   - No GPL, LGPL, AGPL, or CC-BY-NC code or license text may exist anywhere in `engine/` or `wasm/` (third-party `wasm/` code must also stay permissive: `stb_vorbis.c` Unlicense, `minimp3*.h` CC0-1.0). Top-level entries in `engine/` are restricted to an allowlist (`mame`, `libdeflate`, `libm`, `FILES`, `mame-0.289.diff`, `README.md`, `CLAUDE.md`).
-  - Bundled MAME 3rdparty libraries (`zlib`, `lzma`, `flac`, `zstd` under its BSD option) and external libraries (`engine/libdeflate`, `engine/libm`, both MIT) must retain their license files.
+  - Bundled MAME 3rdparty libraries (`zlib`, `lzma`, `flac`, `zstd` under its BSD option) and external libraries (`engine/libdeflate` and `engine/libm`, both MIT, and `engine/lz4`, BSD 2-Clause) must retain their license files.
 
 ## Output Compatibility Contract (`docs/chd/fork-plan.md`)
 
@@ -38,7 +38,7 @@ Discpress achieves multi-core compression and decompression **without pthreads o
 - **Crash-resumable OPFS checkpoints:** `wasm_ckpt_enabled`, `wasm_ckpt_requested`, `wasm_ckpt_save`, and `wasm_ckpt_try_resume` (`wasm/par_lib.js`) persist/restore compression state (SHA-1 + delta map) across reloads, restoring map chunks via exported `_wasm_ckpt_restore_chunk` (`chd.cpp`). Helpers and the source plan are set up before `wasm_ckpt_try_resume`, which checks the converted hunks against the source (`_wasm_ckpt_hash_source` where helpers can't) and returns -1 if they changed. A checkpoint is due at a multiple of 256 (the page keeps the SHA-1 there) and of half the work buffer (where a read ends); in the background at every 256, so `async_read` must cope with a start in the middle of half a buffer. The buffer isn't always a power of two: MiSTer's 9,792-byte hunks give 768.
 - **Streamed output backpressure:** `wasm_out_full` pauses compression and `read_ahead` while `StreamStore` has > 64 MB unwritten.
 - **Exporting C functions:** Any new `extern "C" EMSCRIPTEN_KEEPALIVE` symbol in `wasm/` or `engine/` **must** be added to `-sEXPORTED_FUNCTIONS=...` in `wasm/link.sh`.
-- **`wasm/` support files:** `sources.mk` lists compiled engine sources; `shim/SDL2/SDL.h` stubs minimal SDL types; `version.cpp` supplies version strings; `ecm.cpp` implements ECM sector reconstruction reusing `cdrom.cpp`'s word-at-a-time `ecc_generate`; `audio.cpp` (with `stb_vorbis.c`, `minimp3.h`, `minimp3_ex.h`) decodes audio cue tracks; `7z_stream.c` streams `.7z` solid folders via `wasm_7z_write`; `lz4_block.c` provides LZ4/libdeflate encoding for CSO/ZSO writes.
+- **`wasm/` support files:** `sources.mk` lists compiled engine sources; `shim/SDL2/SDL.h` stubs minimal SDL types; `version.cpp` supplies version strings; `ecm.cpp` implements ECM sector reconstruction reusing `cdrom.cpp`'s word-at-a-time `ecc_generate`; `audio.cpp` (with `stb_vorbis.c`, `minimp3.h`, `minimp3_ex.h`) decodes audio cue tracks; `7z_stream.c` streams `.7z` solid folders via `wasm_7z_write`; `ciso.cpp` unpacks the blocks of CSO and ZSO sources and packs those of the ones the page makes, with libdeflate and LZ4, and unpacks each again to compare.
 
 ## Compiler Flags & Reproducible Build Rules
 

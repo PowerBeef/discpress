@@ -5215,7 +5215,7 @@
  }
  
  /**
-@@ -2966,15 +3195,127 @@
+@@ -2966,14 +3195,126 @@
  
  chd_file_compressor::~chd_file_compressor()
  {
@@ -5258,8 +5258,8 @@
 +	m_work_stop = false;
 +	m_abort.store(false, std::memory_order_relaxed);
 +#endif
- }
- 
++}
++
 +#ifndef __EMSCRIPTEN__
 +void chd_file_compressor::wait_read_idle()
 +{
@@ -5344,12 +5344,11 @@
 +		}
 +		m_done_cv.notify_one();
 +	}
-+}
+ }
 +#endif
-+
+ 
  /**
   * @fn  void chd_file_compressor::compress_begin()
-  *
 @@ -2985,9 +3326,11 @@
  
  void chd_file_compressor::compress_begin()
@@ -5828,9 +5827,9 @@
  		item.m_hash[unit].m_sha1 = util::sha1_creator::simple(item.m_data + unit * unit_bytes(), hunk_bytes());
  	}
 -	item.m_status = WS_COMPLETE;
- }
- 
- /**
+-}
+-
+-/**
 - * @fn  void *chd_file_compressor::async_compress_hunk_static(void *param, int threadid)
 - *
 - * @brief   -------------------------------------------------
@@ -5848,9 +5847,9 @@
 -	auto *const item = reinterpret_cast<work_item *>(param);
 -	item->m_compressor->async_compress_hunk(*item, threadid);
 -	return nullptr;
--}
--
--/**
+ }
+ 
+ /**
 - * @fn  void chd_file_compressor::async_compress_hunk(work_item &item, int threadid)
 + * @fn  void chd_file_compressor::async_compress_hunk(work_item &item, uint32_t threadid)
   *
@@ -6232,7 +6231,7 @@
  }
  
  std::error_condition chd_file::check_is_hd() const noexcept
-@@ -3512,3 +4223,432 @@
+@@ -3512,3 +4223,442 @@
  	metadata_entry metaentry;
  	return metadata_find(AV_METADATA_TAG, 0, metaentry);
  }
@@ -6419,6 +6418,27 @@
 +	return result;
 +}
 +
++bool chd_file::wasm_hunk_place(uint32_t hunknum, uint32_t &codec, uint64_t &offset, uint32_t &length, uint32_t &crc16) const noexcept
++{
++	if (!m_file || (m_version != 5) || !compressed() || (hunknum >= m_hunkcount))
++		return false;
++	uint8_t const *rawmap = &m_rawmap[size_t(m_mapentrybytes) * hunknum];
++	if (rawmap[0] == COMPRESSION_SELF)
++	{
++		uint32_t target;
++		if (self_target(get_u48be(&rawmap[4]), target))
++			return false;
++		rawmap = &m_rawmap[size_t(m_mapentrybytes) * target];
++	}
++	codec = rawmap[0];
++	if (codec > COMPRESSION_NONE || (codec <= COMPRESSION_TYPE_3 && (!m_decompressor[codec] || m_decompressor[codec]->lossy())))
++		return false;
++	offset = get_u48be(&rawmap[4]);
++	length = (codec == COMPRESSION_NONE) ? m_hunkbytes : get_u24be(&rawmap[1]);
++	crc16 = get_u16be(&rawmap[10]);
++	return length > 0 && length <= m_hunkbytes;
++}
++
 +bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
 +{
 +	wasm_read_open();
@@ -6484,23 +6504,12 @@
 +				continue;
 +			if (slot.hunk != ~uint32_t(0) && slot.hunk >= first)
 +				break;
-+			uint8_t const *rawmap = &m_rawmap[size_t(m_mapentrybytes) * hunknum];
-+			if (rawmap[0] == COMPRESSION_SELF)
-+			{
-+				uint32_t target;
-+				if (self_target(get_u48be(&rawmap[4]), target))
-+					continue;
-+				rawmap = &m_rawmap[size_t(m_mapentrybytes) * target];
-+			}
-+			uint8_t const type = rawmap[0];
-+			if (type > COMPRESSION_NONE || (type <= COMPRESSION_TYPE_3 && (!m_decompressor[type] || m_decompressor[type]->lossy())))
-+				continue;
-+			uint64_t const blockoffs = get_u48be(&rawmap[4]);
-+			uint32_t const blocklen = (type == COMPRESSION_NONE) ? m_hunkbytes : get_u24be(&rawmap[1]);
-+			if (blocklen == 0 || blocklen > m_hunkbytes || blockoffs > filelen || blocklen > filelen - blockoffs)
++			uint32_t codec, length, crc16;
++			uint64_t offset;
++			if (!wasm_hunk_place(uint32_t(hunknum), codec, offset, length, crc16) || offset > filelen || length > filelen - offset)
 +				continue;
 +			slot = wasm_ahead_slot{ uint32_t(hunknum), 0, 0 };
-+			wasm_rd_submit_at(this, uint32_t(hunknum), type, double(blockoffs), blocklen, get_u16be(&rawmap[10]));
++			wasm_rd_submit_at(this, uint32_t(hunknum), codec, double(offset), length, crc16);
 +		}
 +		m_wasm_queued = end;
 +	}
@@ -6701,7 +6710,7 @@
  	chd_file *parent() const noexcept { return m_parent.get(); }
  	bool parent_missing() const noexcept;
  	util::sha1_t sha1() const noexcept;
-@@ -366,6 +386,25 @@
+@@ -366,6 +386,28 @@
  	std::error_condition check_is_dvd() const noexcept;
  	std::error_condition check_is_av() const noexcept;
  
@@ -6711,6 +6720,9 @@
 +	// to helper workers (if the page has them), and returns true once none of the first count is
 +	// still with a helper; read_hunk then takes those from memory. Other hunks are read as usual.
 +	bool wasm_read_ahead(uint32_t first, uint32_t count);
++	// where a hunk's stored data is, for helper workers to read it: false if they can't (a parent's hunk, a codec
++	// that depends on the CHD, a damaged map). codec: its slot, or 4 = stored as it is
++	bool wasm_hunk_place(uint32_t hunknum, uint32_t &codec, uint64_t &offset, uint32_t &length, uint32_t &crc16) const noexcept;
 +	uint8_t *wasm_read_slot(uint32_t hunknum) noexcept;
 +	void wasm_read_done(uint32_t hunknum, int ok) noexcept;
 +
@@ -6727,7 +6739,7 @@
  private:
  	struct metadata_entry;
  	struct metadata_hash;
-@@ -391,6 +430,7 @@
+@@ -391,6 +433,7 @@
  	std::error_condition verify_proper_compression_append(uint32_t hunknum) const noexcept;
  	void hunk_write_compressed(uint32_t hunknum, int8_t compression, const uint8_t *compressed, uint32_t complength, util::crc16_t crc16);
  	void hunk_copy_from_self(uint32_t hunknum, uint32_t otherhunk);
@@ -6735,7 +6747,7 @@
  	void hunk_copy_from_parent(uint32_t hunknum, uint64_t parentunit);
  	std::error_condition metadata_find(chd_metadata_tag metatag, int32_t metaindex, metadata_entry &metaentry, bool resume = false) const noexcept;
  	std::error_condition metadata_set_previous_next(uint64_t prevoffset, uint64_t nextoffset) noexcept;
-@@ -433,6 +473,29 @@
+@@ -433,6 +476,29 @@
  	// caching
  	std::vector<uint8_t>    m_cache;            // single-hunk cache for partial reads/writes
  	uint32_t                m_cachehunk;        // which hunk is in the cache?
@@ -6765,7 +6777,7 @@
  };
  
  
-@@ -449,12 +512,58 @@
+@@ -449,12 +515,58 @@
  	// compression management
  	void compress_begin();
  	std::error_condition compress_continue(double &progress, double &ratio);
@@ -6824,7 +6836,7 @@
  	// hash map for looking up values
  	class hashmap
  	{
-@@ -472,11 +581,12 @@
+@@ -472,11 +584,12 @@
  		static constexpr uint64_t NOT_FOUND = ~uint64_t(0);
  
  	private:
@@ -6839,7 +6851,7 @@
  			util::sha1_t        m_sha1;             // SHA-1 of the block
  		};
  
-@@ -490,8 +600,8 @@
+@@ -490,8 +603,8 @@
  			entry_t             m_array[16384];     // array of entries
  		};
  
@@ -6850,7 +6862,7 @@
  		entry_block *       m_block_list;           // list of allocated blocks
  	};
  
-@@ -515,8 +625,7 @@
+@@ -515,8 +628,7 @@
  	struct work_item
  	{
  		work_item()
@@ -6860,7 +6872,7 @@
  			, m_status(WS_READY)
  			, m_hunknum(0)
  			, m_data(nullptr)
-@@ -524,12 +633,11 @@
+@@ -524,12 +636,11 @@
  			, m_complen(0)
  			, m_compression(0)
  			, m_codecs(nullptr)
@@ -6875,7 +6887,7 @@
  		std::atomic<int32_t>  m_status;           // current status of this item
  		uint32_t              m_hunknum;          // number of the hunk we're working on
  		uint8_t *             m_data;             // pointer to the data we are working on
-@@ -537,20 +645,25 @@
+@@ -537,20 +648,25 @@
  		uint32_t              m_complen;          // compressed data length
  		int8_t                m_compression;      // type of compression used
  		chd_compressor_group *m_codecs;         // codec instance
@@ -6906,7 +6918,7 @@
  	uint64_t                m_total_out;        // total bytes out
  	util::sha1_creator      m_compsha1;         // running SHA-1 on raw data
  
-@@ -558,22 +671,56 @@
+@@ -558,22 +674,56 @@
  	hashmap                 m_parent_map;       // hash map for parent
  	hashmap                 m_current_map;      // hash map for current
  

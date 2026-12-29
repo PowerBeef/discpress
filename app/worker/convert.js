@@ -1,6 +1,7 @@
-// Parallel CSO v1 / CSO v2 / ZSO (--block=2048) writer for PSP, PS Vita Adrenaline, and PS2 OPL.
-// Reads from raw ISO, existing CSO/ZSO, or directly from a DVD CHD; compresses 2,048-byte blocks
-// across warm helper workers (or locally) and writes CISO/ZISO header + final aligned index table.
+// Writes a CSO v1, CSO v2 or ZSO in blocks of 2,048 bytes, for PSP, PS Vita Adrenaline and PS2 OPL, from an ISO,
+// another CSO or ZSO, or a DVD CHD. Helpers read or unpack a batch of the source, pack its blocks and check them
+// (packBlocks); this worker puts the batches in order and writes them, and the index at the end. It reads the
+// source itself if the helpers can't (a child CHD, a copied file, a retry), and does everything without helpers.
 async function runCisoWrite(msg) {
   sinkPending = 0; sinkWaiter = null; lastWriter = null;
   SINK_MAX = msg.debugSinkMax || (64 << 20);
@@ -12,7 +13,7 @@ async function runCisoWrite(msg) {
 
   var FS = M.FS, CHDFS = makeFS(FS);
   var bs = new BlobStore(msg.blob);
-  var srcStore = null, chdOpen = false, totalBytes = 0, secBuf = 0;
+  var srcStore = null, chdOpen = false, totalBytes = 0, room = 0, direct = !msg.noPlan, places = 0, hb = 0;
   var fmt = msg.fmt || 'cso1'; // 'cso1' | 'cso2' | 'zso'
   var level = msg.level || 6;
   var helpers = (msg.ports || []).map(function (port, i) { return { port: port, inflight: 0, id: i, dead: false }; });
@@ -29,11 +30,19 @@ async function runCisoWrite(msg) {
       if (kind !== 2) throw new Error('Only DVD/raw CHDs can be converted to CSO or ZSO.');
       totalBytes = M._wasm_probe_logical();
       chdOpen = true;
-      secBuf = wasmAlloc(M, 2048);
+      // (its hunks, if they hold whole blocks: 4,096 or 2,048 bytes)
+      var info = wasmAlloc(M, 44), q = info >>> 2;
+      M._wasm_chd_inspect(info);
+      hb = M.HEAPU32[q + 1];
+      var chd = { type: 'dinit', gen: 1, hunkbytes: hb, unitbytes: M.HEAPU32[q + 3], comps: Array.from(M.HEAPU32.subarray(q + 4, q + 8)) };
+      M._free(info);
+      direct = direct && !msg.parent && hb % 2048 === 0 && hb <= 1 << 20 && chd.comps[0] !== 0;
+      if (direct) helpers.forEach(function (h) { h.port.postMessage(chd); h.port.postMessage({ type: 'dsource', blob: msg.blob }); });
     } else if (msg.sourceKind === 'ciso') {
       srcStore = new CisoStore(bs, 0, msg.blob.name || 'image');
       srcStore.setModule(M);
       totalBytes = srcStore.sizeV;
+      direct = direct && srcStore.bs <= 65536;
     } else {
       srcStore = bs;
       totalBytes = bs.sizeV;
@@ -42,7 +51,7 @@ async function runCisoWrite(msg) {
     var bsSize = 2048;
     var nblocks = Math.ceil(totalBytes / bsSize);
     var align = totalBytes > 1900 * 1024 * 1024 ? 2 : 0;
-    var shift = 1 << align;
+    var shift = 1 << align, how = { fmt: fmt, level: level, align: shift };
     var indexBytes = (nblocks + 1) * 4;
     var dataStart = Math.ceil((24 + indexBytes) / shift) * shift;
 
@@ -67,25 +76,16 @@ async function runCisoWrite(msg) {
     if (padHdr > 0) outStore.write(new Uint8Array(padHdr), 24 + indexBytes);
 
     var writePos = dataStart, doneBlocks = 0, lastProg = 0;
-    var BATCH = 512; // 1 MiB per parallel batch
-    var padZeros = new Uint8Array(shift);
+    var perHunk = hb / 2048, BATCH = direct && hb ? perHunk * Math.min(256, Math.floor(512 / perHunk)) : 512; // 1 MiB, or 256 hunks
+    if (direct && hb) places = wasmAlloc(M, 256 * 20);
+    metrics.planned = direct && helpers.length > 0;
     function commitBatch(startBlock, lens, flags, outBytes) {
-      var o = 0;
-      for (var k = 0; k < lens.length; k++) {
-        var b = startBlock + k, blen = lens[k], flg = flags[k];
-        var entry = ((writePos / shift) >>> 0) & 0x7FFFFFFF;
-        if (flg) entry = (entry | 0x80000000) >>> 0;
-        index[b] = entry;
-        outStore.write(outBytes.subarray(o, o + blen), writePos);
-        o += blen;
-        writePos += blen;
-        var rem = writePos % shift;
-        if (rem) {
-          var p = shift - rem;
-          outStore.write(padZeros.subarray(0, p), writePos);
-          writePos += p;
-        }
+      for (var k = 0, at = writePos; k < lens.length; k++) {
+        index[startBlock + k] = (at / shift & 0x7FFFFFFF | (flags[k] ? 0x80000000 : 0)) >>> 0;
+        at += lens[k];
       }
+      outStore.write(outBytes, writePos);
+      writePos += outBytes.length;
       doneBlocks += lens.length;
       var now = Date.now();
       if (now - lastProg > 120 || doneBlocks >= nblocks) {
@@ -103,19 +103,16 @@ async function runCisoWrite(msg) {
       }
     }
 
+    // blocks of the source into room, in the engine's memory: here, for a helper that can't read them, or without helpers
+    room = wasmAlloc(M, BATCH * bsSize);
     function readBlocks(startBlock, count) {
-      var buf = new Uint8Array(count * bsSize);
+      var pos = startBlock * bsSize, len = count * bsSize, want = Math.min(len, totalBytes - pos);
       if (chdOpen) {
-        for (var i = 0; i < count; i++) {
-          if (M._wasm_probe_read(0, (startBlock + i) >>> 0, secBuf) !== 0) throw new Error('Failed to read sector ' + (startBlock + i) + ' from CHD.');
-          buf.set(M.HEAPU8.subarray(secBuf, secBuf + bsSize), i * bsSize);
-        }
-      } else {
-        var pos = startBlock * bsSize;
-        var want = Math.min(count * bsSize, totalBytes - pos);
-        if (want > 0 && srcStore.read(buf.subarray(0, want), pos, want) !== want) throw new Error('Failed to read input image.');
+        if (M._wasm_probe_read_bytes(pos, room, len) !== 0) throw new Error('Failed to read blocks ' + startBlock + ' to ' + (startBlock + count - 1) + ' from the CHD.');
+        return;
       }
-      return buf;
+      if (srcStore.read(M.HEAPU8.subarray(room, room + want), pos, want) !== want) throw new Error('Failed to read input image.');
+      M.HEAPU8.fill(0, room + want, room + len);
     }
 
     if (helpers.length > 0) {
@@ -146,78 +143,78 @@ async function runCisoWrite(msg) {
           for (var hi = 0; hi < helpers.length && nextSend < totalBatches && nextSend - nextCommit < maxAhead; hi++) {
             var h = helpers[hi];
             if (h.dead || h.inflight >= 2) continue;
-            var seq = nextSend++;
-            var sb = seq * BATCH, cnt = Math.min(BATCH, nblocks - sb);
-            var blkBuf;
-            try { blkBuf = readBlocks(sb, cnt); }
-            catch (e) { failed = true; reject(e); return; }
-            batchStarts[seq] = sb;
-            owner[seq] = h;
-            watch.sent(h, seq);
-            metrics.peakAhead = Math.max(metrics.peakAhead, nextSend - nextCommit);
-            h.inflight++;
-            h.port.postMessage({ type: 'ciso-batch', id: seq, seq: seq, fmt: fmt, level: level, shift: shift, count: cnt, blocks: blkBuf.buffer }, [blkBuf.buffer]);
+            send(h, nextSend++, !direct);
           }
+        }
+        // a batch for a helper: where to read it, or the blocks themselves (here)
+        function send(h, seq, here) {
+          var sb = seq * BATCH, cnt = Math.min(BATCH, nblocks - sb), m = { type: 'ciso-batch', id: seq, first: sb, count: cnt }, move = [];
+          if (!here && chdOpen) {
+            var n = m.n = Math.ceil(cnt / perHunk), first = sb / perHunk;
+            if (M._wasm_probe_places(first, n, places)) {
+              m.meta = new Uint32Array(n * 4);
+              m.at = new Float64Array(n);
+              for (var i = 0, p = places >>> 2; i < n; i++, p += 5) {
+                m.meta.set([first + i, M.HEAPU32[p], M.HEAPU32[p + 1], M.HEAPU32[p + 2]], i * 4);
+                m.at[i] = M.HEAPU32[p + 3] + M.HEAPU32[p + 4] * 4294967296;
+              }
+              move.push(m.meta.buffer, m.at.buffer);
+            } else here = true;
+          }
+          if (here) {
+            try { readBlocks(sb, cnt); }
+            catch (e) { failed = true; reject(e); return; }
+            m.blocks = M.HEAPU8.slice(room, room + cnt * bsSize).buffer;
+            move.push(m.blocks);
+          }
+          batchStarts[seq] = sb;
+          owner[seq] = h;
+          watch.sent(h, seq);
+          metrics.peakAhead = Math.max(metrics.peakAhead, nextSend - nextCommit);
+          h.inflight++;
+          h.port.postMessage(m, move);
         }
         helpers.forEach(function (h) {
           h.port.onmessage = function (e) {
             var m = e.data;
             if (failed) return;
             if (!m || m.type === 'error') { stop(h, m && m.message || 'helper error'); return; }
-            if (m.type !== 'ciso-result' || !Number.isInteger(m.seq) || owner[m.seq] !== h) return;
-            var count = Math.min(BATCH, nblocks - batchStarts[m.seq]), bytes = 0;
-            var valid = m.id === m.seq && m.lens instanceof Uint16Array && m.flags instanceof Uint8Array &&
+            if ((m.type !== 'ciso-result' && m.type !== 'unread') || !Number.isInteger(m.id) || owner[m.id] !== h) return;
+            if (m.type === 'unread') {
+              // this worker reads the batch, or says why it can't be read
+              watch.answered(h, m.id);
+              h.inflight--;
+              send(h, m.id, true);
+              return;
+            }
+            var count = Math.min(BATCH, nblocks - batchStarts[m.id]), bytes = 0;
+            var valid = m.lens instanceof Uint16Array && m.flags instanceof Uint8Array &&
               m.out instanceof Uint8Array && m.lens.length === count && m.flags.length === count;
             for (var j = 0; valid && j < count; j++) {
               var len = m.lens[j], flag = m.flags[j];
               valid = flag <= 1 && (len === 2048 ? flag === (fmt === 'cso2' ? 0 : 1) :
-                len > 0 && len <= 2048 - shift && (fmt === 'cso2' || !flag));
+                len > 0 && len <= 2048 - shift && len % shift === 0 && (fmt === 'cso2' || !flag));
               bytes += len;
             }
             if (!valid || bytes !== m.out.length) { stop(h, 'invalid block result'); return; }
-            watch.answered(h, m.seq);
-            delete owner[m.seq];
+            watch.answered(h, m.id);
+            delete owner[m.id];
             h.inflight--;
-            readyMap[m.seq] = m;
+            if (m.ms > 0) metrics.helperMs[h.id] += m.ms;
+            readyMap[m.id] = m;
             pump();
           };
         });
+        helpers.forEach(function (h) { h.port.postMessage({ type: 'ciso-init', fmt: fmt, level: level, align: shift, blob: direct && !chdOpen ? msg.blob : null, packed: msg.sourceKind === 'ciso', size: totalBytes }); });
         pump();
       }).finally(function () { if (watch) watch.close(); });
     } else {
-      var inP = wasmAlloc(M, bsSize), outA = wasmAlloc(M, bsSize), outB = wasmAlloc(M, bsSize), cmax = bsSize - shift;
-      try {
-        for (var sb2 = 0; sb2 < nblocks; sb2 += BATCH) {
-          if (sinkFull()) await sinkDrained();
-          var cnt2 = Math.min(BATCH, nblocks - sb2);
-          var raw = readBlocks(sb2, cnt2);
-          var lens = new Uint16Array(cnt2), flags = new Uint8Array(cnt2), out = new Uint8Array(cnt2 * bsSize), o = 0;
-          for (var i2 = 0; i2 < cnt2; i2++) {
-            var off2 = i2 * bsSize;
-            M.HEAPU8.set(raw.subarray(off2, off2 + bsSize), inP);
-            var bestLen = bsSize, bestFlag = (fmt === 'cso2') ? 0 : 1, bestPtr = 0;
-            if (fmt === 'zso') {
-              var zl = M._wasm_lz4_compress_block(inP, bsSize, outA, cmax);
-              if (zl > 0 && zl <= cmax) { bestLen = zl; bestFlag = 0; bestPtr = outA; }
-            } else if (fmt === 'cso1') {
-              var dl = M._wasm_deflate_raw(inP, bsSize, outA, cmax, level);
-              if (dl > 0 && dl <= cmax) { bestLen = dl; bestFlag = 0; bestPtr = outA; }
-            } else {
-              var l2 = M._wasm_lz4_compress_block(inP, bsSize, outA, cmax);
-              var d2 = M._wasm_deflate_raw(inP, bsSize, outB, cmax, level);
-              if (d2 > 0 && d2 <= cmax && (l2 <= 0 || d2 <= l2)) { bestLen = d2; bestFlag = 0; bestPtr = outB; }
-              else if (l2 > 0 && l2 <= cmax) { bestLen = l2; bestFlag = 1; bestPtr = outA; }
-            }
-            lens[i2] = bestLen;
-            flags[i2] = bestFlag;
-            if (bestPtr) out.set(M.HEAPU8.subarray(bestPtr, bestPtr + bestLen), o);
-            else out.set(raw.subarray(off2, off2 + bsSize), o);
-            o += bestLen;
-          }
-          commitBatch(sb2, lens, flags, out.subarray(0, o));
-        }
-      } finally {
-        M._free(inP); M._free(outA); M._free(outB);
+      for (var sb2 = 0; sb2 < nblocks; sb2 += BATCH) {
+        if (sinkFull()) await sinkDrained();
+        var cnt2 = Math.min(BATCH, nblocks - sb2), res2;
+        readBlocks(sb2, cnt2);
+        res2 = packBlocks(M, how, room, cnt2);
+        commitBatch(sb2, res2.lens, res2.flags, res2.out);
       }
     }
 
@@ -228,12 +225,14 @@ async function runCisoWrite(msg) {
     var outputs = await backing.finalize(true);
     helpers.forEach(function (h) { h.port.onmessage = null; try { h.port.close(); } catch (e) {} });
     if (srcStore && srcStore.free) srcStore.free();
-    if (secBuf) M._free(secBuf);
+    if (room) M._free(room);
+    if (places) M._free(places);
     postMessage({ type: 'done', code: 0, outputs: outputs, metrics: metrics, flushFailed: !!backing.flushFailed, memBytes: M.HEAPU8.buffer.byteLength, ms: performance.now() - started });
   } catch (e) {
     helpers.forEach(function (h) { h.port.onmessage = null; try { h.port.close(); } catch (x) {} });
     if (srcStore && srcStore.free) srcStore.free();
-    if (secBuf) M._free(secBuf);
+    if (room) M._free(room);
+    if (places) M._free(places);
     await backing.finalize(false);
     postMessage({ type: 'done', code: -1, error: errText(e), outputs: [], ms: performance.now() - started });
   }

@@ -392,6 +392,9 @@ public:
 	// to helper workers (if the page has them), and returns true once none of the first count is
 	// still with a helper; read_hunk then takes those from memory. Other hunks are read as usual.
 	bool wasm_read_ahead(uint32_t first, uint32_t count);
+	// where a hunk's stored data is, for helper workers to read it: false if they can't (a parent's hunk, a codec
+	// that depends on the CHD, a damaged map). codec: its slot, or 4 = stored as it is
+	bool wasm_hunk_place(uint32_t hunknum, uint32_t &codec, uint64_t &offset, uint32_t &length, uint32_t &crc16) const noexcept;
 	uint8_t *wasm_read_slot(uint32_t hunknum) noexcept;
 	void wasm_read_done(uint32_t hunknum, int ok) noexcept;
 

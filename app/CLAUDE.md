@@ -12,7 +12,7 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker/`, `s
 - `/*WORKER*/` + `/*WORKER_CRC*/` ← Emscripten glue `build/chdman.js` + the files of `app/worker/` joined in the order of `scripts/worker_source.py`, embedded as `text/plain` with its CRC-32 in `data-crc` (verified at runtime by `Engine.workerUrl()` before creating the Blob URL)
 - `/*WASM_SIMD*/`, `/*WASM_BASE*/`, `/*PATCH*/`, `/*GAMEDB*/` ← gzip (`mtime=0`, OS byte `3`) + base64 payloads (plus `/*SIMD_SIZE*/`, `/*BASE_SIZE*/`, `/*PATCH_SIZE*/`, `/*DB_SIZE*/`):
   - `/*GAMEDB*/` packs `db/db.json.gz` compiled into the compact columnar binary format `DPDB\x02` (`encode_gamedb_bin`), then gzipped and base64-encoded
-  - `/*PATCH*/` embeds `engine/mame-0.289.diff` + the 10 new files (`wasm_helper.cpp`, `ecm.cpp`, `audio.cpp`, `7z_stream.c`, `lz4_block.c`, `par_lib.js`, `version.cpp`, `shim/SDL2/SDL.h`, `engine/libm/flac_libm.h`, `engine/libm/flac_libm.c`) in `#patch-src`, lazily inflated by `loadPatch()`
+  - `/*PATCH*/` embeds `engine/mame-0.289.diff` + the 10 new files (`wasm_helper.cpp`, `ciso.cpp`, `ecm.cpp`, `audio.cpp`, `7z_stream.c`, `par_lib.js`, `version.cpp`, `shim/SDL2/SDL.h`, `engine/libm/flac_libm.h`, `engine/libm/flac_libm.c`) in `#patch-src`, lazily inflated by `loadPatch()`
 - After `</html>`, `assemble.py` appends `<!-- engine sources sha256 … -->` from `build/engine-sources.sha256` (without it, `assemble.py` warns and `scripts/check-dist.sh` refuses the page).
 
 **Hard syntax rules:**
@@ -32,7 +32,7 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker/`, `s
   - Alcohol 120% v1.x (`.mds` + `.mdf`) reads DVDs directly and CDs via `StrideSliceStore` + synthetic `.cue` (auto-extracting PS1 LibCrypt `.sbi` from `+96B` interleaved Q subchannels via `sbiFromMdf`); v2 `.mdx` is refused; ImgBurn DVD-9 `.mds` sidecars next to `.iso` are skipped cleanly.
   - DiscJuggler `.cdi` (v2/v3/v3.5) parses trailer/sessions/tracks via `parseCdi`: 1-session `.cdi` converts to CHD; multi-session `.cdi` identifies the disc (`IP.BIN`), recommends keeping `.cdi`, defaults to 1-click `.cue + .bin` extraction (`cdi-extract`), and offers guarded Tier-X Flycast 2.8+ CHD mode on compatible 2-session Audio+Data MIL-CDs.
   - Audio track cues (`.flac`, extended/RF64/24-bit/float `.wav`, `.aiff`/`.aifc`, `.ogg`, `.mp3`, plus GOG `.ins`) decode on demand via WASM `AudioStore` (`wasm/audio.cpp`) into Red Book 44.1 kHz 16-bit LE stereo PCM (matching Redump/DAT checksums for lossless tracks, warning with `lossy-audio`/`resampled-audio` otherwise).
-  - `.cso` / `.zso` becomes an input flagged `ciso`, passed to chdman as `<name>.iso`. PSP/PS2 DVD cards and DVD CHD `Extract` can also write `--block=2048` CSO v1, CSO v2, or ZSO (`ciso-write`) across helper workers.
+  - `.cso` / `.zso` becomes an input flagged `ciso`, passed to chdman as `<name>.iso`. PSP/PS2 DVD cards and DVD CHD `Extract` can also write `--block=2048` CSO v1, CSO v2, or ZSO (`ciso-write`): helpers read or unpack the source, pack each block, and unpack it again to compare (`cisoBatch`).
   - Original Xbox `.iso` (XGD1 `0x18300000` or un-scrubbed XISO `0`) defaults to creating a scrubbed `.xiso.iso` for `xemu` via pure-JS `xiso-repack` (preserving exact XDVDFS AVL trees and `FILETIME`).
   - ECM `<name>.ecm` stands for `<name>` (referenced by a descriptor or a lone `.bin` via `trackFile`), flagged `ecm`.
   - PS1 `EBOOT.PBP` creates one job per disc; `sniffPbp` reads each disc's TOC into a cue sheet and flags the image `pbp`.
@@ -147,7 +147,7 @@ Runs on the main thread; reads boot headers via ISO 9660 from raw images or from
 - `"selfCheck"`: `true` or `false` (always or never let helpers decompress and compare what they compressed)
 - `"storageFull"` (bytes a run can write to private storage before it is full), `"helperDeadline"` (override the 5000 ms after which a silent helper is asked, and then given up)
 - `"poolIdleMs"`, `"poolMemCap"` (override warm worker pool idle-reap delay in ms and memory-eviction threshold in bytes)
-- `"failHelpers"`: `"one"`, `"all"`, `"always"` (simulate WASM traps), `"lie"` (wrong hunk response), `"unread"` (one helper can't read the source), `"spoil"` (one helper compresses wrongly, as faulty browser engines have) or `"hash"` (the hash worker traps)
+- `"failHelpers"`: `"one"`, `"all"`, `"always"` (simulate WASM traps), `"lie"` (wrong hunk response), `"unread"` (one helper can't read the source), `"spoil"` (one helper compresses wrongly, as faulty browser engines have; also for CSO and ZSO) or `"hash"` (the hash worker traps)
 - `"failStorage"`: `"lock"` or truthy (simulate locked/missing OPFS)
 - `"unzipFull"`: simulate full storage during zip extraction
 - `"stallMs"`: ms without a word from the job worker before the card says so (instead of 30 s, or 90 s with helpers)

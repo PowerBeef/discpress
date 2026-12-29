@@ -1,7 +1,7 @@
 // Writes the fuzzers' seed inputs (scripts/fuzz.sh runs it; tests/fuzz/README.md): small files of
 // every kind each fuzzer reads, made with the engine itself, so that fuzzing starts from valid ones.
 //
-//   seeds <folder>    writes <folder>/chd, desc, codec, ecm, deflate and inflate
+//   seeds <folder>    writes <folder>/chd, desc, codec, ecm, deflate, inflate and ciso
 
 #include "host.h"
 
@@ -23,6 +23,7 @@
 #include <vector>
 
 extern "C" {
+int wasm_ciso_pack(uint32_t format, const uint8_t *src, uint32_t count, int level, uint32_t align, uint8_t *dst, uint16_t *lens, uint8_t *flags, int spoil);
 int wasm_helper_init(uint32_t hunkbytes, uint32_t unitbytes, uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint32_t flags);
 uint8_t *wasm_helper_inbuf_batch(uint32_t count);
 uint8_t *wasm_helper_outbuf_batch(uint32_t count);
@@ -384,6 +385,31 @@ void deflate_seeds()
 	put("level-8", { 0x47, 0xc0, 0, 255, 5, 0 }, program(33000, 3, 9000, 12));
 }
 
+// data to pack in each format, and what comes out of it with its table, to unpack
+void ciso_seeds()
+{
+	bytes const data = cat({ prose(2048), noise(700, 10), bytes(1348, 0), prose(1500), noise(548, 11), noise(2048, 12) });
+	char const *const names[] = { "zso", "cso1", "cso2" };
+	for (uint8_t format = 0; format < 3; format++)
+	{
+		for (uint8_t level = 0; level < 3; level++)
+			seed("ciso", std::string("pack-") + names[format] + "-" + std::to_string(level), cat({ bytes{ format, level, uint8_t(level & 1) }, data }));
+		bytes out(data.size());
+		uint16_t lens[4];
+		uint8_t flags[4];
+		int const length = wasm_ciso_pack(format, data.data(), 4, 6, 1, out.data(), lens, flags, 0);
+		if (length < 0)
+			std::abort();
+		bytes table;
+		for (uint32_t k = 0, at = 0; k < 4; at += lens[k++])
+		{
+			uint8_t const how = lens[k] >= 2048 ? 0 : (format == 0 || (format == 2 && flags[k])) ? 2 : 1;
+			table.insert(table.end(), { uint8_t(at), uint8_t(at >> 8), uint8_t(lens[k]), uint8_t(lens[k] >> 8), how });
+		}
+		seed("ciso", std::string("unpack-") + names[format], cat({ bytes{ 3, 3, 0 }, table, bytes{ 0xff, 7 }, bytes(out.begin(), out.begin() + length) }));
+	}
+}
+
 void inflate_seeds()
 {
 	auto const put = [](std::string const &name, bytes const &data, bytes const &stream) {
@@ -427,7 +453,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	s_out = argv[1];
-	for (char const *d : { "", "/chd", "/desc", "/codec", "/ecm", "/deflate", "/inflate" })
+	for (char const *d : { "", "/chd", "/desc", "/codec", "/ecm", "/deflate", "/inflate", "/ciso" })
 		mkdir((s_out + d).c_str(), 0755);
 	s_tmp = fuzzhost::make_dir("seeds");
 	chd_seeds();
@@ -436,6 +462,7 @@ int main(int argc, char **argv)
 	ecm_seeds();
 	deflate_seeds();
 	inflate_seeds();
+	ciso_seeds();
 	std::printf("%d seeds in %s\n", s_count, s_out.c_str());
 	return 0;
 }

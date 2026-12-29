@@ -405,7 +405,7 @@ The CHD's SHA-1 then differs from chdman's for the same input, which MAME's soft
 
 Also shipped in 2.0.0: the 12-check browser **CHD Health Auditor** (`auditChd`, checking CHD header/metadata/track layout issues, LibCrypt sidecars, strict-metadata tags, and Flycast/Saturn/Sega CD quirks). Automated external C/Rust reader CI oracles (libchdr, rchd, chd-rs) and CLI `verify --layout` (§5) remain open.
 
-Other format writers: **CSO v1/v2 & ZSO** (`--block=2048`, deflate via `engine/libdeflate` and LZ4 via `wasm/lz4_block.c`, for real PSP and PS2 hardware) and **scrubbed Xbox XISO** (`.xiso.iso` for xemu) **shipped in 2.0.0**. **PBP writer** (for PS1 on PSP/Vita) and **RVZ** (for Dolphin, which converts to RVZ itself) remain unbuilt.
+Other format writers: **CSO v1/v2 & ZSO** (`--block=2048`, deflate via `engine/libdeflate` and LZ4 via `engine/lz4`, for real PSP and PS2 hardware; since 2.6.0 every block is unpacked again and compared) and **scrubbed Xbox XISO** (`.xiso.iso` for xemu) **shipped in 2.0.0**. **PBP writer** (for PS1 on PSP/Vita) and **RVZ** (for Dolphin, which converts to RVZ itself) remain unbuilt.
 
 ## 5. Test and verification strategy
 

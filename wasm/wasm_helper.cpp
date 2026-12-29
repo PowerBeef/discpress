@@ -431,48 +431,6 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wasm_helper_sha1_batch(uint32_t count, uint
 
 
 // ---------------------------------------------------------------------------
-// Raw deflate, for CSO images (compressed ISOs) that the job worker presents to
-// chdman as the ISO itself: returns the bytes written to dst, or -1. libdeflate
-// does it if it can; zlib decides about what it refuses (chdcodec.cpp's
-// chd_zlib_decompressor does the same).
-// ---------------------------------------------------------------------------
-#include <libdeflate.h>
-#include <zlib.h>
-
-namespace {
-z_stream i_stream;
-bool i_ready = false;
-libdeflate_decompressor *i_fast = nullptr;
-}
-
-extern "C" EMSCRIPTEN_KEEPALIVE int wasm_inflate_raw(const uint8_t *src, uint32_t srclen, uint8_t *dst, uint32_t dstlen)
-{
-	if (!i_fast)
-		i_fast = libdeflate_alloc_decompressor();
-	size_t used = 0, written = 0;
-	if (i_fast && (libdeflate_deflate_decompress_ex(i_fast, src, srclen, dst, dstlen, &used, &written) == LIBDEFLATE_SUCCESS))
-		return int(written);
-	if (!i_ready)
-	{
-		std::memset(&i_stream, 0, sizeof(i_stream));
-		if (inflateInit2(&i_stream, -MAX_WBITS) != Z_OK)
-			return -1;
-		i_ready = true;
-	}
-	else if (inflateReset(&i_stream) != Z_OK)
-		return -1;
-	i_stream.next_in = const_cast<Bytef *>(src);
-	i_stream.avail_in = srclen;
-	i_stream.next_out = dst;
-	i_stream.avail_out = dstlen;
-	int const err = inflate(&i_stream, Z_FINISH);
-	if ((err != Z_STREAM_END) && !((err == Z_BUF_ERROR || err == Z_OK) && (i_stream.avail_out == 0)))
-		return -1;
-	return int(dstlen - i_stream.avail_out);
-}
-
-
-// ---------------------------------------------------------------------------
 // Probe API: read sectors from an existing CHD so the page can identify the
 // game (system, serial, title) without extracting it.
 // ---------------------------------------------------------------------------
@@ -597,9 +555,39 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_probe_read(int track, uint32_t lba, uin
 	}
 }
 
+// reads length bytes of a DVD or raw CHD from offset on; what lies past its end is zeros. Returns 0, or -1
+extern "C" EMSCRIPTEN_KEEPALIVE int wasm_probe_read_bytes(double offset, uint8_t *out, uint32_t length)
+{
+	if (!p_chd || p_cd)
+		return -1;
+	uint64_t const from = uint64_t(offset), size = p_chd->logical_bytes();
+	uint32_t const have = uint32_t(from < size ? std::min<uint64_t>(length, size - from) : 0);
+	std::memset(out + have, 0, length - have);
+	try { return have && p_chd->read_bytes(from, out, have) ? -1 : 0; }
+	catch (...) { return -1; }
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE double wasm_probe_logical()
 {
 	return p_chd ? double(p_chd->logical_bytes()) : 0;
+}
+
+// Where the stored data of count hunks from first on is, for a helper to read them (wasm_helper_decompress_batch):
+// 5 uint32_t each, [codec slot, or 4 = stored as it is; length; CRC-16; offset, low and high half]. Returns 0 if a
+// helper can't read one of them; then wasm_probe_read does
+extern "C" EMSCRIPTEN_KEEPALIVE int wasm_probe_places(uint32_t first, uint32_t count, uint32_t *out)
+{
+	if (!p_chd)
+		return 0;
+	for (uint32_t k = 0; k < count; k++, out += 5)
+	{
+		uint64_t offset;
+		if (!p_chd->wasm_hunk_place(first + k, out[0], offset, out[1], out[2]))
+			return 0;
+		out[3] = uint32_t(offset);
+		out[4] = uint32_t(offset >> 32);
+	}
+	return 1;
 }
 
 // Single-worker CHD header/metadata inspection (avoids separate `chdman info` worker pass)
@@ -649,97 +637,4 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_chd_metadata_list(uint32_t *tags_out, u
 		idx++;
 	}
 	return int(idx);
-}
-
-// An LZ4 block of a ZSO or a CSO v2: returns the bytes written to dst, or -1 if it is damaged. Like maxcso, it
-// stops at dstlen: a block can be followed by padding, and an image's last block can decode to more, the zeros
-// that fill it to the block size.
-static int lz4_block(const uint8_t *src, uint32_t srclen, uint8_t *dst, uint32_t dstlen)
-{
-	uint32_t si = 0, di = 0;
-	while (si < srclen && di < dstlen)
-	{
-		uint32_t const tok = src[si++];
-		uint32_t lit = tok >> 4;
-		if (lit == 15)
-		{
-			uint32_t b;
-			do
-			{
-				if (si >= srclen)
-					return -1;
-				b = src[si++];
-				lit += b;
-				if (lit > srclen)
-					return -1;
-			} while (b == 255);
-		}
-		if (lit > srclen - si)
-			return -1;
-		uint32_t const take = (lit < dstlen - di) ? lit : (dstlen - di);
-		if (take)
-		{
-			std::memcpy(dst + di, src + si, take);
-			di += take;
-		}
-		si += lit;
-		if (si >= srclen || di >= dstlen)
-			break;
-		if (srclen - si < 2)
-			return -1;
-		uint32_t const off = uint32_t(src[si]) | (uint32_t(src[si + 1]) << 8);
-		si += 2;
-		uint32_t mlen = (tok & 15) + 4;
-		if ((tok & 15) == 15)
-		{
-			uint32_t b;
-			do
-			{
-				if (si >= srclen)
-					return -1;
-				b = src[si++];
-				mlen += b;
-				if (mlen > 0x7fffffffu)
-					return -1;
-			} while (b == 255);
-		}
-		if (off == 0 || off > di)
-			return -1;
-		if (mlen > dstlen - di)
-			mlen = dstlen - di;
-		uint32_t mpos = di - off;
-		if (off >= mlen)
-		{
-			std::memcpy(dst + di, dst + mpos, mlen);
-			di += mlen;
-		}
-		else
-		{
-			for (uint32_t k = 0; k < mlen; k++)
-				dst[di++] = dst[mpos++];
-		}
-	}
-	return int(di);
-}
-
-// Unpacks count blocks of a CSO or ZSO one after the other into dst: bs bytes each, the last one what is left of
-// total. table: 3 uint32_t per block, [offset in src, length, how it is stored: 0 = as it is, 1 = deflate, 2 = LZ4].
-// Returns how many blocks came out whole: count, or the place of the first that didn't.
-extern "C" EMSCRIPTEN_KEEPALIVE uint32_t wasm_ciso_unpack(const uint32_t *table, uint32_t count, const uint8_t *src, uint32_t srclen, uint8_t *dst, uint32_t total, uint32_t bs)
-{
-	for (uint32_t k = 0; k < count; k++, table += 3, dst += bs, total -= bs)
-	{
-		uint32_t const offset = table[0], length = table[1], want = std::min(bs, total);
-		if (offset > srclen || length > srclen - offset)
-			return k;
-		if (table[2] == 0)
-		{
-			if (length < want)
-				return k;
-			std::memcpy(dst, src + offset, want);
-		}
-		else if ((table[2] == 1 ? wasm_inflate_raw(src + offset, length, dst, want) : lz4_block(src + offset, length, dst, want)) != int(want))
-			return k;
-	}
-	return count;
 }

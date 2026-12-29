@@ -4406,6 +4406,27 @@ int chd_file::wasm_hold_result(util::sha1_t *sha1, std::vector<uint32_t> &crcs, 
 	return result;
 }
 
+bool chd_file::wasm_hunk_place(uint32_t hunknum, uint32_t &codec, uint64_t &offset, uint32_t &length, uint32_t &crc16) const noexcept
+{
+	if (!m_file || (m_version != 5) || !compressed() || (hunknum >= m_hunkcount))
+		return false;
+	uint8_t const *rawmap = &m_rawmap[size_t(m_mapentrybytes) * hunknum];
+	if (rawmap[0] == COMPRESSION_SELF)
+	{
+		uint32_t target;
+		if (self_target(get_u48be(&rawmap[4]), target))
+			return false;
+		rawmap = &m_rawmap[size_t(m_mapentrybytes) * target];
+	}
+	codec = rawmap[0];
+	if (codec > COMPRESSION_NONE || (codec <= COMPRESSION_TYPE_3 && (!m_decompressor[codec] || m_decompressor[codec]->lossy())))
+		return false;
+	offset = get_u48be(&rawmap[4]);
+	length = (codec == COMPRESSION_NONE) ? m_hunkbytes : get_u24be(&rawmap[1]);
+	crc16 = get_u16be(&rawmap[10]);
+	return length > 0 && length <= m_hunkbytes;
+}
+
 bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
 {
 	wasm_read_open();
@@ -4471,23 +4492,12 @@ bool chd_file::wasm_read_ahead(uint32_t first, uint32_t count)
 				continue;
 			if (slot.hunk != ~uint32_t(0) && slot.hunk >= first)
 				break;
-			uint8_t const *rawmap = &m_rawmap[size_t(m_mapentrybytes) * hunknum];
-			if (rawmap[0] == COMPRESSION_SELF)
-			{
-				uint32_t target;
-				if (self_target(get_u48be(&rawmap[4]), target))
-					continue;
-				rawmap = &m_rawmap[size_t(m_mapentrybytes) * target];
-			}
-			uint8_t const type = rawmap[0];
-			if (type > COMPRESSION_NONE || (type <= COMPRESSION_TYPE_3 && (!m_decompressor[type] || m_decompressor[type]->lossy())))
-				continue;
-			uint64_t const blockoffs = get_u48be(&rawmap[4]);
-			uint32_t const blocklen = (type == COMPRESSION_NONE) ? m_hunkbytes : get_u24be(&rawmap[1]);
-			if (blocklen == 0 || blocklen > m_hunkbytes || blockoffs > filelen || blocklen > filelen - blockoffs)
+			uint32_t codec, length, crc16;
+			uint64_t offset;
+			if (!wasm_hunk_place(uint32_t(hunknum), codec, offset, length, crc16) || offset > filelen || length > filelen - offset)
 				continue;
 			slot = wasm_ahead_slot{ uint32_t(hunknum), 0, 0 };
-			wasm_rd_submit_at(this, uint32_t(hunknum), type, double(blockoffs), blocklen, get_u16be(&rawmap[10]));
+			wasm_rd_submit_at(this, uint32_t(hunknum), codec, double(offset), length, crc16);
 		}
 		m_wasm_queued = end;
 	}

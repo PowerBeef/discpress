@@ -63,6 +63,7 @@ The paths mirror MAME's, so every file can be compared with its original. **[`ma
 | `3rdparty/flac` (libFLAC, 14 `.c` files and headers; 48 files total) | FLAC 1.4.3, as bundled by MAME | BSD-3-Clause, Xiph.Org ([`COPYING.Xiph`](mame/3rdparty/flac/COPYING.Xiph)) |
 | `3rdparty/zstd/lib` | Zstandard 1.5.5, as bundled by MAME | BSD-3-Clause, chosen from its BSD/GPLv2 dual license ([`LICENSE`](mame/3rdparty/zstd/LICENSE)) |
 | `../libdeflate` (outside `mame/`) | libdeflate 1.24's raw deflate compressor, for `--libdeflate`, `--ultra`, `cdfl` subcode, and CSO v1/v2, and its decompressor ([`libdeflate/README.md`](libdeflate/README.md)) | MIT ([`COPYING`](libdeflate/COPYING)) |
+| `../lz4` (outside `mame/`) | LZ4 1.10.0, for the blocks of ZSO and CSO v2 files, in the browser build only ([`lz4/README.md`](lz4/README.md)) | BSD-2-Clause ([`LICENSE`](lz4/LICENSE)) |
 | `../libm` (outside `mame/`) | `cosf` and `log` from Arm optimized-routines, for libFLAC ([`libm/README.md`](libm/README.md)) | MIT ([`LICENSE`](libm/LICENSE)) |
 
 ## Rules & workflows
