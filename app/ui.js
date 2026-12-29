@@ -6043,7 +6043,8 @@ function redumpMatch(job, files) {
     var entry = names.length > 1 ? Object.assign({}, hit.e, { alternatives: names }) : hit.e;
     job.ident = Object.assign({}, id, { sys: hit.e.sys, entry: entry, name: hit.e.name, method: 'hash', serial: id.serial || hit.e.serial });
     if (job.baseIdent !== undefined) job.baseIdent = job.ident;
-    applyIdent(job, true);
+    // (a new CHD checked before its card's checksum was there: its files get the name, too)
+    if (job.kind === 'create') renameOutputs(job); else applyIdent(job, true);
     return;
   }
   // not Redump's: the file Redump lists for the identified release differs

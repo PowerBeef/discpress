@@ -97,6 +97,20 @@ test('converting starts before the checksum finishes, and results are renamed af
   }
 });
 
+// Verify compares the new CHD with the database, too. When it was there before the checksum, the card got the release's
+// name, but its file kept the provisional one, also after the checksum
+test('a new CHD that is verified before the checksum finishes gets the name of its release', async ({ app }) => {
+  await app.open({ settings: { target: 'universal', verifyAfter: true }, testdb: true, debug: { crcDelay: 6000 } });
+  await app.add(fx.add);
+  const card = app.job('verified');
+  await expect(card.locator('.ident-check')).toBeVisible();
+  await card.locator('.job-foot button.primary').click();
+  await expect(card.locator('.result')).toContainText('Verified', { timeout: 30_000 });
+  await expect(card.locator('.result .out .nm')).toContainText(`${fx.name}.chd`);
+  await expect(card.locator('.ident-check')).toHaveCount(0, { timeout: 30_000 });
+  await expect(card.locator('.result .out .nm')).toContainText(`${fx.name}.chd`);
+});
+
 // A finished card removed while its checksum still ran: the checksum's rename then recorded results
 // already deleted, which the next visit listed under "From your last visit" (audit 2026-10-05, L4)
 test('a card removed while its checksum runs leaves no record of its results', async ({ app, page }) => {
