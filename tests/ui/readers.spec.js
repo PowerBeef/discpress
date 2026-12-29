@@ -1,8 +1,9 @@
 // Damaged files of each kind the page reads itself rather than chdman (CisoStore, PbpStore and EcmStore in
-// app/worker/stores.js; zipEntries, Unzip, ccdToCue and scanSub in app/ui.js): made from the fixtures by a seeded
-// random generator, cut short, with header fields set to extremes, and with bytes changed. Whatever they hold, each
-// must end as a card that says what is wrong, or as a conversion that finishes or fails with a message: never an
-// uncaught exception, a console error (the fixture checks both) or a card left waiting.
+// app/worker/stores.js; zipEntries and Unzip in app/archives.js; ccdToCue and scanSub in app/ui.js): made from
+// the fixtures by a seeded random generator, cut short, with header fields set to extremes, and with bytes
+// changed. Whatever they hold, each must end as a card that says what is wrong, or as a conversion that finishes
+// or fails with a message: never an uncaught exception, a console error (the fixture checks both) or a card left
+// waiting.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';

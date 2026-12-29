@@ -1,6 +1,6 @@
 # App Layer Rules (`app/CLAUDE.md`)
 
-Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker/`, `style.css`, `help.html`) and how they assemble into `dist/discpress.html`.
+Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `archives.js`, `worker/`, `style.css`, `help.html`) and how they assemble into `dist/discpress.html`.
 
 ## Single-File Assembly (`scripts/assemble.py`)
 
@@ -8,7 +8,7 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker/`, `s
 
 - `/*STYLE*/` ← `app/style.css`
 - `<!--HELP-->` ← `app/help.html`, with `/*DBVER*/` (database version) and `/*VERSION*/` (root `VERSION`) substituted (contains `#patchBox` / `#patchPre`, lazily populated by `loadPatch()`)
-- `/*UI*/` ← `app/ui.js`, with `/*IDENT*/` (`app/ident.js`), `/*QUIRKS*/` (`app/quirks.js`), `/*VERSION*/` (root `VERSION`), and `/*ENGINE_SHA*/` (first 12 hex chars of `engine-sources.sha256`, or `'dev'`) substituted; `/*GAMEFACTS*/{}` inside `ident.js` ← validated JSON built from `db/facts/*.tsv` (`game_facts`; schema and licensing rules live in `db/facts/README.md` and `discpress-db-and-brand`)
+- `/*UI*/` ← `app/ui.js`, with `/*IDENT*/` (`app/ident.js`), `/*QUIRKS*/` (`app/quirks.js`), `/*ARCHIVES*/` (`app/archives.js`), `/*VERSION*/` (root `VERSION`), and `/*ENGINE_SHA*/` (first 12 hex chars of `engine-sources.sha256`, or `'dev'`) substituted; `/*GAMEFACTS*/{}` inside `ident.js` ← validated JSON built from `db/facts/*.tsv` (`game_facts`; schema and licensing rules live in `db/facts/README.md` and `discpress-db-and-brand`)
 - `/*WORKER*/` + `/*WORKER_CRC*/` ← Emscripten glue `build/chdman.js` + the files of `app/worker/` joined in the order of `scripts/worker_source.py`, embedded as `text/plain` with its CRC-32 in `data-crc` (verified at runtime by `Engine.workerUrl()` before creating the Blob URL)
 - `/*WASM_SIMD*/`, `/*WASM_BASE*/`, `/*PATCH*/`, `/*GAMEDB*/` ← gzip (`mtime=0`, OS byte `3`) + base64 payloads (plus `/*SIMD_SIZE*/`, `/*BASE_SIZE*/`, `/*PATCH_SIZE*/`, `/*DB_SIZE*/`):
   - `/*GAMEDB*/` packs `db/db.json.gz` compiled into the compact columnar binary format `DPDB\x02` (`encode_gamedb_bin`), then gzipped and base64-encoded
@@ -17,12 +17,12 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker/`, `s
 
 **Hard syntax rules:**
 - Plain ES5-style browser JS (`var`/functions, no modules/imports).
-- No inlined JS (`ui.js`, `ident.js`, `quirks.js`, `worker/*.js`) may contain `</script`, `<!--`, or `<script` (case-insensitive).
+- No inlined JS (`ui.js`, `ident.js`, `quirks.js`, `archives.js`, `worker/*.js`) may contain `</script`, `<!--`, or `<script` (case-insensitive).
 - `app/style.css` may not contain `</style`.
 - `app/worker/core.js` must open with its header comment (`/* chdman web worker:`) because `scripts/extract-build.py` uses it as a fallback boundary when `app/worker/` has been edited since `dist/discpress.html` was last built.
 - `ui.js` selects the SIMD or baseline wasm at runtime via `WebAssembly.validate`.
 
-## Main Thread Architecture (`app/ui.js` & `app/quirks.js`)
+## Main Thread Architecture (`app/ui.js`, `app/quirks.js` & `app/archives.js`)
 
 `app/ui.js` is one IIFE owning the job model, CLI builder, OPFS bookkeeping (`Store`), persistent handles (`HandleStore`), settings, recovery, and worker orchestration (`Engine`):
 
@@ -36,7 +36,7 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `worker/`, `s
   - Original Xbox `.iso` (XGD1 `0x18300000` or un-scrubbed XISO `0`) defaults to creating a scrubbed `.xiso.iso` for `xemu` via pure-JS `xiso-repack` (preserving exact XDVDFS AVL trees and `FILETIME`).
   - ECM `<name>.ecm` stands for `<name>` (referenced by a descriptor or a lone `.bin` via `trackFile`), flagged `ecm`.
   - PS1 `EBOOT.PBP` creates one job per disc; `sniffPbp` reads each disc's TOC into a cue sheet and flags the image `pbp`.
-  - `.zip` and `.7z` archives join the picked file list (`zipEntries`, `un7zEntries`): worker-side streaming into OPFS `chdman-unzip/` (else memory up to `UNZIP_MEM_MAX`) through a `FileSink`, which verifies CRC-32s with the engine's `crc32` and pre-seeds `crcCache`.
+  - `.zip` and `.7z` archives join the picked file list (`zipEntries`, `un7zEntries` in `app/archives.js`): worker-side streaming into OPFS `chdman-unzip/` (else memory up to `UNZIP_MEM_MAX`) through a `FileSink`, which verifies CRC-32s with the engine's `crc32` and pre-seeds `crcCache`.
   - Unsupported formats (`UNSUPPORTED`: `.mdx`, `.isz`, `.hdi`, `.nhd`, `.vhd`, `.rar`) produce an explanatory card instead of being ignored.
 - **Target Environments, CHD Auditor & Reversible Repairs:**
   - `#targetSelect` in `#chips` (mirrored by `#setTarget` in `#settings`) selects one of 7 `TARGETS` (`auto` by default, `universal`, `fast-universal`, `esde-modern`, `handheld-linux`, `mister`, `legacy`), coordinating default preset, PS2 CD/DVD mode, reversible layout repairs, `--keepcue`, and `.m3u` folder layouts (`flat`, `esde`, `discs`, `minui`); `settings.folderLayout` (`flat`, `tree`, `console` via `CONSOLE_DIRS`) controls folder organization.

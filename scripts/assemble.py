@@ -235,10 +235,11 @@ ident_src = replace_once(rd(os.path.join(A, 'ident.js')),
 ui_src = replace_once(rd(os.path.join(A, 'ui.js')), {
     '/*IDENT*/': ident_src,
     '/*QUIRKS*/': rd(os.path.join(A, 'quirks.js')),
+    '/*ARCHIVES*/': rd(os.path.join(A, 'archives.js')),
     '/*VERSION*/': app_ver,
     '/*ENGINE_SHA*/': engine_sha,
 }, 'app/ui.js')
-ui = inline_script(ui_src, 'app/ui.js + app/ident.js + app/quirks.js')
+ui = inline_script(ui_src, 'app/ui.js + app/ident.js + app/quirks.js + app/archives.js')
 style = rd(os.path.join(A, 'style.css'))
 check('</style' not in style.lower(), '</style in app/style.css')
 
