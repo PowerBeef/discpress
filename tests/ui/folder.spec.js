@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect, fixture } from '../support/app.js';
 import { FIXTURES } from '../support/paths.js';
+import { rom, xmlDat } from '../support/dat.js';
 import { chdman, nativeChdman, reference, sharedCopy } from '../support/native.js';
+import { makeZip } from '../support/zip.js';
 
 function fakeFolder(delay = 0) {
   const files = new Map(); // name -> Uint8Array
@@ -377,4 +379,25 @@ test('a large result is saved through the save dialog, and one closed without sa
   await page.click('#clearDone');
   expect(asked).toHaveLength(1); // saved: not asked again
   await expect(app.jobs()).toHaveCount(0);
+});
+
+// Files in a folder are named when they are created, so the checksums that name the disc are needed before: those of
+// the tracks of one .bin in a zip, which only its unpacked file gives
+test('discs in zips are named after their checksums before they are written into the folder', async ({ app, page }, testInfo) => {
+  const GAME = 'Metal Gear Solid (DAT Test) (Disc 1)', tracks = [1, 2].map(n => `mgs disc1 (Track ${n}).bin`), data = tracks.map(n => fs.readFileSync(path.join(FIXTURES, n)));
+  const at = data[0].length / 2352, msf = [at / 4500, at / 75 % 60, at % 75].map(n => String(Math.floor(n)).padStart(2, '0')).join(':');
+  const dir = testInfo.outputPath('zips'), add = ['tracks.dat', 'first.zip', 'second.zip', 'twine.zip'].map(n => path.join(dir, n));
+  fs.mkdirSync(dir);
+  fs.writeFileSync(add[0], xmlDat('Sony - PlayStation (Test)', [{ name: GAME, roms: tracks.map((n, i) => rom(`${GAME} (Track ${i + 1}).bin`, n)) }]));
+  const cue = n => Buffer.from(`FILE "${n}.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 ${msf}\n`);
+  fs.writeFileSync(add[1], makeZip([{ name: 'first.iso', data: fs.readFileSync(path.join(FIXTURES, 'homebrew.iso')) }]));
+  fs.writeFileSync(add[2], makeZip([{ name: 'second.cue', data: cue('second') }, { name: 'second.bin', data: Buffer.concat(data) }]));
+  fs.writeFileSync(add[3], makeZip(['twine.cue', 'twine.bin'].map(n => ({ name: n, data: fs.readFileSync(path.join(FIXTURES, n)) }))));
+  await page.addInitScript(fakeFolder);
+  await app.open({ settings: { storage: 'folder', threads: 2, target: 'universal' } });
+  await app.add(add);
+  await expect(app.jobs()).toHaveCount(3);
+  await page.click('#startAll');
+  for (const t of ['first', 'second', 'twine']) await app.waitState(app.job(t), 'done');
+  expect(await page.evaluate(() => [...window.__folder.keys()].sort())).toEqual(['007 - The World Is Not Enough (USA).chd', 'first.chd', GAME + '.chd'].sort());
 });
