@@ -38,9 +38,9 @@
 
 ## Get started
 
-[Download the offline app](https://github.com/PowerBeef/discpress/releases/latest/download/discpress.html) (one HTML file, 3.3 MiB) and open it in your browser, or [use the same app online](https://powerbeef.github.io/discpress/). **On iPhone and iPad, open the online version in Safari**, especially for large games.
+[Download the offline app](https://github.com/PowerBeef/discpress/releases/latest/download/discpress.html) (one HTML file, 3.5 MiB) and open it in your browser, or [use the same app online](https://powerbeef.github.io/discpress/). **On iPhone and iPad, open the online version in Safari**, especially for large games.
 
-1. Drop files on the page or use **Choose files**. Add the `.cue` or `.gdi` with **every** track it references. For a DVD, start with the `.iso`.
+1. Drop files on the page or use **Choose files**. Add the `.cue` or `.gdi` with **every** track it references. For a DVD, start with the `.iso`. A ZIP or 7z archive works too.
 2. **Check the title and target.** Leave **Automatic** selected for per-disc compression. Review any warnings. Use **Options** to change compression, output name or format.
 3. Choose **Create CHD** for one disc or **Start all** for the ready games in a batch.
 4. Use **Verify** to check the CHD against its stored checksums. Save it with **Download** or **Save to Files**. If you chose an output folder, look there. Keep your originals until you’ve checked the saved copy.
@@ -114,7 +114,7 @@ Open **Settings** and expand the browser and operating system name. The summary 
   </picture>
 </p>
 
-<p align="center"><sub>Captured in Chromium with Android emulation and a synthetic PSP disc. Your device may report different values.</sub></p>
+<p align="center"><sub>Captured in Chromium emulating an eight-core Android phone, with a synthetic PSP disc. Your device may report different values.</sub></p>
 
 </details>
 
@@ -163,7 +163,7 @@ Open **Options → Compression** on any disc being converted to CHD. The **Autom
 | **Nearly as small, faster** | Use the balanced preset that Automatic picks for supported game discs. |
 | **Faster to create** | Prioritize speed. On PSP, this uses Deflate and can produce a larger file. |
 
-For the smallest possible file, use **Advanced** with `--ultra --libdeflate`. In our tests it took 6 to 15 times longer than the standard settings to save less than 1%.
+For the smallest possible file, use **Advanced** with `--ultra --libdeflate`. In our tests it took 13 to 24 times longer than the standard settings to save at most 1.5%.
 
 Choose **Faster to load (Zstd)** only if your emulator supports it. **No compression** is useful for some older players, but uncompressed CHDs lack a stored data checksum for Verify.
 
@@ -198,7 +198,7 @@ Discpress gives disc-switching advice for PS2, PSP, 3DO and Neo Geo CD instead o
 | DVD or PSP image (`.iso`, `.cso`, `.zso`) | Create a DVD CHD, or choose **Options → Output format** for CSO v1, CSO v2 or ZSO. |
 | Original Xbox ISO | A recognized Xbox ISO defaults to a scrubbed `.xiso.iso` for xemu. Keep the original full image. |
 | Existing CHD | Select **Extract**, choose a format under **Save as**, then press **Extract**. For a child CHD, add its parent CHD too. |
-| ZIP or 7z archive | Add the archive directly. Include the descriptor and all tracks inside it. |
+| ZIP or 7z archive | Add the archive directly. Include the descriptor and all tracks inside it. Discpress unpacks each disc when you convert it. |
 
 If an identified **PS2 DVD** is set to CD for compatibility, choose **Options → Create as → DVD CHD** to see the compressed ISO choices.
 
@@ -208,6 +208,7 @@ If an identified **PS2 DVD** is set to CD for compatibility, choose **Options �
 - **Disc images** include Nero `.nrg`, CloneCD `.ccd` with `.img` and optional `.sub`, Alcohol v1 `.mds` with `.mdf`, and DiscJuggler `.cdi`. Multi-session Dreamcast CDI images default to CUE/BIN extraction.
 - **Audio tracks** can use FLAC, WAV/RF64, AIFF, Ogg Vorbis or MP3 with a cue sheet. Discpress also reads cue-style GOG `.ins` files. Converting lossy audio to CHD cannot restore discarded samples.
 - **Packed images** include `.bin.ecm`, CSO, ZSO and unencrypted Popstation `EBOOT.PBP`. Multi-disc PBPs get one card per disc.
+- **ZIP and 7z archives** need free browser storage for up to two unpacked discs. Discpress deletes each one when its result is ready. A 7z file with a cue sheet often has to be unpacked before its game appears, and a card shows the progress. CHD, PBP, ECM, CSO, NRG, CDI, MDF and audio files in archives are unpacked when you add them.
 - **Unpack first** for RAR or encrypted archives. Convert MDX, MDS v2 and ISZ to a supported disc image first. Encrypted PlayStation Store PBPs are unsupported.
 - **Other media** include raw hard disk images and compatible LaserDisc AVI files. Use **Advanced** for explicit `createhd` or `createld` parameters.
 
@@ -217,7 +218,7 @@ If an identified **PS2 DVD** is set to CD for compatibility, choose **Options �
 <summary><b>Extract a CHD or prepare a file for a hardware loader</b></summary>
 
 - **CD** offers Redump-style CUE/BIN, one combined BIN, separate track files, GDI or TOC/BIN. **GD-ROM** offers GDI with tracks or Redump-style CUE/BIN.
-- **DVD** offers ISO, CSO v1, CSO v2 or ZSO. Discpress uses 2,048-byte blocks for CSO and ZSO. Check which variant your PSP, Vita or PS2 loader accepts.
+- **DVD** offers ISO, CSO v1, CSO v2 or ZSO. Discpress uses 2,048-byte blocks for CSO and ZSO, and unpacks each block again to check it. Check which variant your PSP, Vita or PS2 loader accepts.
 - **Hard disk**, **LaserDisc** and **raw** CHDs extract to IMG, AVI and RAW respectively.
 
 Extraction can only reproduce what the CHD contains. For extra cue metadata, enable **Settings → Keep the cue sheet in CD CHDs** before creating the CHD. Discpress omits this tag for some systems, including Saturn, Sega CD and PC Engine CD, for emulator compatibility.
@@ -261,7 +262,7 @@ Drop existing CHDs to inspect their headers, metadata and track layouts against 
 
 The bundled Redump catalog contains **34,456 entries** in 18 system groups (2026.11.14). A serial number can suggest a title even when the disc’s checksums differ.
 
-**To check every track**, add a matching Redump or No-Intro catalog (`.dat`, `.xml` or a ZIP containing either) under **Settings → Your DAT files**. Discpress compares supported source images before conversion and checks existing optical CHDs when you run **Verify**.
+**To check every track**, add a matching Redump or No-Intro catalog (`.dat`, `.xml` or a ZIP containing either) under **Settings → Your DAT files**. Discpress compares supported source images before or during conversion and checks existing optical CHDs when you run **Verify**.
 
 While a large catalog loads, you can choose **Cancel import** to keep the existing catalog. If the browser can’t store your catalog, add it again on your next visit.
 
@@ -321,7 +322,7 @@ Check the storage indicator before starting. With **Automatic** storage, Discpre
 **Stopped during compression?** Compressed CHD creation can resume after the first checkpoint when the browser provides private storage (OPFS). Discpress keeps the last checkpoint until it confirms the finished result is stored.
 
 1. Reopen the same version of Discpress in the same browser and location.
-2. Under **Resume interrupted conversion**, select **Choose files to resume** and add all the original files.
+2. Under **Resume interrupted conversion**, select **Choose files to resume** and add all the original files, or the same archive.
 3. Restore the original conversion settings and select **Resume CHD**. Discpress checks the source files before reusing saved progress. Changed files or settings can cause a fresh start.
 
 Direct folder writes, memory-only jobs, uncompressed creation, extraction, repairs and other output formats require a fresh start after a reload.
