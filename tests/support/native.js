@@ -152,9 +152,11 @@ export function engineExtract(command, chd, outName, extra = []) {
 
 /**
  * Copy a file to a path that tests of other browsers may use at once (a CHD in the fixtures' chd/):
- * written aside, then renamed, so no test reads it half written.
+ * written aside, then renamed, so no test reads it half written. One that is there already stays: browsers
+ * refuse to read on in a file that was replaced since it was picked.
  */
 export function sharedCopy(src, dst) {
+  if (fs.existsSync(dst) && fs.readFileSync(src).equals(fs.readFileSync(dst))) return;
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   const part = `${dst}.${process.pid}.tmp`;
   fs.copyFileSync(src, part);
