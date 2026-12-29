@@ -37,7 +37,8 @@ for (const theme of ['light', 'dark']) {
     const archive = testInfo.outputPath('lone.7z');
     fs.writeFileSync(archive, make7z([['twine.bin', 'twine.cue'].map(name => ({ name, data: fs.readFileSync(path.join(FIXTURES, name)) }))]));
     await app.add([archive]);
-    await expect(page.locator('#opening')).toBeVisible();
+    // (not toBeVisible: once axe has run, Playwright's Firefox crashes when it waits for an element, on any page like this)
+    await expect.poll(() => page.evaluate(() => !!document.querySelector('#opening'))).toBe(true);
     found.opening = await audit(page, `${theme}-opening`);
     await page.evaluate(() => { window.__opened = true; });
     await app.settled(app.job('twine'));
