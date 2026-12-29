@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import { test, expect } from '../support/app.js';
 import { FIXTURES } from '../support/paths.js';
 import { info, nativeChdman, sha1File } from '../support/native.js';
+import { make7z } from '../support/sevenzip.js';
 import { makeAiffFromPcm, makeExtensibleWav24, makeFlacFromPcm, makeMdsV1, makeMinimalMp3, makePcm } from '../support/images.js';
 
 function genDir(sub) {
@@ -22,88 +23,6 @@ function genDir(sub) {
 
 function sha1Buf(buf) {
   return crypto.createHash('sha1').update(buf).digest('hex');
-}
-
-function crc32(buf) {
-  let c = 0xFFFFFFFF;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-  }
-  return (c ^ 0xFFFFFFFF) >>> 0;
-}
-
-/* ---- Minimal valid .7z builder (Copy method, Public Domain 7z format spec) ---- */
-function enc7zU64(v) {
-  let n = BigInt(v);
-  if (n < 0x80n) return Buffer.from([Number(n)]);
-  let mask = 0x80, extra = [];
-  for (let i = 1; i <= 8; i++) {
-    const limit = 1n << BigInt(7 * i + (8 - i));
-    if (n < limit || i === 8) {
-      const top = i === 8 ? 0 : Number(n >> BigInt(8 * i));
-      const first = (0xFF << (8 - i)) & 0xFF | top;
-      for (let b = 0; b < i; b++) extra.push(Number((n >> BigInt(8 * b)) & 0xFFn));
-      return Buffer.from([first, ...extra]);
-    }
-    mask >>= 1;
-  }
-}
-function make7z(entries) {
-  // Single solid folder using Copy (method 0x00)
-  const payload = Buffer.concat(entries.map(e => e.data));
-  const h = [];
-  const push = (...b) => h.push(Buffer.from(b));
-  push(0x01); // kHeader
-  push(0x04); // kMainStreamsInfo
-  push(0x06); // kPackInfo
-  h.push(enc7zU64(0)); // packPos = 0
-  h.push(enc7zU64(1)); // numPackStreams = 1
-  push(0x09); h.push(enc7zU64(payload.length)); // kSize
-  push(0x00); // kEnd PackInfo
-  push(0x07); // kUnpackInfo
-  push(0x0B); // kFolder
-  h.push(enc7zU64(1)); // numFolders = 1
-  push(0x00); // external = 0
-  push(0x01); // numCoders = 1
-  push(0x01, 0x00); // idSize=1, Copy=0x00
-  push(0x0C); h.push(enc7zU64(payload.length)); // kCodersUnpackSize
-  push(0x00); // kEnd UnpackInfo
-  push(0x08); // kSubStreamsInfo
-  push(0x0D); h.push(enc7zU64(entries.length)); // kNumUnpackStream
-  if (entries.length > 1) {
-    push(0x09); // kSize (n - 1 sizes)
-    for (let i = 0; i < entries.length - 1; i++) h.push(enc7zU64(entries[i].data.length));
-  }
-  push(0x0A, 0x01); // kCRC, AllAreDefined=1
-  for (const e of entries) {
-    const cb = Buffer.alloc(4);
-    cb.writeUInt32LE(crc32(e.data), 0);
-    h.push(cb);
-  }
-  push(0x00); // kEnd SubStreamsInfo
-  push(0x00); // kEnd MainStreamsInfo
-  push(0x05); // kFilesInfo
-  h.push(enc7zU64(entries.length));
-  // kName (0x11)
-  const nameChunks = [Buffer.from([0x00])]; // external=0
-  for (const e of entries) {
-    nameChunks.push(Buffer.from(e.name + '\0', 'utf16le'));
-  }
-  const namesBuf = Buffer.concat(nameChunks);
-  push(0x11); h.push(enc7zU64(namesBuf.length)); h.push(namesBuf);
-  push(0x00); // kEnd FilesInfo
-  push(0x00); // kEnd Header
-  const headerBuf = Buffer.concat(h);
-  const startHdr = Buffer.alloc(32);
-  Buffer.from([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04]).copy(startHdr, 0);
-  const nextHdr = Buffer.alloc(20);
-  nextHdr.writeBigUInt64LE(BigInt(payload.length), 0);
-  nextHdr.writeBigUInt64LE(BigInt(headerBuf.length), 8);
-  nextHdr.writeUInt32LE(crc32(headerBuf), 16);
-  startHdr.writeUInt32LE(crc32(nextHdr), 8);
-  nextHdr.copy(startHdr, 12);
-  return Buffer.concat([startHdr, payload, headerBuf]);
 }
 
 /* ---- Minimal DiscJuggler .cdi v3.5 builder ---- */
@@ -247,7 +166,7 @@ test('streaming .7z archive unpacks seamlessly and produces a byte-identical CHD
   const dir = genDir('sevenzip');
   const bin = fs.readFileSync(path.join(FIXTURES, 'lone.bin'));
   const cue = Buffer.from('FILE "lone.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n', 'ascii');
-  fs.writeFileSync(path.join(dir, 'disc.7z'), make7z([{ name: 'disc.cue', data: cue }, { name: 'lone.bin', data: bin }]));
+  fs.writeFileSync(path.join(dir, 'disc.7z'), make7z([[{ name: 'disc.cue', data: cue }, { name: 'lone.bin', data: bin }]]));
   fs.writeFileSync(path.join(dir, 'disc.cue'), cue);
   fs.writeFileSync(path.join(dir, 'lone.bin'), bin);
 

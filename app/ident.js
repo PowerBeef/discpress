@@ -444,6 +444,13 @@ async function crcHere(blob, start, end, onProgress) {
 // file, which only a worker can unpack
 // given: says when it isn't needed any more, as a conversion gives it
 function crcOf(blob, start, end, onProgress, how, given) {
+  if (blob.packed) {
+    var h = Unpacked.hold([blob]);
+    return h.ready.then(function () { return crcOfFile(blob, start, end, onProgress, how, given); }).finally(h.release);
+  }
+  return crcOfFile(blob, start, end, onProgress, how, given);
+}
+function crcOfFile(blob, start, end, onProgress, how, given) {
   // a checksum stopped for the device's speed test (pauseChecksums) starts over once the test is done
   var run = function () {
     // not while the speed test measures (one that starts meanwhile is stopped by pauseChecksums)
@@ -496,7 +503,7 @@ function crcCached(blob, start, end, onProgress, how, job) {
   if (fresh) c = crcEntry(blob, start, end, how);
   c.asked = true;
   if (!c.tell) c.tell = onProgress;
-  if (fresh && job && sumsWait(job) && (!how || how === 'ciso')) c.lent = job;
+  if (fresh && job && sumsWait(job, blob) && (!how || how === 'ciso')) c.lent = job;
   else if (fresh) crcCompute(c);
   if (c.lent) crcWaits(c.lent);
   return c.promise;
@@ -566,7 +573,7 @@ function crcWorker(blob, start, end, onProgress, how) {
       var pbp = /^pbp@(\d+):(\d+)$/.exec(how || ''); // a PS1 PBP's disc: its header's offset and its sectors
       var stride = how && how.indexOf('stride:') === 0 ? JSON.parse(how.slice(7)) : null;
       Engine.post(w, {
-        type: 'crc', blob: blob, start: start || 0, end: end,
+        type: 'crc', blob: blob.packed ? Unpacked.file(blob) : blob, start: start || 0, end: end,
         ciso: how === 'ciso', ecm: how === 'ecm', audio: how === 'audio', stride: stride,
         pbp: pbp ? { at: +pbp[1], sectors: +pbp[2] } : null, debugSlow: DEBUG.crcSlow
       }); // with the compiled module, for zlib's crc32

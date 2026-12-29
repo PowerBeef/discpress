@@ -60,14 +60,19 @@ test('files a zip can’t give back get a card that says why; the others are add
   ]);
   await app.open();
   await app.add([zip]);
-  await expect(app.jobs()).toHaveCount(2);
+  await expect(app.jobs()).toHaveCount(4);
   const bad = app.job('mixed');
-  await expect(bad.locator('.note.err')).toContainText('3 files in this zip can’t be converted.');
-  await expect(bad.locator('.note.err')).toContainText('bomb.iso is damaged in the zip: it holds more than the zip says');
-  await expect(bad.locator('.note.err')).toContainText('broken.iso is damaged in the zip: its checksum doesn’t match');
-  await expect(bad.locator('.note.err')).toContainText('packed.iso uses LZMA compression');
+  await expect(bad.locator('.note.err')).toContainText('1 file in this zip can’t be converted. packed.iso uses LZMA compression');
   await expect(bad.locator('.job-foot')).toContainText('Can’t convert');
   await app.settled(app.job('twine'));
+  // damage shows when the file is unpacked, before anything is converted
+  for (const [title, why] of [['broken', 'its checksum doesn’t match'], ['bomb', 'it holds more than the zip says']]) {
+    const card = app.job(title);
+    await app.settled(card);
+    await card.locator('.job-foot button.primary').click();
+    await app.waitState(card, 'error');
+    await expect(card.locator('.note.err')).toContainText(`${title}.iso is damaged in the zip: ${why}`);
+  }
 });
 
 // The browser's storage full while a deflated file is unpacked (DEBUG.unzipFull): the card says so, and
@@ -78,12 +83,16 @@ test('a zip whose files fill the browser’s storage gets a card that says so, a
   const zip = writeZip('twine full.zip', fx.add.map(n => ({ name: n, data: read(n) })));
   await app.open({ debug: { unzipFull: true } });
   await app.add([zip]);
-  await expect(app.job('twine full').locator('.note.err')).toContainText('twine.bin could not be unpacked (the browser’s storage is full)');
+  const card = app.job('twine');
+  await app.settled(card);
+  await card.locator('.job-foot button.primary').click();
+  await app.waitState(card, 'error');
+  await expect(card.locator('.note.err')).toContainText('twine.bin could not be unpacked (the browser’s storage is full)');
   const left = await page.evaluate(async () => {
     const files = async d => { let n = 0; for await (const h of d.values()) n += h.kind === 'file' ? 1 : await files(h); return n; };
     try { return await files(await (await navigator.storage.getDirectory()).getDirectoryHandle('chdman-unzip')); } catch (e) { return 0; }
   });
-  expect(left).toBe(1); // twine.cue, unpacked; not twine.bin
+  expect(left).toBe(0); // (the cue sheet is unpacked into memory)
 });
 
 test('a file that is not a zip gets a card', async ({ app }) => {

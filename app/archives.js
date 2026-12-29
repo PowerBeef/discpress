@@ -1,12 +1,19 @@
 /* ============================================================
-   zip archives
-   A zip's files join the list as if picked one by one (their paths inside the zip, under its name).
-   Stored files are read in place, as slices of the zip; deflated ones are unpacked first, into private
-   storage (chdman-unzip/<visit>, like results, cleared once the visit is over), else into memory up to
-   UNZIP_MEM_MAX, and their CRC-32 must be the zip's. Other methods and encrypted files are refused.
+   .zip and .7z archives
+   An archive's files join the list as if picked one by one (their paths inside it, under its name), and its
+   directory tells their names, sizes and CRC-32s. Only what the page must have whole is unpacked at once
+   (UNPACK_FIRST). A disc image is a PackedFile, which stands in for its File: the page reads the sectors that
+   tell the game from it, unpacked from its start. Its job unpacks it when it starts and deletes it when the
+   result is saved (Unpacked), so 100 archives take the space of two discs, not of 100.
+   Files go to private storage (chdman-unzip/<visit>, like results, cleared once the visit is over), else into
+   memory up to UNZIP_MEM_MAX, and their CRC-32 must be the archive's. What a zip stores uncompressed is read in
+   place, and checked before it is converted. Other methods and encrypted files are refused.
    ============================================================ */
 var UNZIP_MEM_MAX = Math.min(1024, device.budget) * 1048576;
 var ZIP_METHODS = { 1: 'Shrink', 6: 'Implode', 9: 'Deflate64', 12: 'BZIP2', 14: 'LZMA', 93: 'Zstandard', 95: 'XZ', 98: 'PPMd' };
+// text, and the formats that a worker opens to tell what they hold
+var UNPACK_FIRST = /^(cue|gdi|toc|ccd|ins|mds|sbi|lsd|dat|xml|chd|pbp|ecm|cso|zso|mdf|cdi|nrg|avi|wav|flac|aif|aiff|aifc|ogg|mp3)$/;
+var SMALL_FILE = 1 << 20; // unpacked into memory
 async function zipBytes(file, at, n) { return new Uint8Array(await file.slice(at, at + n).arrayBuffer()); }
 // the zip's files: [{name, method, csize, usize, crc, local, time, encrypted}], or throws with the reason
 async function zipDirectory(file) {
@@ -53,9 +60,107 @@ async function zipDirectory(file) {
   }
   return out;
 }
+
+/* ---------- a file still in its archive ---------- */
+// ent: { size, crc (hex, '': unknown), time, at and csize (a deflated file of a .zip) or z7 (its entry in a .7z) }
+function PackedFile(archive, name, ent) {
+  this.packed = true;
+  this.fromZip = archive;
+  this.name = name;
+  this.ent = ent;
+  this.size = ent.size;
+  this.lastModified = ent.time;
+  this.windows = new Map(); // what was read lately, in pieces of WINDOW bytes
+  this.head = null;         // its first bytes, if something else in the block of a .7z was unpacked
+  this.stream = null;
+  this.reads = Promise.resolve();
+  if (ent.crc) knownCrc(this, ent.crc);
+}
+PackedFile.WINDOW = 262144;
+PackedFile.prototype.toJSON = function () { return this.size; }; // (checkpointSignature)
+// as much of a Blob as the page uses
+PackedFile.prototype.slice = function (from, to) {
+  var self = this;
+  from = Math.min(from || 0, this.size);
+  to = to == null ? this.size : Math.min(to, this.size);
+  return { size: Math.max(0, to - from), arrayBuffer: function () { return self.read(from, Math.max(from, to)).then(function (b) { return b.buffer; }); } };
+};
+PackedFile.prototype.read = function (from, to) {
+  var self = this, p = this.reads.then(function () {
+    var file = Unpacked.file(self);
+    if (!file) return self.peek(from, to);
+    return file.slice(from, to).arrayBuffer().then(function (b) { return new Uint8Array(b); }, function (e) {
+      if (Unpacked.file(self) === file) throw e;
+      return self.peek(from, to); // (deleted meanwhile)
+    });
+  });
+  this.reads = p.catch(function () { /* the reader's to handle */ });
+  return p;
+};
+PackedFile.prototype.peek = async function (from, to) {
+  if (this.head && to <= this.head.length) return this.head.slice(from, to);
+  if (to - from > PackedFile.WINDOW) return this.unpack(from, to);
+  var out = new Uint8Array(to - from), W = PackedFile.WINDOW * (this.ent.z7 ? 4 : 1); // (each is a pass over the block)
+  for (var at = from - from % W; at < to; at += W) {
+    var b = this.windows.get(at);
+    if (!b) {
+      b = await this.unpack(at, Math.min(at + W, this.size));
+      if (this.windows.size >= 8) this.windows.delete(this.windows.keys().next().value);
+      this.windows.set(at, b);
+    }
+    out.set(b.subarray(Math.max(0, from - at), to - at), Math.max(0, at - from));
+  }
+  return out;
+};
+// its bytes from `from` to `to`, unpacked from its start, or from where the last read of a zip's file ended
+PackedFile.prototype.unpack = async function (from, to) {
+  if (this.ent.z7) return (await from7z(this.fromZip, [], [{ idx: this.ent.z7.idx, at: from, len: to - from }])).ranges[0];
+  var s = this.stream, out = new Uint8Array(to - from), have = 0;
+  if (!s || s.pos > from) {
+    this.close();
+    s = this.stream = { pos: 0, rest: null, reader: this.fromZip.slice(this.ent.at, this.ent.at + this.ent.csize).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader() };
+  }
+  try {
+    while (have < out.length) {
+      var b = s.rest, at = from + have - s.pos;
+      s.rest = null;
+      if (!b) {
+        var r = await s.reader.read();
+        if (r.done) throw new Error('its data ends early');
+        b = r.value;
+      }
+      var n = Math.max(0, Math.min(b.length - at, out.length - have));
+      if (n) out.set(b.subarray(at, at + n), have);
+      have += n;
+      if (n && at + n < b.length) { s.rest = b.subarray(at + n); s.pos += at + n; } else s.pos += b.length;
+    }
+  } catch (e) {
+    this.close();
+    throw new Error(this.name + ' is damaged in the zip: ' + (e && e.message || e));
+  }
+  return out;
+};
+PackedFile.prototype.close = function () {
+  if (this.stream) this.stream.reader.cancel().catch(function () { /* damaged */ });
+  this.stream = null;
+};
+// what was kept of it to read more of it soon isn't needed any more
+PackedFile.prototype.forget = function () {
+  var self = this;
+  this.reads = this.reads.then(function () { self.close(); self.windows.clear(); self.head = null; });
+};
+function crcHex(crc) { return ('00000000' + crc.toString(16).toUpperCase()).slice(-8); }
+// an archive says what the CRC-32 of a file is, which is checked when the file is unpacked, or before its job uses it
+function knownCrc(file, crc) {
+  crcCache.set(file, new Map([[crcKey(file), Promise.resolve(crc)]]));
+}
+
+/* ---------- unpacking ---------- */
 var Unzip = {
   seq: 0,
+  fresh: new Set(), // the folders of files being added, which no job has yet
   root: async function () { return (await navigator.storage.getDirectory()).getDirectoryHandle('chdman-unzip', { create: true }); },
+  visit: async function () { return (await this.root()).getDirectoryHandle(Store.session); },
   // the files unpacked in visits that are over
   cleanup: async function () {
     var held = await heldLocks(), root, names = [];
@@ -69,145 +174,362 @@ var Unzip = {
   },
   // this visit's unpacked files that no job uses any more
   prune: async function () {
-    var used = new Set();
-    jobs.forEach(function (j) {
-      j.files.forEach(function (f) { if (f.file.unzipDir) used.add(f.file.unzipDir); });
-      if (j.descFile && j.descFile.unzipDir) used.add(j.descFile.unzipDir);
-      if (j.subFile && j.subFile.unzipDir) used.add(j.subFile.unzipDir);
-      if (j.sbi && j.sbi.file.unzipDir) used.add(j.sbi.file.unzipDir);
-    });
-    looseFiles.concat(looseSbi).forEach(function (e) { if (e.file.unzipDir) used.add(e.file.unzipDir); });
+    var used = new Set(this.fresh);
+    jobs.forEach(function (j) { jobFiles(j).forEach(function (f) { used.add(f.unzipDir); }); });
+    looseFiles.concat(looseSbi).forEach(function (e) { used.add(e.file.unzipDir); });
+    Unpacked.changed();
+    Unpacked.sets.forEach(function (s) { s.dirs.forEach(function (d) { used.add(d); }); });
     try {
-      var dir = await (await this.root()).getDirectoryHandle(Store.session), names = [];
+      var dir = await this.visit(), names = [];
       for await (var n of dir.keys()) names.push(n);
       for (var i = 0; i < names.length; i++) if (!used.has(names[i])) { try { await dir.removeEntry(names[i], { recursive: true }); } catch (e) { /* in use */ } }
     } catch (e) { /* nothing unpacked */ }
   },
-  // a deflated file unpacked in a Worker via OPFS createSyncAccessHandle() (unblocks iOS 16.4-25.x,
-  // avoids main-thread stalls, and pre-seeds crcCache with the verified CRC-32)
-  unpack: async function (zip, ent, at, onProgress) {
-    var base_ = ent.name.replace(/^.*\//, ''), id = 'u' + (++this.seq);
+  // a file of a .zip, unpacked by a worker (runUnzip). ctl: { dirs, cancel } (what it writes, and how to stop it)
+  unpack: async function (zip, name, ent, onProgress, ctl) {
+    var id = 'u' + (++this.seq), small = ent.size <= SMALL_FILE;
     await Store.ready;
+    if (!small) { if (ctl) ctl.dirs.push(id); else this.fresh.add(id); }
     var res = await Engine.unpack('unzip', {
-      zip: zip, at: at, csize: ent.csize, usize: ent.usize, crc: ent.crc,
-      baseName: base_, session: Store.session, id: id, useOpfs: Store.available,
-      memMax: UNZIP_MEM_MAX, sizeLabel: fmtBytes(ent.usize), debugUnzipFull: !!DEBUG.unzipFull
-    }, onProgress);
-    var f;
-    if (res.usedOpfs) {
-      var sess = await (await this.root()).getDirectoryHandle(Store.session);
-      var dir = await sess.getDirectoryHandle(id);
-      var fh = await dir.getFileHandle(base_);
-      f = await fh.getFile();
-      f.unzipDir = id;
-    } else {
-      f = new File([res.blob], base_, { lastModified: ent.time });
-    }
-    if (res.crc && typeof crcCache !== 'undefined') {
-      var cm = new Map();
-      cm.set('0:' + f.size + ':', Promise.resolve(res.crc));
-      crcCache.set(f, cm);
-    }
+      zip: zip, at: ent.at, csize: ent.csize, usize: ent.size, crc: parseInt(ent.crc, 16),
+      baseName: name, session: Store.session, id: id, useOpfs: Store.available && !small,
+      memMax: UNZIP_MEM_MAX, sizeLabel: fmtBytes(ent.size), debugUnzipFull: unzipFull()
+    }, onProgress, ctl);
+    return this.file(name, res.usedOpfs ? id : '', res.blob, ent.time, res.crc);
+  },
+  // the File of an unpacked file: in private storage (id: its folder there) or in memory
+  file: async function (name, id, blob, time, crc) {
+    var f = id ? await (await (await (await this.visit()).getDirectoryHandle(id)).getFileHandle(name)).getFile() : new File([blob], name, { lastModified: time });
+    f.unzipDir = id;
+    knownCrc(f, crc);
     return f;
   }
 };
-// a picked .zip's files as picked files ({file, path}), and the reasons some couldn't be read
-async function zipEntries(e) {
-  var zip = e.file, out = [], problems = [], skipped = [];
-  var list;
-  try { list = await zipDirectory(zip); }
-  catch (err) { return { entries: [], problems: ['This zip can\u2019t be read: ' + err.message + '.'], skipped: [] }; }
-  var total = 0, doneBefore = 0;
-  list.forEach(function (ent) { if (ent.method === 8 || ent.method === 0) total += ent.usize; });
-  var progress = function (f) {
-    setChip('chipUnzip', (ent.method ? 'Unpacking ' : 'Checking ') + base(e.path) + ', ' + (total ? Math.floor(100 * (doneBefore + (f || 0) * ent.usize) / total) : 100) + '%', '');
-  };
-  // a CloneCD / DiscImageCreator / redumper subchannel file (.sub or .subcode) goes with its descriptor (PS1 LibCrypt data)
-  var descStems = new Set(list.filter(function (ent) { return /\.(ccd|cue|toc)$/i.test(ent.name); }).map(function (ent) { return ent.name.replace(/\.(ccd|cue|toc)$/i, '').toLowerCase(); }));
-  for (var i = 0; i < list.length; i++) {
-    var ent = list[i], nm = ent.name.replace(/^.*\//, ''), x = ext(nm), path = e.path + '/' + ent.name;
-    var subOfDesc = (x === 'sub' || x === 'subcode') && descStems.has(ent.name.replace(/\.(sub|subcode)$/i, '').toLowerCase());
-    // what the page would ignore anyway isn't unpacked
-    if (/^\._/.test(nm) || /(^|\/)__MACOSX\//.test(ent.name) || (IGNORE.test(x) && !/^(dat|xml)$/.test(x) && !subOfDesc)) { skipped.push(nm); continue; }
-    if (ent.encrypted) { problems.push(nm + ' is encrypted.'); continue; }
-    if (ent.method !== 0 && ent.method !== 8) { problems.push(nm + ' uses ' + (ZIP_METHODS[ent.method] || 'method ' + ent.method) + ' compression, which can\u2019t be read here. Re-zip it with ordinary (Deflate) compression, or unzip it first.'); continue; }
-    var head;
-    try { head = await zipBytes(zip, ent.local, 30); } catch (err) { problems.push(nm + ' can\u2019t be read.'); continue; }
-    if (le32(head, 0) !== 0x04034b50) { problems.push(nm + ' is damaged in the zip.'); continue; }
-    var at = ent.local + 30 + le16(head, 26) + le16(head, 28), file;
-    if (ent.method === 0) {
-      if (at + ent.usize > zip.size) { problems.push(nm + ' is cut short in the zip.'); continue; }
-      file = new File([zip.slice(at, at + ent.usize)], nm, { lastModified: ent.time });
-      // read in place, but checked first, as unpacking checks the others. (crcCached keeps the checksum for
-      // the identification and the DAT check, which would compute it anyway)
-      var got = null;
-      try { got = await crcCached(file, 0, file.size, progress); }
-      catch (err) { problems.push(nm + ' can\u2019t be read.'); continue; }
-      finally { doneBefore += ent.usize; }
-      if (parseInt(got, 16) !== ent.crc >>> 0) { problems.push(nm + ' is damaged in the zip: its checksum doesn\u2019t match.'); continue; }
-    } else {
-      if (typeof DecompressionStream !== 'function') { problems.push(nm + ' is compressed, and this browser can\u2019t unpack it. Unzip it first.'); continue; }
-      try {
-        file = await Unzip.unpack(zip, ent, at, function (n) { progress(n / ent.usize); });
-      } catch (err) { problems.push(err.message); continue; }
-      finally { doneBefore += ent.usize; }
+// files (their entries, as op 'list' of runUn7z gives them) of a .7z, unpacked in one pass over their blocks, and
+// ranges ([{ idx, at, len }]) of others that it passes: { files: [File], ranges: [bytes] }
+async function from7z(archive, files, ranges, onProgress, ctl) {
+  await Store.ready;
+  var want = files.map(function (f) { return { idx: f.idx, id: 'u' + (++Unzip.seq), mem: f.size <= SMALL_FILE }; });
+  want.forEach(function (w) { if (!w.mem) { if (ctl) ctl.dirs.push(w.id); else Unzip.fresh.add(w.id); } });
+  var res = await Engine.unpack('un7z', Object.assign({ op: 'unpack', files: want, ranges: ranges, session: Store.session, useOpfs: Store.available, memMax: UNZIP_MEM_MAX, debugUnzipFull: unzipFull() }, about7z(archive)), onProgress, ctl);
+  var out = [];
+  for (var i = 0; i < files.length; i++) out.push(await Unzip.file(files[i].baseName, res.files[i].stored ? want[i].id : '', res.files[i].blob, archive.lastModified, res.files[i].crc));
+  return { files: out, ranges: res.ranges };
+}
+// tests: storage is full, always, or ('shared') while another disc is unpacked
+function unzipFull() { return DEBUG.unzipFull === 'shared' ? Unpacked.sets.length > 1 : !!DEBUG.unzipFull; }
+function about7z(archive) {
+  return { blob: archive, name: archive.name, maxDicBytes: Math.min(isIOS ? 128 : 256, device.budget / 4) * 1048576 };
+}
+
+// The files that jobs have unpacked, in sets: a job's, with those of other jobs in the same block of a .7z. There are
+// two at most: what the running job reads, and what comes next (unpackNext). One that nothing holds makes room for another
+var Unpacked = {
+  sets: [], waiting: [], removing: Promise.resolve(),
+  max: function () { return Store.available ? 2 : 1; },
+  file: function (f) {
+    var s = this.sets.find(function (x) { return x.files.has(f); });
+    return s ? s.files.get(f) : null;
+  },
+  find: function (files) { return this.sets.find(function (s) { return files.every(function (f) { return s.want.has(f); }); }); },
+  room: function () { return this.sets.length < this.max(); },
+  // the sets that may go: those nothing holds, the one used longest ago first, then those only unpacked ahead
+  spare: function () {
+    return this.sets.filter(function (s) { return s.holds === s.ahead; }).sort(function (a, b) { return a.holds - b.holds || a.used - b.used; });
+  },
+  // a hold on these PackedFiles: ready once they are unpacked, until release(). ahead: for a job that isn't started
+  hold: function (files, onProgress, ahead) {
+    var self = this, h = { set: null, over: false, ready: null, release: function () {
+      if (h.over) return;
+      h.over = true;
+      if (h.set) {
+        h.set.used = performance.now();
+        // (nobody waits for it now: stop unpacking)
+        if (ahead) h.set.ahead--;
+        if (!--h.set.holds && h.set.filling) self.remove(h.set);
+      }
+      self.changed();
+    } };
+    h.ready = (async function () {
+      while (!h.over) {
+        var set = self.find(files);
+        if (!set && !self.room()) {
+          var old = self.spare()[0];
+          if (old) self.remove(old);
+        }
+        if (!set && self.room()) set = self.fill(files);
+        if (set) {
+          h.set = set;
+          set.holds++;
+          if (ahead) set.ahead++;
+          if (onProgress) set.tell.push(onProgress);
+          return set.ready;
+        }
+        await new Promise(function (go) { self.waiting.push(go); });
+      }
+    })();
+    h.ready.catch(function () { /* its holder's to handle */ });
+    return h;
+  },
+  add: function (files) {
+    var set = { want: new Set(files), files: new Map(), dirs: [], holds: 0, ahead: 0, used: 0, tell: [], filling: true, cancel: null, gone: false, ready: Promise.resolve() };
+    this.sets.push(set);
+    return set;
+  },
+  fill: function (files) {
+    var self = this, all = new Set(files);
+    // with them, what their job has, and what jobs still need of the same blocks: unpacking those again would take as long
+    jobs.forEach(function (j) {
+      var own = packedFiles(j);
+      if (own.some(function (f) { return files.indexOf(f) >= 0; })) own.forEach(function (f) { all.add(f); });
+    });
+    jobs.forEach(function (j) {
+      if (/^(done|error)$/.test(j.state)) return;
+      packedFiles(j).forEach(function (o) { if (o.ent.z7 && files.some(function (f) { return f.ent.z7 && o.fromZip === f.fromZip && o.ent.z7.block === f.ent.z7.block; })) all.add(o); });
+    });
+    var set = this.add(Array.from(all));
+    set.ready = this.unpack(set).catch(function (e) {
+      // no space: others that can go do, and it is tried once more
+      var spare = self.spare().filter(function (s) { return s !== set; });
+      if (set.gone || set.holds === set.ahead || !spare.length || !/storage is full/.test(e.message)) throw e;
+      spare.forEach(function (s) { self.remove(s); });
+      self.erase(set.dirs);
+      set.dirs = [];
+      set.files.clear();
+      return self.unpack(set);
+    }).then(function () { set.filling = false; }, function (e) {
+      if (set.gone) self.erase(set.dirs.slice()); // (what was written since it was stopped)
+      else self.remove(set);
+      throw e;
+    });
+    set.ready.catch(function () { /* the holders' to handle */ });
+    return set;
+  },
+  unpack: async function (set) {
+    var files = Array.from(set.want), total = files.reduce(function (n, f) { return n + f.size; }, 0), before = 0;
+    var tell = function (n) { set.tell.forEach(function (fn) { fn(total ? Math.min(1, (before + n) / total) : 1); }); };
+    var parts = [], by7z = new Map();
+    files.forEach(function (f) {
+      if (!f.ent.z7) parts.push([f]);
+      else if (by7z.has(f.fromZip)) by7z.get(f.fromZip).push(f);
+      else { var l = [f]; by7z.set(f.fromZip, l); parts.push(l); }
+    });
+    await this.removing; // (their space may be needed)
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i], got;
+      if (set.gone) break;
+      if (part[0].ent.z7) {
+        got = (await from7z(part[0].fromZip, part.map(function (f) { return f.ent.z7; }), [], function (done, of) { tell(done / of * part.reduce(function (n, f) { return n + f.size; }, 0)); }, set)).files;
+      } else got = [await Unzip.unpack(part[0].fromZip, part[0].name, part[0].ent, tell, set)];
+      part.forEach(function (f, k) { set.files.set(f, got[k]); before += f.size; });
     }
-    out.push({ file: file, path: path });
+    if (set.gone) throw Object.assign(new Error('stopped'), { canceled: true });
+  },
+  remove: function (set) {
+    if (set.gone) return;
+    set.gone = true;
+    this.sets = this.sets.filter(function (s) { return s !== set; });
+    if (set.filling && set.cancel) set.cancel();
+    this.erase(set.dirs.slice());
+  },
+  erase: function (dirs) {
+    if (!dirs.length || !Store.available) return;
+    this.removing = this.removing.then(async function () {
+      try {
+        var visit = await Unzip.visit();
+        for (var i = 0; i < dirs.length; i++) {
+          // (a worker just stopped may hold its file a little longer)
+          for (var n = 0; n < 5; n++) {
+            try { await visit.removeEntry(dirs[i], { recursive: true }); break; }
+            catch (e) { if (e.name === 'NotFoundError') break; await sleep(100); }
+          }
+        }
+      } catch (e) { /* nothing there */ }
+    });
+  },
+  // files were added, with those unpacked on the way to a cue sheet (un7zEntries)
+  added: function () {
+    this.sets.forEach(function (s) { if (s.adding) { s.adding = false; s.holds--; s.used = performance.now(); } });
+    Unzip.fresh.clear();
+    this.changed();
+  },
+  changed: function () {
+    this.tidy();
+    this.waiting.splice(0).forEach(function (go) { go(); });
+    unpackNext();
+  },
+  // deletes what no job needs any more
+  tidy: function () {
+    var self = this, needed = new Set();
+    jobs.forEach(function (j) { if (j.state !== 'done') jobFiles(j).forEach(function (f) { needed.add(f); }); });
+    this.sets.slice().forEach(function (s) {
+      if (s.adding || (s.holds && !s.filling)) return;
+      var over = Array.from(s.want).filter(function (f) { return !needed.has(f); });
+      if (over.length === s.want.size) { self.remove(s); return; }
+      if (s.filling) return;
+      var dirs = over.map(function (f) { var d = s.files.get(f).unzipDir; s.want.delete(f); s.files.delete(f); return d; }).filter(Boolean);
+      s.dirs = s.dirs.filter(function (d) { return dirs.indexOf(d) < 0; });
+      self.erase(dirs);
+    });
   }
+};
+// every file a job has
+function jobFiles(job) {
+  return job.files.map(function (f) { return f.file; }).concat(job.descFile || [], job.subFile || [], job.sbi ? job.sbi.file : []);
+}
+function packedFiles(job) { return jobFiles(job).filter(function (f) { return f.packed; }); }
+// whether its files are in an archive, and it hasn't been started
+function stillPacked(job) {
+  return /^(ready|canceled)$/.test(job.state) && packedFiles(job).some(function (f) { return !Unpacked.file(f); });
+}
+// the files that a started job reads, unpacked (job.unpacked holds them until it ends) and checked
+async function unpackForJob(job, onProgress) {
+  var packed = packedFiles(job);
+  if (packed.length && !job.unpacked) job.unpacked = Unpacked.hold(packed, onProgress);
+  if (job.unpacked) await job.unpacked.ready;
+  var stored = jobFiles(job).filter(function (f) { return f.zipCrc; }), total = stored.reduce(function (n, f) { return n + f.size; }, 0), before = 0;
+  for (var i = 0; i < stored.length && !job.aborted; i++) {
+    var f = stored[i], crc = await crcOf(f, 0, f.size, function (p) { onProgress((before + p * f.size) / total, 'Checking'); });
+    if (crc !== f.zipCrc) throw new Error(f.name + ' is damaged in the zip: its checksum doesn\u2019t match');
+    f.zipCrc = '';
+    before += f.size;
+  }
+}
+// The files of the job that comes next are unpacked while another runs, or while nothing does, so that it starts at once
+var nextTimer = 0;
+function unpackNext() {
+  if (!nextTimer) nextTimer = setTimeout(function () { nextTimer = 0; prepareNext(); }, 0);
+}
+async function prepareNext() {
+  if (!Store.available || identBusy || identQueue.length || Tuning.running || Unpacked.waiting.length) return;
+  var job = queue[0] || (current ? null : jobs.find(function (j) { return j.state === 'ready' && j.kind === 'create'; }));
+  if (!job || job.unpackFailed) return;
+  var files = packedFiles(job);
+  var can = function () { return files.length && !Unpacked.find(files) && (Unpacked.room() || Unpacked.sets.some(function (s) { return !s.holds; })); };
+  if (!can()) return;
+  if (current) {
+    // (not in the space that the running job's results need)
+    var est = await Store.estimate();
+    if (est && est.quota && est.quota - est.usage < 1.2 * (files.reduce(function (n, f) { return n + f.size; }, 0) + jobImageBytes(current))) return;
+    if (queue[0] !== job || !can()) return;
+  }
+  var h = Unpacked.hold(files, null, true);
+  h.ready.then(function () {
+    if (!stillPacked(job) && job.state === 'ready') returnChecksums(job);
+    h.release();
+  }, function (e) {
+    if (!e.canceled) job.unpackFailed = true; // (its card says so when it starts)
+    h.release();
+  });
+}
+// the inputs of a run, with the unpacked files in place of the packed ones
+function unpackedInputs(inputs) {
+  return inputs.map(function (i) { return i.blob && i.blob.packed ? Object.assign({}, i, { blob: Unpacked.file(i.blob) }) : i; });
+}
+
+/* ---------- reading an archive ---------- */
+// what the page would ignore anyway isn't unpacked. A CloneCD / DiscImageCreator / redumper subchannel file (.sub
+// or .subcode) goes with its descriptor (PS1 LibCrypt data)
+function archiveFilter(names) {
+  var stems = new Set(names.filter(function (n) { return /\.(ccd|cue|toc|ins)$/i.test(n); }).map(function (n) { return bare(n).toLowerCase(); }));
+  function bare(n) { return n.replace(/\.[^.\/]*$/, ''); }
+  return function (n) {
+    var nm = n.replace(/^.*\//, ''), x = ext(nm);
+    return /^\._/.test(nm) || /(^|\/)__MACOSX\//.test(n) || (IGNORE.test(x) && !/^(dat|xml)$/.test(x) && !(/^sub(code)?$/.test(x) && stems.has(bare(n).toLowerCase())));
+  };
+}
+function unpackChip(what, e, f) { setChip('chipUnzip', what + ' ' + base(e.path) + ', ' + Math.floor(100 * f) + '%', ''); }
+function unpackChipOff() {
   var chip = document.getElementById('chipUnzip');
   if (chip) chip.remove();
+}
+// a picked .zip's files as picked files ({file, path}), and the reasons some couldn't be read
+async function zipEntries(e) {
+  var zip = e.file, out = [], problems = [], skipped = [], list, total = 0, before = 0;
+  await Store.ready;
+  try { list = await zipDirectory(zip); }
+  catch (err) { return { entries: [], problems: ['This zip can\u2019t be read: ' + err.message + '.'], skipped: [] }; }
+  var ignored = archiveFilter(list.map(function (z) { return z.name; }));
+  list.forEach(function (z) { if (UNPACK_FIRST.test(ext(z.name)) && !ignored(z.name)) total += z.usize; });
+  for (var i = 0; i < list.length; i++) {
+    var z = list[i], nm = z.name.replace(/^.*\//, ''), first = UNPACK_FIRST.test(ext(nm)), file;
+    if (ignored(z.name)) { skipped.push(nm); continue; }
+    if (z.encrypted) { problems.push(nm + ' is encrypted.'); continue; }
+    if (z.method !== 0 && z.method !== 8) { problems.push(nm + ' uses ' + (ZIP_METHODS[z.method] || 'method ' + z.method) + ' compression, which can\u2019t be read here. Re-zip it with ordinary (Deflate) compression, or unzip it first.'); continue; }
+    var head;
+    try { head = await zipBytes(zip, z.local, 30); } catch (err) { problems.push(nm + ' can\u2019t be read.'); continue; }
+    if (le32(head, 0) !== 0x04034b50) { problems.push(nm + ' is damaged in the zip.'); continue; }
+    var ent = { at: z.local + 30 + le16(head, 26) + le16(head, 28), csize: z.csize, size: z.usize, crc: crcHex(z.crc), time: z.time };
+    var progress = function (f) { if (first) unpackChip(z.method ? 'Unpacking' : 'Checking', e, total ? (before + f * z.usize) / total : 1); };
+    if (ent.at + z.csize > zip.size) { problems.push(nm + ' is cut short in the zip.'); continue; }
+    if (z.method === 0) {
+      file = new File([zip.slice(ent.at, ent.at + z.usize)], nm, { lastModified: z.time });
+      if (first) {
+        try {
+          if (await crcCached(file, 0, file.size, progress) !== ent.crc) { problems.push(nm + ' is damaged in the zip: its checksum doesn\u2019t match.'); continue; }
+        } catch (err) { problems.push(nm + ' can\u2019t be read.'); continue; }
+        finally { before += z.usize; }
+      } else {
+        knownCrc(file, ent.crc);
+        file.zipCrc = ent.crc; // (unpackForJob checks it)
+      }
+    } else if (typeof DecompressionStream !== 'function') { problems.push(nm + ' is compressed, and this browser can\u2019t unpack it. Unzip it first.'); continue; }
+    else if (first) {
+      try { file = await Unzip.unpack(zip, nm, ent, function (n) { progress(z.usize ? n / z.usize : 1); }); }
+      catch (err) { problems.push(err.message); continue; }
+      finally { before += z.usize; }
+    } else if (!Store.available && z.usize > UNZIP_MEM_MAX) { problems.push(nm + ' is too large (' + fmtBytes(z.usize) + ') to unpack in this browser. Unzip it first, or use a browser with private storage (Discpress online).'); continue; }
+    else file = new PackedFile(zip, nm, ent);
+    out.push({ file: file, path: e.path + '/' + z.name });
+  }
+  unpackChipOff();
   return { entries: out, problems: problems, skipped: skipped };
 }
 
-// Streaming .7z archive unpacker via worker + LZMA SDK 23.01 (OPFS-backed, pre-seeds crcCache)
+// the same for a .7z
+var KEEP_FROM = 32 << 20; // bytes of images on the way
 async function un7zEntries(e) {
-  var out = [], problems = [], skipped = [];
+  var archive = e.file, out = [], skipped = [], keep = null;
   await Store.ready;
-  var idBase = Unzip.seq;
   try {
-    var res = await Engine.unpack('un7z', {
-      blob: e.file, name: base(e.path), session: Store.session,
-      useOpfs: Store.available, memMax: UNZIP_MEM_MAX,
-        maxDicBytes: Math.min(isIOS ? 128 : 256, device.budget / 4) * 1048576, idBase: idBase
-    }, function (done, total) {
-      setChip('chipUnzip', 'Unpacking ' + base(e.path) + ', ' + (total ? Math.floor(100 * done / total) : 100) + '%', '');
+    var list = (await Engine.unpack('un7z', Object.assign({ op: 'list' }, about7z(archive)))).entries;
+    var ignored = archiveFilter(list.map(function (z) { return z.name; })), first = [], packed = [], upTo = new Map(), passed = 0;
+    if (!Store.available && list.reduce(function (n, z) { return n + z.size; }, 0) > UNZIP_MEM_MAX) throw new Error(base(e.path) + ' is too large to unpack without private storage. Extract it externally first, or use Discpress online.');
+    list.forEach(function (z) {
+      if (ignored(z.name)) { skipped.push(z.baseName); return; }
+      if (z.size && !UNPACK_FIRST.test(ext(z.name))) { packed.push(new PackedFile(archive, z.baseName, { size: z.size, crc: z.crc, time: archive.lastModified, z7: z })); return; }
+      first.push(z);
+      if (z.size) upTo.set(z.block, Math.max(upTo.get(z.block) || 0, z.at + z.size));
     });
-    var list = res.entries || [];
-    Unzip.seq += list.length + 1;
-    var descStems = new Set(list.filter(function (ent) { return /\.(ccd|cue|toc|ins)$/i.test(ent.name); }).map(function (ent) { return ent.name.replace(/\.(ccd|cue|toc|ins)$/i, '').toLowerCase(); }));
-    var sess = null;
-    for (var i = 0; i < list.length; i++) {
-      var ent = list[i], nm = ent.baseName, x = ext(nm), path = e.path + '/' + ent.name;
-      var subOfDesc = (x === 'sub' || x === 'subcode') && descStems.has(ent.name.replace(/\.(sub|subcode)$/i, '').toLowerCase());
-      if (IGNORE.test(x) && !/^(dat|xml)$/.test(x) && !subOfDesc) {
-        if (ent.usedOpfs) {
-          try { if (!sess) sess = await (await Unzip.root()).getDirectoryHandle(Store.session); await sess.removeEntry(ent.id, { recursive: true }); } catch (ex) {}
-        }
-        skipped.push(nm);
-        continue;
-      }
-      var f;
-      if (ent.usedOpfs) {
-        if (!sess) sess = await (await Unzip.root()).getDirectoryHandle(Store.session);
-        var dir = await sess.getDirectoryHandle(ent.id);
-        var fh = await dir.getFileHandle(nm);
-        f = await fh.getFile();
-        f.unzipDir = ent.id;
-      } else {
-        f = new File([ent.blob], nm);
-      }
-      if (ent.crc && typeof crcCache !== 'undefined') {
-        var cm = new Map();
-        cm.set('0:' + f.size + ':', Promise.resolve(ent.crc));
-        crcCache.set(f, cm);
-      }
-      out.push({ file: f, path: path });
+    // Cue sheets come last in most archives, after all of their block. The images before them are kept then, if there
+    // is room, or else the start of each, which tells the game
+    var onTheWay = packed.filter(function (f) { return f.ent.z7.at < (upTo.get(f.ent.z7.block) || 0); });
+    onTheWay.forEach(function (f) { passed += f.size; });
+    if (passed >= (DEBUG.keepFrom || KEEP_FROM) && Unpacked.room()) {
+      keep = Unpacked.add(packed.filter(function (f) { return upTo.has(f.ent.z7.block); }));
+      keep.adding = true;
+      keep.holds = 1;
     }
+    var rest = keep ? [] : onTheWay, headLen = Math.min(SMALL_FILE, Math.max(PackedFile.WINDOW / 2, Math.floor((16 << 20) / rest.length)));
+    if (first.length) {
+      var kept = keep ? Array.from(keep.want) : [];
+      var got = await from7z(archive, first.concat(kept.map(function (f) { return f.ent.z7; })), rest.map(function (f) { return { idx: f.ent.z7.idx, at: 0, len: headLen }; }),
+        function (done, of) { unpackChip('Unpacking', e, of ? done / of : 1); });
+      kept.forEach(function (f, i) {
+        var file = got.files[first.length + i];
+        keep.files.set(f, file);
+        if (file.unzipDir) keep.dirs.push(file.unzipDir);
+      });
+      rest.forEach(function (f, i) { f.head = got.ranges[i]; });
+    }
+    if (keep) keep.filling = false;
+    var files = new Map();
+    first.forEach(function (z, i) { files.set(z.idx, got.files[i]); });
+    packed.forEach(function (f) { files.set(f.ent.z7.idx, f); });
+    list.forEach(function (z) { if (files.has(z.idx)) out.push({ file: files.get(z.idx), path: e.path + '/' + z.name }); });
   } catch (err) {
-    problems.push(err && err.message || 'This 7z archive can\u2019t be unpacked.');
-  } finally {
-    var chip = document.getElementById('chipUnzip');
-    if (chip) chip.remove();
-  }
-  return { entries: out, problems: problems, skipped: skipped };
+    if (keep) Unpacked.remove(keep);
+    return { entries: [], problems: [err && err.message || 'This 7z archive can\u2019t be unpacked.'], skipped: skipped };
+  } finally { unpackChipOff(); }
+  return { entries: out, problems: [], skipped: skipped };
 }

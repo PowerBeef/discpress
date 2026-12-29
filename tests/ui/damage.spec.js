@@ -225,7 +225,7 @@ test('an ISO shorter than its volume says so, and still converts', async ({ app 
   await app.run(card);
 });
 
-test('a damaged file stored without compression in a zip is refused; a good one next to it is added', async ({ app }) => {
+test('a damaged file stored without compression in a zip isn’t converted; a good one next to it is', async ({ app }) => {
   const iso = Buffer.from(read('homebrew.iso')), good = Buffer.from(iso);
   iso[iso.length >> 1] ^= 1;
   const zip = write('stored.zip', makeZip([
@@ -234,7 +234,10 @@ test('a damaged file stored without compression in a zip is refused; a good one 
   ]));
   await app.open();
   await app.add([zip]);
-  await app.settled(app.job('good'));
-  await expect(app.job('damaged')).toHaveCount(0);
-  await expect(app.jobs().filter({ hasText: 'damaged.iso is damaged in the zip: its checksum doesn’t match.' })).toHaveCount(1);
+  await expect(app.jobs()).toHaveCount(2);
+  await app.run(app.job('good'));
+  await app.settled(app.job('damaged'));
+  await app.job('damaged').locator('.job-foot button.primary').click();
+  await app.waitState(app.job('damaged'), 'error');
+  await expect(app.job('damaged').locator('.note.err')).toContainText('damaged.iso is damaged in the zip: its checksum doesn’t match');
 });

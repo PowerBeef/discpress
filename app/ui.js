@@ -360,10 +360,13 @@ async function readBytes(file, from, to) {
 // Tells a source from another one of the same name and size, without reading all of it: a digest of its
 // first and last MiB, which is all of a cue sheet, and where images keep their headers and track lists. What
 // a checkpoint has converted is checked in full before it goes on, hunk by hunk (sourceCheck, app/worker/job.js).
+// A file in an archive has its CRC-32 there, which needs no unpacking.
 var sourceHashes = new WeakMap();
 async function sourceFingerprint(file) {
   if (sourceHashes.has(file)) return sourceHashes.get(file);
-  var edge = 1048576, ends = file.size <= 2 * edge ? file : new Blob([file.slice(0, edge), file.slice(file.size - edge)]);
+  if (file.packed && file.ent.crc) return 'crc:' + file.size + ':' + file.ent.crc;
+  var edge = 1048576, whole = file.size <= 2 * edge;
+  var ends = new Blob([await readBytes(file, 0, whole ? file.size : edge), whole ? '' : await readBytes(file, file.size - edge, file.size)]);
   var root = new Uint8Array(await crypto.subtle.digest('SHA-256', await readBytes(ends, 0, ends.size)));
   var fp = 'v3:' + file.size + ':' + Array.from(root, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
   sourceHashes.set(file, fp);
@@ -688,14 +691,15 @@ var Engine = {
     });
   },
   // unpacks with a job worker, which goes back to the pool: type 'unzip' (one file of a .zip) or 'un7z' (a .7z).
-  // onProgress(bytes, of): of only for a .7z
-  unpack: async function (type, opts, onProgress) {
+  // onProgress(bytes, of): of only for a .7z. ctl.cancel() stops it
+  unpack: async function (type, opts, onProgress, ctl) {
     var self = this, w;
     await self.ready();
     try { w = self.borrowCoord(); }
     catch (e) { throw new Error('Could not start a background worker (' + e.message + ').'); }
     return new Promise(function (resolve, reject) {
       var reqId = ++self.unzipSeq;
+      if (ctl) ctl.cancel = function () { ctl.cancel = null; Engine.stop(w); reject(Object.assign(new Error('stopped'), { canceled: true })); };
       w.onmessage = function (e) {
         var m = e.data;
         if (!m) return;
@@ -703,6 +707,7 @@ var Engine = {
         if (m.reqId !== reqId) return;
         if (m.type === type + '-progress') { if (onProgress) onProgress(m.done, m.total); return; }
         if (m.type !== type + '-done') return;
+        if (ctl) ctl.cancel = null;
         self.returnCoord(w, m.memBytes || 0, false);
         if (m.error) reject(new Error(m.error)); else resolve(m);
       };
@@ -1964,6 +1969,7 @@ async function pumpIdentify() {
   // (a card whose checksum comes from its conversion doesn't hold up the next ones: crcWaits)
   await Promise.race([identifyNext(it), new Promise(function (go) { it.job.identFree = go; })]);
   identBusy = false;
+  unpackNext();
   pumpIdentify();
 }
 async function identifyNext(it) {
@@ -1977,6 +1983,7 @@ async function identifyNext(it) {
     if (!job.ident) job.ident = { error: e.message };
   } finally {
     if (it.open) it.open.close();
+    packedFiles(job).forEach(function (f) { if (f !== job.subFile) f.forget(); });
     if (job.identState !== 'done') {
       job.identState = 'done';
       if (job.ui && jobs.indexOf(job) >= 0) refreshJob(job, job.state !== 'running' && job.state !== 'queued');
@@ -1988,8 +1995,10 @@ async function identifyNext(it) {
   }
 }
 // whether a queued job's checksums can wait for its conversion, which has helpers and makes a compressed CHD of its
-// files. Not when it writes into a folder: its files are named when they are created
-function sumsWait(job) {
+// files. Not when it writes into a folder: its files are named when they are created. A file still in its archive
+// would have to be unpacked for them, and again for the conversion
+function sumsWait(job, blob) {
+  if (blob.packed && !Unpacked.file(blob) && /^(ready|canceled)$/.test(job.state)) return true;
   return (job.state === 'queued' || (job.state === 'running' && job.starting)) && !job.engineRetried && !job.resumeFrom && !job.opts.outFmt && !folderRun() && job.disc !== 'ld' && job.opts.preset !== 'none' &&
     threadCount() > 1 && DEBUG.sourcePlan !== false;
 }
@@ -2610,7 +2619,7 @@ async function parseCdi(file) {
 function addEntries(entries) {
   var p = addChain.then(function () { return addEntriesNow(entries); }).catch(function (e) {
     toast('Could not add files: ' + (e && e.message || e), 'err');
-  });
+  }).then(function () { Unpacked.added(); });
   addChain = p;
   return p;
 }
@@ -3596,7 +3605,7 @@ function discLabel(job) {
 }
 
 function refreshJob(job, full) {
-  if (job.state !== 'queued' && job.state !== 'running') returnChecksums(job);
+  if (job.state !== 'queued' && job.state !== 'running' && !stillPacked(job)) returnChecksums(job);
   var ui = job.ui;
   if (!ui) return;
   job.el.setAttribute('data-state', job.state);
@@ -4724,6 +4733,7 @@ async function pump() {
   finally {
     current = null;
     job.run = null;
+    if (job.unpacked) { job.unpacked.release(); job.unpacked = null; } else unpackNext();
     if (job.state === 'done') refreshDiscSets(job);
     if (!queue.length) {
       releaseWake();
@@ -4807,6 +4817,21 @@ async function prepareRun(job) {
   setProgress(job, null, 'Starting…');
   try { if (await stopped(Engine.ready())) return null; }
   catch (e) { job.state = 'error'; job.errorText = e.message; refreshJob(job, true); return null; }
+  if (jobFiles(job).some(function (f) { return f.packed || f.zipCrc; })) {
+    if (await stopped(Promise.resolve(Tuning.running).catch(function () {}))) return null;
+    var unpackAt = performance.now();
+    setProgress(job, null, 'Unpacking\u2026');
+    try {
+      if (await stopped(unpackForJob(job, function (p, what) { if (!job.aborted) setProgress(job, 100 * p, (what || 'Unpacking') + ' ' + Math.floor(100 * p) + '%'); }))) return null;
+    } catch (e) {
+      if (job.aborted) { endCanceled(job); return null; }
+      job.state = 'error';
+      job.errorText = e.message;
+      refreshJob(job, true);
+      return null;
+    }
+    phases.unpackMs = performance.now() - unpackAt;
+  }
   if (identifying) {
     setProgress(job, null, 'Identifying game…');
     // start as soon as the game is known; the checksum confirming the exact release can finish
@@ -5094,7 +5119,7 @@ async function convert(job, r) {
   } catch (e) {
     runBroke(job, r, e);
   } finally {
-    if (r.tuneOver) r.tuneOver();
+    r.tuneOver();
     r.clock.stop();
     job.runBase = '';
   }
@@ -5123,13 +5148,12 @@ async function convert(job, r) {
 
 function startEngine(job, r) {
   var spec = r.spec, phases = job.phases, customWorker = r.writer;
-  var extraMsg = spec.cisoWrite ? Object.assign({ blob: job.files[0].file }, spec.cisoWrite)
-    : spec.xisoRepack ? Object.assign({ blob: job.files[0].file }, spec.xisoRepack)
-    : spec.cdiExtract ? Object.assign({ blob: job.files[0].file }, spec.cdiExtract)
-    : null;
+  var src = job.files[0].file, extraMsg = r.writer ? Object.assign({ blob: src.packed ? Unpacked.file(src) : src }, spec.cisoWrite || spec.xisoRepack || spec.cdiExtract) : null;
   job.xisoMeta = null;
-  var tuneOver = r.tuneOver = r.tune ? Tuning.during() : null, binary = false, sums = customWorker ? [] : lendSums(job, spec);
+  // (the next job's files aren't unpacked while the run finds its thread count)
+  var during = r.tune ? Tuning.during() : function () {}, tuneOver = r.tuneOver = function () { during(); unpackNext(); }, binary = false, sums = customWorker ? [] : lendSums(job, spec);
   job.starting = false;
+  if (!r.tune) unpackNext();
   job.run = Engine.run({
     tune: r.tune,
     onTuned: function (m) {
@@ -5138,7 +5162,7 @@ function startEngine(job, r) {
       tuneOver();
     },
     workerType: customWorker || 'run', extraMsg: extraMsg,
-    jobId: r.storeId, dirPath: r.path, args: spec.args, inputs: spec.inputs, writable: spec.writable,
+    jobId: r.storeId, dirPath: r.path, args: spec.args, inputs: unpackedInputs(spec.inputs), writable: spec.writable,
     slots: spec.slots, helpers: spec.helpers, outMode: spec.outMode, outDir: r.dir, agreed: r.agreed,
     ckpt: r.ckpt, resume: !!r.resume,
     sums: sums.map(function (s) { return { file: s.file, start: s.start, end: s.end }; }),
@@ -5713,7 +5737,7 @@ async function datCheck(job, identifying) {
       it.crc = await crcCached(it.file, it.start || 0, it.end != null ? it.end : it.size, function (p) {
         var n = job.ui && job.ui.datLine;
         if (n) n.textContent = 'Checking against your DAT files\u2026 ' + Math.round(100 * (before + p * it.size) / total) + '%';
-      }, it.how, identifying && job);
+      }, it.how, (identifying || it.file.packed) && job);
       before += it.size;
     }
   } catch (e) {

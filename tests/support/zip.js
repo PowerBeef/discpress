@@ -7,13 +7,13 @@ import zlib from 'node:zlib';
  * damaged file), `fakeMethod` the method number the directory claims (the data stays deflated or stored),
  * `usize` the size it says the file has (less than it inflates to: a zip bomb's lie).
  */
-export function makeZip(files, { zip64 = false, utf8 = true } = {}) {
+export function makeZip(files, { zip64 = false, utf8 = true, level = 6 } = {}) {
   const parts = [], central = [];
   let offset = 0;
   for (const f of files) {
     const name = Buffer.from(f.name, utf8 ? 'utf8' : 'latin1');
     const method = f.method ?? 8;
-    const data = method === 8 ? zlib.deflateRawSync(f.data) : f.data;
+    const data = method === 8 ? zlib.deflateRawSync(f.data, { level }) : f.data;
     const crc = f.crc ?? zlib.crc32(f.data);
     const shown = f.fakeMethod ?? method, usize = f.usize ?? f.data.length;
     const flags = utf8 ? 0x800 : 0;

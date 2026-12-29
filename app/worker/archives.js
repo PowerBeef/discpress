@@ -117,147 +117,144 @@ async function runUnzip(msg) {
   } finally { M._free(bufAt); }
 }
 
-// Streaming .7z archive unpacker backed by LZMA SDK 23.01 (wasm/7z_stream.c).
-// Streams solid folders in <=2 MiB slices straight into OPFS chdman-unzip/<session>/<id>/<base>
-// (or MemStore when OPFS is unavailable), verifies CRCs, and returns pre-verified CRC-32 values.
+// A .7z archive (LZMA SDK 23.01, wasm/7z_stream.c). Its files sit in blocks that can only be unpacked from their
+// start, so a call makes one pass over each block that holds something wanted, up to the last of it.
+// msg.op 'list': the archive's files, [{ idx, name, baseName, size, crc ('': none), block, at (where in its block) }]
+// msg.op 'unpack': msg.files [{ idx, id, mem }] go to private storage, or into memory (mem, or without storage),
+//   checked, and of msg.ranges [{ idx, at, len }] just these bytes are returned
 async function runUn7z(msg) {
-  await loadModule(msg);
-  var M = await instantiate({});
-  var FS = M.FS, CHDFS = makeFS(FS);
-  var bs = new BlobStore(msg.blob);
+  var M = await jobEngine(msg), bs = new BlobStore(msg.blob), name = msg.name || 'Archive', reply = { type: 'un7z-done', reqId: msg.reqId };
   if (!storeReadable(bs)) {
     var ms = new MemStore(), step = 4 << 20;
-    for (var sp = 0; sp < msg.blob.size; sp += step) {
-      ms.write(await readSoon(msg.blob, sp, Math.min(msg.blob.size, sp + step)), sp);
-    }
+    for (var sp = 0; sp < msg.blob.size; sp += step) ms.write(await readSoon(msg.blob, sp, Math.min(msg.blob.size, sp + step)), sp);
     ms.readonly = true;
     bs = ms;
   }
-  FS.mkdir('/in');
-  FS.mount(CHDFS, { files: [{ name: 'archive.7z', store: bs }] }, '/in');
-  var pPath = M.stringToNewUTF8('/in/archive.7z');
-  var numFiles = M._wasm_7z_open(pPath);
-  M._free(pPath);
-  if (numFiles < 0) {
-    var oerr = numFiles === -2 ? 'is password-protected or uses an unsupported 7z compression method'
-      : numFiles === -4 ? 'needs more memory than the browser allows'
-      : 'is damaged or not a valid 7z archive';
-    postMessage({ type: 'un7z-done', reqId: msg.reqId, error: (msg.name || 'Archive') + ' ' + oerr + '.' });
-    return;
-  }
-
-  var maxDic = msg.maxDicBytes || (128 << 20);
-  var nameBuf = wasmAlloc(M, 2048), metaPtr = wasmAlloc(M, 32), dec = new TextDecoder('utf-8');
-  var files = [], folderMap = Object.create(null), totalBytes = 0, idSeq = msg.idBase || 0;
+  M.FS.mount(coordCHDFS, { files: [{ name: 'archive.7z', store: bs }] }, '/in');
   try {
-    for (var i = 0; i < numFiles; i++) {
-      var nlen = M._wasm_7z_info(i, nameBuf, 2048, metaPtr);
-      if (nlen < 0) continue;
-      var q = metaPtr >>> 2, hu = M.HEAPU32;
-      var fsz = hu[q] + hu[q + 1] * 4294967296;
-      var fcrc = hu[q + 2] >>> 0, fidx = hu[q + 3] >>> 0;
-      var isDir = !!hu[q + 4], hasCrc = !!hu[q + 5], dic = hu[q + 6] >>> 0, enc = !!hu[q + 7];
-      var nm = dec.decode(M.HEAPU8.subarray(nameBuf, nameBuf + nlen)).replace(/\\/g, '/').replace(/^\/+/, '');
-      if (isDir || !nm || nm.slice(-1) === '/' || nm.indexOf('__MACOSX/') === 0) continue;
-      var base_ = nm.split('/').pop();
-      if (!base_ || base_.indexOf('._') === 0) continue;
-      if (enc) {
-        M._wasm_7z_close();
-        postMessage({ type: 'un7z-done', reqId: msg.reqId, error: (msg.name || 'Archive') + ' is password-protected; unpack it first.' });
-        return;
+    var path = M.stringToNewUTF8('/in/archive.7z'), count = M._wasm_7z_open(path);
+    M._free(path);
+    if (count < 0) {
+      throw new Error(name + ' ' + (count === -2 ? 'is password-protected or uses an unsupported 7z compression method'
+        : count === -4 ? 'needs more memory than the browser allows'
+        : 'is damaged or not a valid 7z archive') + '.');
+    }
+    var list = list7z(M, count, name, msg.maxDicBytes);
+    if (msg.op === 'list') reply.entries = list;
+    else await unpack7z(M, msg, name, list, reply);
+  } catch (e) {
+    reply.error = e && e.name === 'QuotaExceededError' ? 'the browser\u2019s storage is full' : (e && e.message || String(e));
+  } finally {
+    M._wasm_7z_close();
+    M.FS.unmount('/in');
+  }
+  reply.memBytes = M.HEAPU8.byteLength;
+  postMessage(reply, (reply.ranges || []).map(function (r) { return r.buffer; }));
+}
+function list7z(M, count, name, maxDic) {
+  var nameBuf = wasmAlloc(M, 2048), meta = wasmAlloc(M, 32), dec = new TextDecoder('utf-8'), out = [], filled = Object.create(null);
+  try {
+    for (var i = 0; i < count; i++) {
+      var n = M._wasm_7z_info(i, nameBuf, 2048, meta);
+      if (n < 0) continue;
+      var h = M.HEAPU32.slice(meta >>> 2, (meta >>> 2) + 8), size = h[0] + h[1] * 4294967296, block = size ? h[3] : 0xFFFFFFFF;
+      if (h[4]) continue; // a folder
+      var at = filled[block] || 0;
+      filled[block] = at + size;
+      var nm = dec.decode(M.HEAPU8.subarray(nameBuf, nameBuf + n)).replace(/\\/g, '/').replace(/^\/+/, ''), last = nm.split('/').pop();
+      if (!last || /^\._/.test(last) || /^__MACOSX\//.test(nm)) continue;
+      if (h[7]) throw new Error(name + ' is password-protected; unpack it first.');
+      if (h[6] > maxDic) {
+        throw new Error(name + ' uses a ' + Math.round(h[6] / 1048576) + ' MB LZMA dictionary, which exceeds this browser\u2019s safe limit (' + Math.round(maxDic / 1048576) + ' MB). Extract it externally first.');
       }
-      if (dic > maxDic) {
-        M._wasm_7z_close();
-        postMessage({ type: 'un7z-done', reqId: msg.reqId, error: (msg.name || 'Archive') + ' uses a ' + Math.round(dic / (1 << 20)) + ' MB LZMA dictionary, which exceeds this browser\u2019s safe limit (' + Math.round(maxDic / (1 << 20)) + ' MB). Extract it externally first.' });
-        return;
-      }
-      var rec = { idx: i, name: nm, baseName: base_, size: fsz, crc: fcrc, hasCrc: hasCrc, folderIdx: fidx, id: 'z7-' + (++idSeq) };
-      files.push(rec);
-      totalBytes += fsz;
-      if (fidx !== 0xFFFFFFFF && fsz > 0) {
-        if (!folderMap[fidx]) folderMap[fidx] = [];
-        folderMap[fidx].push(rec);
-      }
+      out.push({ idx: i, name: nm, baseName: last, size: size, crc: h[5] ? crcHex(h[2]) : size ? '' : '00000000', block: block, at: at });
     }
   } finally {
-    M._free(nameBuf); M._free(metaPtr);
+    M._free(nameBuf);
+    M._free(meta);
   }
-  postMessage({ type: 'un7z-list', reqId: msg.reqId, count: files.length, totalBytes: totalBytes });
-
-  var sess = await unpackDir(msg);
-  if (!sess && totalBytes > (msg.memMax || (512 << 20))) {
-    M._wasm_7z_close();
-    postMessage({ type: 'un7z-done', reqId: msg.reqId, error: (msg.name || 'Archive') + ' is too large to unpack without private storage. Extract it externally first, or use Discpress online.' });
-    return;
+  return out;
+}
+async function unpack7z(M, msg, name, list, reply) {
+  var byIdx = new Map(list.map(function (f) { return [f.idx, f]; })), blocks = new Map(), files = [], total = 0, passed = 0, lastProg = 0, made = [], bytes = 0;
+  // what is wanted of a file: { file, sink, ranges }, by block and file
+  function want(idx, upTo) {
+    var f = byIdx.get(idx), b = blocks.get(f.block), w;
+    if (!b) blocks.set(f.block, b = { end: 0, takes: new Map() });
+    b.end = Math.max(b.end, f.at + upTo);
+    w = b.takes.get(idx);
+    if (!w) b.takes.set(idx, w = { file: f, sink: null, ranges: [], pos: 0 });
+    return w;
   }
-
-  var doneTotal = 0, lastProg = 0, outEntries = [], createdIds = [];
-  var folderKeys = Object.keys(folderMap).map(Number).sort(function (a, b) { return a - b; });
+  reply.ranges = (msg.ranges || []).map(function (r) {
+    var buf = new Uint8Array(Math.max(0, Math.min(r.len, byIdx.get(r.idx).size - r.at)));
+    if (buf.length) want(r.idx, r.at + buf.length).ranges.push({ at: r.at, buf: buf });
+    return buf;
+  });
+  (msg.files || []).forEach(function (o) {
+    var f = byIdx.get(o.idx);
+    files.push({ file: f, id: o.id, mem: o.mem || !f.size, take: f.size ? want(f.idx, f.size) : null });
+    if (!files[files.length - 1].mem) bytes += f.size;
+  });
+  var sess = bytes ? await unpackDir(msg) : null;
+  if (bytes && !sess && bytes > msg.memMax) throw new Error(name + ' is too large to unpack without private storage. Extract it externally first, or use Discpress online.');
+  blocks.forEach(function (b) { total += b.end; });
+  var bufAt = wasmAlloc(M, WBUF);
   try {
-    // Emit any zero-byte files directly
-    for (var zi = 0; zi < files.length; zi++) {
-      if (files[zi].size === 0 || files[zi].folderIdx === 0xFFFFFFFF) {
-        outEntries.push({ name: files[zi].name, baseName: files[zi].baseName, size: 0, usedOpfs: false, id: files[zi].id, crc: '00000000', blob: new Blob([]) });
+    for (var i = 0; i < files.length; i++) {
+      var handle = null;
+      if (sess && !files[i].mem) {
+        made.push(files[i].id);
+        handle = await unpackFile(sess, files[i].id, files[i].file.baseName);
       }
+      if (files[i].take) files[i].take.sink = new FileSink(M, bufAt, handle);
     }
-    var bufAt = wasmAlloc(M, WBUF);
-    for (var fk = 0; fk < folderKeys.length; fk++) {
-      var fidx2 = folderKeys[fk], list = folderMap[fidx2], sinks = Object.create(null), writeErr = null, open = null;
-      for (var li = 0; li < list.length; li++) {
-        var handle = null;
-        if (sess) {
-          createdIds.push(list[li].id);
-          handle = await unpackFile(sess, list[li].id, list[li].baseName);
-        }
-        sinks[list[li].idx] = new FileSink(M, bufAt, handle);
-      }
-      M.on7zWrite = function (fileIdx, ptr, len) {
-        var sk = sinks[fileIdx];
-        if (!sk) return 0; // unselected file inside solid folder
-        try {
-          // a folder's files come one after the other
-          if (open !== sk) { if (open) open.finish(); open = sk; }
-          sk.put(M.HEAPU8.subarray(ptr, ptr + len));
-          doneTotal += len;
-          var now = Date.now();
-          if (now - lastProg > 80) { lastProg = now; postMessage({ type: 'un7z-progress', reqId: msg.reqId, done: doneTotal, total: totalBytes }); }
-          return 0;
-        } catch (e) {
-          writeErr = e;
-          return -1;
-        }
-      };
-      var rc = M._wasm_7z_extract_folder(fidx2, maxDic);
-      M.on7zWrite = null;
-      try { if (open && rc === 0 && !writeErr) open.finish(); } catch (e) { writeErr = e; }
-      list.forEach(function (rec) { sinks[rec.idx].close(); });
-      if (writeErr) throw writeErr;
-      if (rc !== 0) {
-        var rerr = rc === -2 ? 'is password-protected' : rc === -4 ? 'uses an unsupported 7z codec or exceeds memory limits' : 'is damaged or incomplete';
-        throw new Error((msg.name || 'Archive') + ' ' + rerr);
-      }
-      for (var vi = 0; vi < list.length; vi++) {
-        var rec3 = list[vi], sk3 = sinks[rec3.idx];
-        if (sk3.size !== rec3.size || (rec3.hasCrc && sk3.crc !== rec3.crc)) {
-          throw new Error(rec3.baseName + ' is damaged in the 7z archive: checksum mismatch');
-        }
-        outEntries.push({
-          name: rec3.name, baseName: rec3.baseName, size: rec3.size,
-          usedOpfs: !!sess, id: rec3.id, crc: crcHex(sk3.crc), blob: sess ? null : new Blob(sk3.parts)
-        });
-      }
-    }
-    M._wasm_7z_close();
-    postMessage({ type: 'un7z-done', reqId: msg.reqId, entries: outEntries });
+    blocks.forEach(function (b, block) { pass(b, block); });
+    reply.files = files.map(function (o) {
+      var sink = o.take && o.take.sink;
+      return { id: o.id, stored: !!sess && !o.mem, crc: crcHex(sink ? sink.crc : 0), blob: sess && !o.mem ? null : new Blob(sink ? sink.parts : []) };
+    });
   } catch (e) {
-    M._wasm_7z_close();
-    if (sess) {
-      for (var di = 0; di < createdIds.length; di++) {
-        try { await sess.removeEntry(createdIds[di], { recursive: true }); } catch (x) {}
+    files.forEach(function (o) { if (o.take && o.take.sink) o.take.sink.close(); });
+    for (var di = 0; di < made.length; di++) try { await sess.removeEntry(made[di], { recursive: true }); } catch (x) { /* ignore */ }
+    throw e;
+  } finally { M._free(bufAt); }
+
+  function pass(b, block) {
+    var at = 0, writeErr = null, open = null;
+    M.on7zWrite = function (idx, ptr, len) {
+      try {
+        var w = b.takes.get(idx), src = w && M.HEAPU8.subarray(ptr, ptr + len);
+        if (w && w.sink) {
+          if (msg.debugUnzipFull) throw new DOMException('test', 'QuotaExceededError');
+          // (a block's files come one after the other, and share the buffer)
+          if (open !== w) { if (open) open.sink.finish(); open = w; }
+          w.sink.put(src);
+        }
+        if (w) {
+          w.ranges.forEach(function (r) {
+            var from = Math.max(r.at, w.pos), to = Math.min(r.at + r.buf.length, w.pos + len);
+            if (from < to) r.buf.set(src.subarray(from - w.pos, to - w.pos), from - r.at);
+          });
+          w.pos += len;
+        }
+        at += len;
+        var now = Date.now();
+        if (now - lastProg > 80) { lastProg = now; postMessage({ type: 'un7z-progress', reqId: msg.reqId, done: passed + Math.min(at, b.end), total: total }); }
+        return at >= b.end ? 1 : 0; // (the rest of the block isn't needed)
+      } catch (e) {
+        writeErr = e;
+        return -1;
       }
-    }
-    var msgTxt = e && e.name === 'QuotaExceededError' ? 'the browser\u2019s storage is full' : (e && e.message || String(e));
-    postMessage({ type: 'un7z-done', reqId: msg.reqId, error: msgTxt });
+    };
+    var rc = M._wasm_7z_extract_folder(block, msg.maxDicBytes);
+    M.on7zWrite = null;
+    if (writeErr) throw writeErr;
+    if (at < b.end) throw new Error(name + ' ' + (rc === -2 ? 'is password-protected' : rc === -4 ? 'uses an unsupported 7z codec or exceeds memory limits' : 'is damaged or incomplete'));
+    if (open) open.sink.finish();
+    passed += b.end;
+    b.takes.forEach(function (w) {
+      if (w.sink && (w.sink.size !== w.file.size || (w.file.crc && crcHex(w.sink.crc) !== w.file.crc))) throw new Error(w.file.baseName + ' is damaged in the 7z archive: its checksum doesn\u2019t match');
+    });
   }
 }
-

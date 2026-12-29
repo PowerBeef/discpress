@@ -36,7 +36,11 @@ Applies to `app/` (`index.html`, `ui.js`, `ident.js`, `quirks.js`, `archives.js`
   - Original Xbox `.iso` (XGD1 `0x18300000` or un-scrubbed XISO `0`) defaults to creating a scrubbed `.xiso.iso` for `xemu` via pure-JS `xiso-repack` (preserving exact XDVDFS AVL trees and `FILETIME`).
   - ECM `<name>.ecm` stands for `<name>` (referenced by a descriptor or a lone `.bin` via `trackFile`), flagged `ecm`.
   - PS1 `EBOOT.PBP` creates one job per disc; `sniffPbp` reads each disc's TOC into a cue sheet and flags the image `pbp`.
-  - `.zip` and `.7z` archives join the picked file list (`zipEntries`, `un7zEntries` in `app/archives.js`): worker-side streaming into OPFS `chdman-unzip/` (else memory up to `UNZIP_MEM_MAX`) through a `FileSink`, which verifies CRC-32s with the engine's `crc32` and pre-seeds `crcCache`.
+  - `.zip` and `.7z` archives join the picked file list (`zipEntries`, `un7zEntries` in `app/archives.js`): cards come from the archive's directory, whose CRC-32s seed `crcCache`.
+    - Only `UNPACK_FIRST` files (descriptors, and formats a worker opens: `.chd`, `.pbp`, `.ecm`, `.cso`, audio …) are unpacked when added. A disc image is a `PackedFile`: `size`, `name` and `slice().arrayBuffer()` like a `File`, unpacked from its start as far as it is read. It isn't a `Blob`, so posting one to a worker throws: pass `Unpacked.file(f)`, as `unpackedInputs` and `crcWorker` do.
+    - `unpackForJob` unpacks a job's files when it starts, checked by a `FileSink` with the engine's `crc32`, into OPFS `chdman-unzip/` (else memory up to `UNZIP_MEM_MAX`). `Unpacked` holds two sets of files at most (one in memory): the running job's and the next one's (`unpackNext`). Never wait for one hold while keeping another.
+    - A `.7z` block can only be unpacked from its start (`runUn7z`: one pass per block). Images before a cue sheet of 32 MiB or more are kept if a set is free, else only their first bytes are.
+    - Checksums of parts of a packed file (a disc in one `.bin`) wait for its conversion (`sumsWait`).
   - Unsupported formats (`UNSUPPORTED`: `.mdx`, `.isz`, `.hdi`, `.nhd`, `.vhd`, `.rar`) produce an explanatory card instead of being ignored.
 - **Target Environments, CHD Auditor & Reversible Repairs:**
   - `#targetSelect` in `#chips` (mirrored by `#setTarget` in `#settings`) selects one of 7 `TARGETS` (`auto` by default, `universal`, `fast-universal`, `esde-modern`, `handheld-linux`, `mister`, `legacy`), coordinating default preset, PS2 CD/DVD mode, reversible layout repairs, `--keepcue`, and `.m3u` folder layouts (`flat`, `esde`, `discs`, `minui`); `settings.folderLayout` (`flat`, `tree`, `console` via `CONSOLE_DIRS`) controls folder organization.
@@ -150,7 +154,8 @@ Runs on the main thread; reads boot headers via ISO 9660 from raw images or from
 - `"poolIdleMs"`, `"poolMemCap"` (override warm worker pool idle-reap delay in ms and memory-eviction threshold in bytes)
 - `"failHelpers"`: `"one"`, `"all"`, `"always"` (simulate WASM traps), `"lie"` (wrong hunk response), `"unread"` (one helper can't read the source), `"spoil"` (one helper compresses wrongly, as faulty browser engines have; also for CSO and ZSO) or `"hash"` (the hash worker traps)
 - `"failStorage"`: `"lock"` or truthy (simulate locked/missing OPFS)
-- `"unzipFull"`: simulate full storage during zip extraction
+- `"unzipFull"`: simulate full storage while a file of an archive is unpacked (`"shared"`: only while another disc is, too)
+- `"keepFrom"`: bytes of images before a `.7z` block's cue sheet from which they are kept (32 MiB)
 - `"stallMs"`: ms without a word from the job worker before the card says so (instead of 30 s, or 90 s with helpers)
 - `"storeDelay"`: ms before the page looks for private storage (a slow check, as Firefox's can be)
 - `"hosted"`: simulate `https://` online mode (service worker + manifest) locally
