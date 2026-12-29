@@ -327,20 +327,26 @@ function fileReader(file, start, sectorSize, stride) {
   };
 }
 
-// a worker that opens images for reading (the reader role) as msg says; request(q) asks it for data.
+// a job worker that opens images for reading (the reader role) as msg says; request(q) asks it for data, and close()
+// gives it back to the pool.
 // If the worker dies or stops answering (a read taking over a minute), every request waiting on it
 // and every later one fails, so identification reports an error instead of waiting forever
 // onScan: how far a worker scanning an ECM image got (0..1); each report restarts the timeout
 function readerWorker(msg, timeout, onScan) {
   return Engine.ready().then(function () {
     return new Promise(function (resolve, reject) {
-      var w = new Worker(Engine.url), seq = 0, waiting = {}, dead = null, ready = false;
+      var w = Engine.borrowCoord(), seq = 0, waiting = {}, dead = null, ready = false;
       var timer = setTimeout(function () { fail(new Error('timeout')); }, timeout || 30000);
       function fail(err) {
         clearTimeout(timer);
         if (dead) return;
         dead = err;
-        Engine.stop(w);
+        if (ready && err.over) {
+          timer = setTimeout(function () { Engine.stop(w); }, 5000);
+          w.onerror = function () { clearTimeout(timer); Engine.stop(w); };
+          w.onmessage = function (e) { if (e.data.type === 'reader-closed') { clearTimeout(timer); Engine.returnCoord(w, e.data.memBytes, false); } };
+          w.postMessage({ type: 'reader-close' });
+        } else Engine.stop(w);
         if (!ready) reject(err);
         Object.keys(waiting).forEach(function (id) { var q = waiting[id]; delete waiting[id]; clearTimeout(q.timer); q.reject(err); });
       }
@@ -359,7 +365,7 @@ function readerWorker(msg, timeout, onScan) {
                 q.type = 'read'; q.id = id; w.postMessage(q);
               });
             },
-            close: function () { fail(new Error('closed')); }
+            close: function () { fail(Object.assign(new Error('closed'), { over: true })); }
           });
         } else if (m.type === 'sector') {
           var r = waiting[m.id]; delete waiting[m.id];
@@ -380,7 +386,7 @@ function readerWorker(msg, timeout, onScan) {
 function chdReader(file, ciso, parent) {
   return readerWorker({ type: 'reader', name: 'x.chd', blob: file, ciso: !!ciso, parent: parent || null }).then(function (r) {
     var m = r.info;
-    return { kind: m.kind, tracks: m.tracks, logical: m.logical, inspect: m.inspect || null, read: function (track, lba) { return r.request({ track: track, lba: lba }); }, close: r.close };
+    return { kind: m.kind, tracks: m.tracks, logical: m.logical, inspect: m.inspect || null, error: m.error || '', read: function (track, lba) { return r.request({ track: track, lba: lba }); }, close: r.close };
   });
 }
 // opens ECM, PBP, audio (FLAC/WAV/AIFF/OGG/MP3), and strided (MDS/CDI) images in a worker:
@@ -1346,13 +1352,14 @@ function trackCount(job, nrg) {
 /* ---------- the identification itself ---------- */
 // onProvisional(result), if given, receives what is known before the slow checksum step
 // (console, serial, sizes), so a conversion can start while the checksum confirms the release
-async function identifyJob(job, onStatus, onProvisional) {
+// open: a CHD's reader, if there is one already
+async function identifyJob(job, onStatus, onProvisional, open) {
   await GameDB.ready();
   var det = null, sizes = [], dataSizes = [], exact = null, checked = null, damaged = '', cut = null;
   var chd = null, ecm = null;
   try {
     if (job.kind === 'chd') {
-      chd = await chdReader(job.files[0].file, false, job.parentJob && job.parentJob.files[0].file);
+      chd = open || await chdReader(job.files[0].file, false, job.parentJob && job.parentJob.files[0].file);
       job.chdTracks = chd.tracks || [];
       job.chdInspect = chd.inspect || null;
       if (chd.kind === 1) {

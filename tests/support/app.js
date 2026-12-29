@@ -19,7 +19,7 @@ export function fixture(key) {
   if (!f) throw new Error(`no fixture ${key}`);
   return f;
 }
-export const fixturePath = name => path.join(FIXTURES, name);
+export const fixturePath = name => path.resolve(FIXTURES, name);
 
 // Stores the requested settings before the app loads. Runs on a blank page of the same origin:
 // written from an init script at document start instead, Chromium sometimes never saved the

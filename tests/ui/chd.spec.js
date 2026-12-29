@@ -393,3 +393,44 @@ for (const [fields, message] of [
     if (fields.endsWith('12345678')) await expect(card.locator('h3')).not.toHaveText('Synthetic release');
   });
 }
+
+// One worker read a CHD's header with chdman's info, and a new one its sectors: 300 CHDs took 12 seconds. One of the
+// pool's does both now, and goes back
+test('many CHDs are read and identified by a few workers, which go back to work', async ({ app, page }, testInfo) => {
+  test.skip(!nativeChdman(), 'needs native chdman to make the CHDs');
+  await page.addInitScript(() => {
+    window.__workers = 0;
+    window.__runs = [];
+    const W = window.Worker;
+    window.Worker = class extends W { constructor(...a) { super(...a); window.__workers++; } };
+    const post = W.prototype.postMessage;
+    W.prototype.postMessage = function (m, ...rest) { if (m && m.type === 'run') window.__runs.push(m.args[0]); return post.call(this, m, ...rest); };
+  });
+  const dir = testInfo.outputPath('many');
+  fs.mkdirSync(dir, { recursive: true });
+  const names = [];
+  for (let i = 0; i < 12; i++) {
+    const [command, input] = [['createcd', 'twine.cue'], ['createdvd', 'agent.iso'], ['createcd', 'mgs disc1.cue']][i % 3];
+    fs.copyFileSync(reference(command, input), path.join(dir, `copy ${i}.chd`));
+    names.push(path.join(dir, `copy ${i}.chd`));
+  }
+  fs.writeFileSync(path.join(dir, 'broken.chd'), 'MComprHD but nothing else');
+  await app.open({ settings: { threads: 2, target: 'universal' } });
+  await app.add([...names, path.join(dir, 'broken.chd')]);
+  await expect(app.jobs()).toHaveCount(13);
+  for (let i = 0; i < 12; i++) {
+    const card = app.job(`copy ${i}`);
+    await app.settled(card);
+    await expect(card.locator('.note.ident')).toHaveAttribute('data-method', /serial/);
+    await expect(card.locator('.badge')).toContainText(i % 3 === 1 ? 'PS2' : 'PS1');
+  }
+  await expect(app.job('broken')).toHaveAttribute('data-state', 'error');
+  await expect(app.job('broken').locator('.note.err')).toContainText(/Error opening CHD file \(broken\.chd\): \w/);
+  // (two at a time; the next can start before the last one's worker is back)
+  expect(await page.evaluate(() => window.__workers)).toBeLessThanOrEqual(4);
+  expect(await page.evaluate(() => window.__runs)).toEqual([]);
+  // and the same workers still run chdman
+  const card = app.job('copy 1');
+  await app.run(card);
+  expect(sha1File((await app.downloads(card))[0].path)).toBe(sha1File(path.join(FIXTURES, 'agent.iso')));
+});

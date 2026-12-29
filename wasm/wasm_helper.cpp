@@ -12,6 +12,7 @@
 
 #include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -440,15 +441,23 @@ namespace {
 std::unique_ptr<chd_file> p_chd;
 std::unique_ptr<chd_file> p_parent; // the parent CHD a child CHD needs, if it has one
 std::unique_ptr<cdrom_file> p_cd;
+std::string p_error;                 // why wasm_probe_open couldn't open it
 }
+
+extern "C" EMSCRIPTEN_KEEPALIVE void wasm_probe_close()
+{
+	p_cd.reset();
+	p_chd.reset();
+	p_parent.reset();
+	p_error.clear();
+}
+extern "C" EMSCRIPTEN_KEEPALIVE const char *wasm_probe_error() { return p_error.c_str(); }
 
 // returns 1 = CD/GD-ROM, 2 = other (DVD, HD, raw), -1 = cannot open, -2 = needs parent
 // parent: the path of the child's parent CHD, or null
 extern "C" EMSCRIPTEN_KEEPALIVE int wasm_probe_open(const char *path, const char *parent)
 {
-	p_cd.reset();
-	p_chd.reset();
-	p_parent.reset();
+	wasm_probe_close();
 	try
 	{
 		if (parent && *parent)
@@ -459,6 +468,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE int wasm_probe_open(const char *path, const char
 		}
 		p_chd = std::make_unique<chd_file>();
 		std::error_condition err = p_chd->open(path, false, p_parent.get());
+		if (err)
+			p_error = err.message();
 		if (err == chd_file::error::REQUIRES_PARENT)
 		{
 			p_chd.reset();

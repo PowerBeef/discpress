@@ -1,81 +1,89 @@
 /* ---------------- game identification helpers ---------------- */
 
-// CHD sector reader: answers {type:'read', id, track, lba} with 2048 bytes of user data
-// (msg.ciso: a CSO/ZSO compressed ISO instead, read like a DVD CHD; msg.ecm: ECM images)
+// Opens a CHD to read sectors from, for the page's identification: answers 'read' (id, track, lba) with 2,048 bytes
+// of user data, until 'reader-close', after which this worker can do something else. The first answer has what the
+// card shows of a CHD, too, as chdman's info would. msg.ciso: a CSO/ZSO compressed ISO instead, read like a DVD CHD;
+// msg.ecm: ECM, PBP, audio and strided images, read as they decode
+var reader = null; // { read(m): the bytes or null, close() }
 async function runReader(msg) {
-  await loadModule(msg);
-  var M = await instantiate({});
-  if (msg.ciso) return runCisoReader(M, msg);
-  if (msg.ecm) return runEcmReader(M, msg);
-  var FS = M.FS, CHDFS = makeFS(FS);
-  FS.mkdir('/in');
-  FS.mount(CHDFS, { files: [{ name: msg.name, store: new BlobStore(msg.blob) }].concat((msg.parent ? [{ name: 'parent.chd', store: new BlobStore(msg.parent) }] : [])) }, '/in');
-  var path = '/in/' + msg.name, enc = new TextEncoder().encode(path + '\0');
-  var pp = wasmAlloc(M, enc.length);
-  M.HEAPU8.set(enc, pp);
-  var ppar = 0; // a child CHD's parent (msg.parent), mounted as parent.chd
-  if (msg.parent) { var encp = new TextEncoder().encode('/in/parent.chd\0'); ppar = wasmAlloc(M, encp.length); M.HEAPU8.set(encp, ppar); }
-  var kind = M._wasm_probe_open(pp, ppar);
-  M._free(pp);
-  if (ppar) M._free(ppar);
-  var tracks = [], info = wasmAlloc(M, 44), buf = wasmAlloc(M, 2048);
-  var n = kind === 1 ? M._wasm_probe_tracks() : 0;
-  for (var t = 0; t < n; t++) {
+  var M = await jobEngine(msg);
+  closeReader();
+  var ready = msg.ciso ? openCisoReader(M, msg) : msg.ecm ? openEcmReader(M, msg) : openChdReader(M, msg);
+  postMessage(Object.assign({ type: 'reader-ready', kind: 2, tracks: [], logical: 0 }, ready));
+}
+function closeReader() {
+  var r = reader;
+  reader = null;
+  if (r) r.close();
+}
+function readerMessage(m) {
+  if (m.type === 'reader-close') {
+    closeReader();
+    postMessage({ type: 'reader-closed', memBytes: coordM ? coordM.HEAPU8.byteLength : 0 });
+    return;
+  }
+  var data = null;
+  try { data = reader && reader.read(m); } catch (err) { /* unreadable: null */ }
+  postMessage({ type: 'sector', id: m.id, data: data });
+}
+function openChdReader(M, msg) {
+  M.FS.mount(coordCHDFS, { files: [{ name: msg.name, store: new BlobStore(msg.blob) }].concat(msg.parent ? [{ name: 'parent.chd', store: new BlobStore(msg.parent) }] : []) }, '/in');
+  var path = M.stringToNewUTF8('/in/' + msg.name), parent = msg.parent ? M.stringToNewUTF8('/in/parent.chd') : 0;
+  var kind = M._wasm_probe_open(path, parent), info = wasmAlloc(M, 44), buf = wasmAlloc(M, 2048), tracks = [], q = info >>> 2;
+  M._free(path);
+  if (parent) M._free(parent);
+  reader = {
+    read: function (m) { return M._wasm_probe_read(m.track | 0, m.lba >>> 0, buf) === 0 ? M.HEAPU8.slice(buf, buf + 2048) : null; },
+    close: function () {
+      M._wasm_probe_close();
+      M._free(buf);
+      M.FS.unmount('/in');
+    }
+  };
+  for (var t = 0, n = kind === 1 ? M._wasm_probe_tracks() : 0; t < n; t++) {
     M._wasm_probe_track_info(t, info);
-    var q = info >>> 2, h = M.HEAPU32;
+    var h = M.HEAPU32;
     tracks.push({ type: h[q], frames: h[q + 1], pregap: h[q + 2], datasize: h[q + 3], gdrom: !!h[q + 4],
       subtype: h[q + 5], hasSubcode: h[q + 5] === 0 || h[q + 5] === 1, postgap: h[q + 6], padframes: h[q + 7], pgdatasize: h[q + 8], logframeofs: h[q + 9], stored: h[q + 10] });
   }
-  var inspect = null;
-  if (kind > 0 && M._wasm_chd_inspect && M._wasm_chd_inspect(info) === 0) {
-    var iq = info >>> 2, ih = M.HEAPU32;
-    var tagStr = function (v) { return v ? String.fromCharCode((v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255) : ''; };
-    var comps = [ih[iq + 4], ih[iq + 5], ih[iq + 6], ih[iq + 7]].filter(Boolean).map(tagStr);
-    var shaPtr = wasmAlloc(M, 60), tagsPtr = wasmAlloc(M, 256 * 4);
-    var hex20 = function (off) {
-      var s = '';
-      for (var k = 0; k < 20; k++) s += ('0' + M.HEAPU8[off + k].toString(16)).slice(-2);
-      return /^0+$/.test(s) ? '' : s;
-    };
-    var sha1 = '', rawSha1 = '', parentSha1 = '', tags = [];
-    if (M._wasm_chd_sha1(shaPtr) === 0) {
-      sha1 = hex20(shaPtr); rawSha1 = hex20(shaPtr + 20); parentSha1 = hex20(shaPtr + 40);
-    }
-    var ntags = M._wasm_chd_metadata_list(tagsPtr, 256);
-    for (var ti = 0; ti < Math.min(ntags, 256); ti++) tags.push(tagStr(M.HEAPU32[(tagsPtr >>> 2) + ti]));
-    M._free(shaPtr); M._free(tagsPtr);
-    inspect = { version: ih[iq], hunkbytes: ih[iq + 1], hunkcount: ih[iq + 2], unitbytes: ih[iq + 3],
-      comps: comps, parentState: ih[iq + 8], compressed: !!ih[iq + 9], sha1: sha1, rawSha1: rawSha1, parentSha1: parentSha1, tags: tags };
-  }
+  var inspect = kind > 0 && M._wasm_chd_inspect(info) === 0 ? inspectChd(M, M.HEAPU32.slice(q, q + 10)) : null, error = '';
   M._free(info);
-  postMessage({ type: 'reader-ready', kind: kind, tracks: tracks, logical: M._wasm_probe_logical(), inspect: inspect });
-  self.onmessage = function (e) {
-    var m = e.data;
-    if (m.type !== 'read') return;
-    var r = -1;
-    try { r = M._wasm_probe_read(m.track | 0, m.lba >>> 0, buf); } catch (err) { /* unreadable: null */ }
-    postMessage({ type: 'sector', id: m.id, data: r === 0 ? M.HEAPU8.slice(buf, buf + 2048) : null });
+  if (!inspect) for (var at = M._wasm_probe_error(), end = M.HEAPU8.indexOf(0, at); at < end; at++) error += String.fromCharCode(M.HEAPU8[at]);
+  return { kind: kind, tracks: tracks, logical: M._wasm_probe_logical(), inspect: inspect, error: error };
+}
+// h: wasm_chd_inspect's numbers
+function inspectChd(M, h) {
+  var tagStr = function (v) { return v ? String.fromCharCode(v >>> 24, (v >>> 16) & 255, (v >>> 8) & 255, v & 255) : ''; };
+  var shas = wasmAlloc(M, 60), tags = wasmAlloc(M, 256 * 4), found = M._wasm_chd_sha1(shas) === 0;
+  var hex = function (at) {
+    var s = '';
+    for (var k = 0; found && k < 20; k++) s += ('0' + M.HEAPU8[shas + at + k].toString(16)).slice(-2);
+    return /^0+$/.test(s) ? '' : s;
   };
+  var count = Math.min(256, Math.max(0, M._wasm_chd_metadata_list(tags, 256)));
+  var out = { version: h[0], hunkbytes: h[1], hunkcount: h[2], unitbytes: h[3], comps: Array.from(h.slice(4, 8)).filter(Boolean).map(tagStr),
+    parentState: h[8], compressed: !!h[9], sha1: hex(0), rawSha1: hex(20), parentSha1: hex(40), tags: Array.from(M.HEAPU32.slice(tags >>> 2, (tags >>> 2) + count), tagStr) };
+  M._free(shas);
+  M._free(tags);
+  return out;
 }
 
-function runCisoReader(M, msg) {
+function openCisoReader(M, msg) {
   var iso = new CisoStore(new BlobStore(msg.blob), 2048);
   iso.setModule(M);
-  postMessage({ type: 'reader-ready', kind: 2, tracks: [], logical: iso.sizeV });
-  self.onmessage = function (e) {
-    var m = e.data, data = null;
-    if (m.type !== 'read') return;
-    try {
+  reader = {
+    read: function (m) {
       var b = new Uint8Array(2048);
-      if (iso.read(b, m.lba * 2048, 2048) === 2048) data = b;
-    } catch (err) { /* unreadable: null */ }
-    postMessage({ type: 'sector', id: m.id, data: data });
+      return iso.read(b, m.lba * 2048, 2048) === 2048 ? b : null;
+    },
+    close: function () { iso.free(); }
   };
+  return { logical: iso.sizeV };
 }
 
-// the CD images in a job's ECM/PBP/Audio/Stride files (msg.ecm): reports their sizes (null: not
-// readable, or damaged) and decoded audio metadata, then answers {type:'read', id, file, pos, len}
-function runEcmReader(M, msg) {
+// the CD images in a job's ECM/PBP/Audio/Stride files (msg.ecm): their sizes (null: not readable, or damaged) and
+// what the audio is; then answers 'read' (id, file, pos, len)
+function openEcmReader(M, msg) {
   var images = msg.ecm.map(function (it) {
     try {
       var blob = it.blob || it;
@@ -87,19 +95,17 @@ function runEcmReader(M, msg) {
       return s;
     } catch (e) { return null; }
   });
-  postMessage({
-    type: 'reader-ready', kind: 3, tracks: [], logical: 0,
+  reader = {
+    read: function (m) {
+      var s = images[m.file], n = Math.max(0, Math.min(m.len, s.sizeV - m.pos)), b = new Uint8Array(n);
+      return s.read(b, m.pos, n) === n ? b : null;
+    },
+    close: function () { images.forEach(function (s) { if (s && s.free) s.free(); }); }
+  };
+  return {
+    kind: 3,
     sizes: images.map(function (s) { return s ? s.sizeV : null; }),
     audInfos: images.map(function (s) { return s && s.audInfo ? s.audInfo : null; })
-  });
-  self.onmessage = function (e) {
-    var m = e.data, data = null;
-    if (m.type !== 'read') return;
-    try {
-      var s = images[m.file], n = Math.max(0, Math.min(m.len, s.sizeV - m.pos)), b = new Uint8Array(n);
-      if (s.read(b, m.pos, n) === n) data = b;
-    } catch (err) { /* unreadable: null */ }
-    postMessage({ type: 'sector', id: m.id, data: data });
   };
 }
 

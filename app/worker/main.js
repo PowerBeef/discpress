@@ -29,6 +29,7 @@ self.onmessage = function (e) {
     return;
   }
   if (msg.type === 'stage-fail' && stageWaiter) { stageWaiter.reject(new Error(msg.message)); return; }
+  if (msg.type === 'read' || msg.type === 'reader-close') { readerMessage(msg); return; }
   if (msg.type === 'stop') { stopWorker(); return; }
   if (msg.type === 'attach') { attachHelper(msg); return; }
   if (msg.type === 'detach') { attachHelper({ port: null }); return; }

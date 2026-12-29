@@ -1935,13 +1935,16 @@ async function sniffSync(file) {
 
 /* ---------- identification scheduling ---------- */
 var identQueue = [], identBusy = false;
-function scheduleIdentify(job) {
+// open: the reader of a CHD just opened (doProbe), which is identified at once: it has no checksum to wait for
+function scheduleIdentify(job, open) {
   if (job.identPromise || (job.kind === 'create' && (job.missing.length || job.needCue || job.invalid))) return;
   job.identQueuedAt = performance.now();
   job.identState = 'pending';
-  job.identPromise = new Promise(function (resolve) { identQueue.push({ job: job, resolve: resolve }); });
   // settles once the game is known, possibly before the checksum that confirms it (identState 'checking')
   job.identKnown = new Promise(function (resolve) { job.identKnownResolve = resolve; });
+  job.identPromise = new Promise(function (resolve) {
+    if (open) identifyNext({ job: job, resolve: resolve, open: open }); else identQueue.push({ job: job, resolve: resolve });
+  });
   pumpIdentify();
 }
 async function pumpIdentify() {
@@ -1966,11 +1969,12 @@ async function identifyNext(it) {
   var job = it.job, identifyingAt = performance.now();
   job.selectionMs = identifyingAt - job.identQueuedAt;
   try {
-    if (jobs.indexOf(job) >= 0) await identifyOne(job);
+    if (jobs.indexOf(job) >= 0) await identifyOne(job, it.open);
   } catch (e) {
     // (a bug: the card says what is known)
     if (!job.ident) job.ident = { error: e.message };
   } finally {
+    if (it.open) it.open.close();
     if (job.identState !== 'done') {
       job.identState = 'done';
       if (job.ui && jobs.indexOf(job) >= 0) refreshJob(job, job.state !== 'running' && job.state !== 'queued');
@@ -1999,7 +2003,7 @@ function lendSums(job, spec) {
     return { sum: c, file: names.get(c.blob).file, start: c.start, end: c.end };
   });
 }
-async function identifyOne(job) {
+async function identifyOne(job, open) {
   job.identState = 'running';
   job.identStatus = 'Identifying game…';
   if (job.ui && job.state !== 'running') renderNotes(job);
@@ -2018,7 +2022,7 @@ async function identifyOne(job) {
       scanSub(job);
       job.identKnownResolve();
       if (job.ui) refreshJob(job, job.state !== 'running' && job.state !== 'queued');
-    });
+    }, open);
   } catch (e) {
     job.ident = { error: e.message, readFail: /I\/O read|NotReadable/i.test(e.message || '') };
   }
@@ -3458,63 +3462,58 @@ function pumpProbes() {
     doProbe(job).finally(function () { probing--; pumpProbes(); });
   }
 }
+// reads a CHD's header and identifies the game, with one worker
 async function doProbe(job) {
+  var chd = null, known = null;
   try {
     await Engine.ready();
+    if (Tuning.running) await Tuning.running.catch(function () {});
     if (jobs.indexOf(job) < 0) return;
-    var lines = [];
-    var r = job.probeRun = Engine.run({
-      jobId: job.id + 'p', args: ['info', '-i', '/in/' + job.files[0].name],
-      inputs: [{ name: job.files[0].name, blob: job.files[0].file }], outMode: 'mem',
-      onLine: function (s, t) { lines.push(t); }
-    });
-    var res = await r.promise;
-    job.probeRun = null;
+    chd = await chdReader(job.files[0].file);
     if (jobs.indexOf(job) < 0) return;
-    job.info = parseInfo(lines);
-    if (res.code !== 0) {
-      job.state = 'error';
-      job.errorText = lines.filter(function (l) { return /error/i.test(l); }).join('\n') || 'This file could not be read as a CHD.';
-    } else {
-      job.state = 'ready';
-      job.opts.format = defaultFormat(job.info.type);
-      if (!job.info.parent) scheduleIdentify(job); // a child CHD: once its parent is here (linkParents)
+    if (!chd.inspect) throw new Error('Error opening CHD file (' + job.files[0].name + '): ' + (chd.error || 'This file could not be read as a CHD.'));
+    job.info = chdInfo(chd, job.files[0].file.size);
+    job.state = 'ready';
+    job.opts.format = defaultFormat(job.info.type);
+    if (!job.info.parent && !job.identPromise) { // (a child CHD: once its parent is here, linkParents)
+      scheduleIdentify(job, chd);
+      known = job.identPromise;
     }
   } catch (e) {
-    job.probeRun = null;
     if (jobs.indexOf(job) < 0) return;
     job.state = 'error';
     job.errorText = e.message;
+  } finally {
+    if (chd && !known) chd.close(); // (else identifyNext does)
   }
   linkParents();
-  refreshJob(job, true);
+  // (it mostly takes a few milliseconds, and then draws the card)
+  if (known) await Promise.race([known, sleep(100)]);
+  if (jobs.indexOf(job) < 0) return;
+  if (job.identState !== 'done') refreshJob(job, true);
   renderChdAudit();
   updateDock();
+  await known;
 }
+// what chdman's info says about a CHD, from its reader
+function chdInfo(chd, size) {
+  var c = chd.inspect, tags = c.tags.join(',');
+  return {
+    tags: c.tags, tracks: c.tags.filter(function (t) { return /^(CHT2|CHTR|CHGT|CHGD)$/.test(t); }).length,
+    type: chdType(tags), logical: chd.logical, chdSize: size, hunkBytes: c.hunkbytes, unitBytes: c.unitbytes,
+    sha1: c.sha1, parent: c.parentSha1, version: String(c.version), compression: c.comps.join(', ') || 'none'
+  };
+}
+function chdType(tags) {
+  return /CHGD|CHGT/.test(tags) ? 'gdrom' : /CHT2|CHTR|CHCD/.test(tags) ? 'cd' : /GDDD/.test(tags) ? 'hd' : /DVD /.test(tags) ? 'dvd' : /AVAV|AVLD/.test(tags) ? 'ld' : 'raw';
+}
+// the Info action's lines
 function parseInfo(lines) {
-  var info = { kv: {}, tags: [], tracks: 0, raw: lines.join('\n') };
+  var info = { kv: {} };
   lines.forEach(function (ln) {
     var m = /^([A-Za-z][A-Za-z0-9 ]*?):\s+(.*)$/.exec(ln);
     if (m && m[1] !== 'Metadata') info.kv[m[1]] = m[2].trim();
-    var t = /Tag='(.{4})'/.exec(ln);
-    if (t) {
-      info.tags.push(t[1]);
-      if (/^(CHT2|CHTR|CHGT|CHGD)$/.test(t[1])) info.tracks++;
-    }
   });
-  var tags = info.tags.join(',');
-  info.type = /CHGD|CHGT/.test(tags) ? 'gdrom' : /CHT2|CHTR|CHCD/.test(tags) ? 'cd' : /GDDD/.test(tags) ? 'hd' : /DVD /.test(tags) ? 'dvd' : /AVAV|AVLD/.test(tags) ? 'ld' : 'raw';
-  var num = function (s) { return s ? +s.replace(/[^0-9]/g, '') : 0; };
-  info.logical = num(info.kv['Logical size']);
-  info.chdSize = num(info.kv['CHD size']);
-  info.hunkBytes = num(info.kv['Hunk Size'] || info.kv['Hunk size']);
-  info.unitBytes = num(info.kv['Unit Size'] || info.kv['Unit size']);
-  info.sha1 = (info.kv['SHA1'] || '').toLowerCase();
-  info.parent = (info.kv['Parent SHA1'] || '').toLowerCase();
-  if (/^0+$/.test(info.parent)) info.parent = '';
-  info.version = info.kv['File Version'];
-  info.versionNum = parseInt(info.version || '0', 10) || 0;
-  info.compression = info.kv['Compression'] || '';
   return info;
 }
 function defaultFormat(type) {
@@ -4482,7 +4481,14 @@ function refreshDiscSets(job, renamed) {
 
 /* ---------- CHD Library Health Auditor summary banner ---------- */
 var auditFilter = 'all';
+// (with many CHDs, only a few times a second while they are read)
+var auditTimer = 0;
 function renderChdAudit() {
+  if (auditTimer) return;
+  if (jobs.length < 30) { drawChdAudit(); return; }
+  auditTimer = setTimeout(function () { auditTimer = 0; drawChdAudit(); }, 250);
+}
+function drawChdAudit() {
   var box = $('#chdAudit');
   if (!box) return;
   var chds = jobs.filter(function (j) { return j.kind === 'chd' && j.info; });
@@ -4507,7 +4513,7 @@ function renderChdAudit() {
   var filters = [['all', 'All (' + chds.length + ')'], ['ok', '\u2713 Healthy (' + ok + ')'], ['warn', '\u26a0\ufe0f Warnings (' + warn + ')'], ['err', '\u2715 Broken (' + err + ')']];
   var bar = el('div', { class: 'card audit-bar' },
     el('b', { style: 'margin-right:4px' }, 'CHD Health Audit'),
-    seg(filters, auditFilter, function (v) { auditFilter = v; renderChdAudit(); }, false, 'Filter CHDs by health'),
+    seg(filters, auditFilter, function (v) { auditFilter = v; drawChdAudit(); }, false, 'Filter CHDs by health'),
     repairable.length ? el('button', { type: 'button', class: 'btn sm primary', style: 'margin-left:auto', onclick: async function () {
       if (!(await ensureFolder())) { toast('Choose an output folder first (Settings).', 'err'); return; }
       repairable.forEach(function (it) {
@@ -4848,7 +4854,6 @@ function removeJob(job, silent, keepFiles, defer) {
   if (!silent && job.state === 'running' && !confirm('Stop and remove "' + job.title + '"?')) return;
   if (!silent && unsaved(job) && !confirm('Remove "' + job.title + '"? Its results haven\u2019t been saved and will be deleted.')) return;
   abortStart(job);
-  if (job.probeRun) { job.probeRun.cancel(); job.probeRun = null; }
   if (job.run) job.cleanupPromise = job.run.cancel();
   stopVerify(job);
   queue = queue.filter(function (j) { return j !== job; });
